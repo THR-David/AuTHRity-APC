@@ -862,7 +862,6 @@ export const ModelGenerator = () => {
             const mvNodes = { "PV": 0.0, "SP": 0.0, "OP": 0.0, "LowLimit": mv.limits.low, "HighLimit": mv.limits.high, "LowLowLimit": mv.limits.lowLow, "HighHighLimit": mv.limits.highHigh };
             Object.entries(mvNodes).forEach(([s, v]) => yaml += `  - nodeId: "${mv.name}:${s}"\n    nodeClass: "Variable"\n    dataType: "Double"\n    initialValue: ${v || 0}\n`);
             yaml += `  - nodeId: "${mv.name}:Mode"\n    nodeClass: "Variable"\n    dataType: "Int32"\n    initialValue: 0\n    comment: "Generic MPC Mode: 0=Operator, 1=Auto, 2=Cascade, 3=RemoteCascade (DCS adapter translates native modes)"\n`;
-            yaml += `  - nodeId: "${mv.name}:ModeTarget"\n    nodeClass: "Variable"\n    dataType: "Int32"\n    initialValue: 0\n    comment: "Generic MPC ModeTarget: Operator requested mode (DCS adapter translates)"\n`;
             // Add optional Target node if MV has economic target
             if (mv.target !== undefined && mv.targetWeight && mv.targetWeight > 0) {
                 yaml += `  - nodeId: "${mv.name}:Target"\n    nodeClass: "Variable"\n    dataType: "Double"\n    initialValue: ${mv.target}\n    comment: "Economic optimization target (RTO → MV Target → DMC tracks it)"\n`;
@@ -945,7 +944,6 @@ export const ModelGenerator = () => {
                         sp: `${mv.name}:SP`, 
                         op: `${mv.name}:OP`,
                         mode: `${mv.name}:Mode`,
-                        mode_target: `${mv.name}:ModeTarget`,
                         future_plan: `${mv.name}:FuturePlan`,
                         ...(mv.target !== undefined && mv.targetWeight && mv.targetWeight > 0 ? { 
                             target: `${mv.name}:Target` 

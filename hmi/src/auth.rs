@@ -951,7 +951,7 @@ mod tests {
     #[test]
     fn runtime_write_classification_matches_limit_types() {
         assert_eq!(classify_runtime_write("Reactor:SP"), RuntimeWriteKind::Basic);
-        assert_eq!(classify_runtime_write("Reactor:ModeTarget"), RuntimeWriteKind::Basic);
+        assert_eq!(classify_runtime_write("Reactor:Mode"), RuntimeWriteKind::Basic);
         assert_eq!(classify_runtime_write("Reactor:LowLimit"), RuntimeWriteKind::OperationalLimit);
         assert_eq!(classify_runtime_write("Reactor:HighLimit"), RuntimeWriteKind::OperationalLimit);
         assert_eq!(classify_runtime_write("Reactor:LowLowLimit"), RuntimeWriteKind::SafetyLimit);
@@ -975,7 +975,7 @@ mod tests {
     #[test]
     fn operator_can_write_setpoints_and_operational_limits_but_not_safety_limits() {
         assert!(can_write_number(Role::Operator, "Loop:SP"));
-        assert!(can_write_number(Role::Operator, "Loop:ModeTarget"));
+        assert!(can_write_number(Role::Operator, "Loop:Mode"));
         assert!(can_write_number(Role::Operator, "Loop:LowLimit"));
         assert!(!can_write_number(Role::Operator, "Loop:HighHighLimit"));
     }

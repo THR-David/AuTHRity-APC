@@ -107,8 +107,8 @@ fn test_1x1_setpoint_tracking() {
             true,         // commit
         );
 
-        // Apply MV to plant
-        mv = result.next_move[0];
+        // Apply incremental MV move to plant
+        mv += result.next_move[0];
         plant.step(mv);
     }
 
@@ -149,7 +149,7 @@ fn test_1x1_setpoint_change() {
             &[1.0], &[0.0], &[0.1], true,
         );
 
-        mv = result.next_move[0];
+        mv += result.next_move[0];
         plant.step(mv);
     }
 
@@ -180,7 +180,7 @@ fn test_1x1_mv_constraints() {
             &[1.0], &[0.0], &[0.1], true,
         );
 
-        mv = result.next_move[0];
+        mv += result.next_move[0];
         
         // Verify MV respects constraints (min=0, max=100 from model)
         assert!(
@@ -232,7 +232,7 @@ fn test_1x1_disturbance_rejection() {
             &[1.0], &[0.0], &[0.1], true,
         );
 
-        mv = result.next_move[0];
+        mv += result.next_move[0];
         
         // Simulate DV effect on plant (negative gain)
         let dv_effect = -0.3 * (dv - 50.0);
@@ -277,7 +277,7 @@ fn test_1x1_stability_long_run() {
             &[1.0], &[0.0], &[0.1], true,
         );
 
-        mv = result.next_move[0];
+        mv += result.next_move[0];
         plant.step(mv);
     }
 
@@ -319,7 +319,7 @@ fn test_1x1_aggressive_target() {
             &[1.0], &[0.0], &[0.1], true,
         );
 
-        mv = result.next_move[0];
+        mv += result.next_move[0];
         plant.step(mv);
     }
 

@@ -26,21 +26,72 @@ pub fn load_parametric_model(model: &UnifiedModel) -> Result<Vec<Vec<Vec<f64>>>>
     let mut step_coefficients = Vec::with_capacity(num_cv);
 
     for cv_idx in 0..num_cv {
+        if model.physics.gain[cv_idx].len() != num_mv
+            || model.physics.tau[cv_idx].len() != num_mv
+            || model.physics.dead_time[cv_idx].len() != num_mv
+        {
+            return Err(anyhow!("Physics matrix column count mismatch at CV {}", cv_idx));
+        }
         let mut cv_row = Vec::with_capacity(num_mv);
-        
+
         for mv_idx in 0..num_mv {
             let k = model.physics.gain[cv_idx][mv_idx];
             let tau = model.physics.tau[cv_idx][mv_idx];
             let theta = model.physics.dead_time[cv_idx][mv_idx];
-            
+
             let curve = generate_fopdt_curve(k, tau, theta, sample_time, p_horizon);
             cv_row.push(curve);
         }
-        
+
         step_coefficients.push(cv_row);
     }
 
     Ok(step_coefficients)
+}
+
+/// Load parametric DV (Disturbance Variable) step response curves from FOPDT parameters
+/// (`gain_dv`, `tau_dv`, `dead_time_dv`). Returns empty Vec if no DVs are configured.
+pub fn load_parametric_dv_model(model: &UnifiedModel) -> Result<Vec<Vec<Vec<f64>>>> {
+    if model.metadata.model_type != "parametric" {
+        return Err(anyhow!("Model type must be 'parametric', got: {}", model.metadata.model_type));
+    }
+
+    let num_cv = model.variables.cvs.len();
+    let num_dv = model.variables.dvs.len();
+    let p_horizon = model.tuning.prediction_horizon;
+    let sample_time = model.tuning.sample_time;
+
+    if num_dv == 0 || model.physics.gain_dv.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    if model.physics.gain_dv.len() != num_cv
+        || model.physics.tau_dv.len() != num_cv
+        || model.physics.dead_time_dv.len() != num_cv
+    {
+        return Err(anyhow!("DV physics matrix row count mismatch"));
+    }
+
+    let mut dv_coefficients = Vec::with_capacity(num_cv);
+    for cv_idx in 0..num_cv {
+        if model.physics.gain_dv[cv_idx].len() != num_dv
+            || model.physics.tau_dv[cv_idx].len() != num_dv
+            || model.physics.dead_time_dv[cv_idx].len() != num_dv
+        {
+            return Err(anyhow!("DV physics matrix column count mismatch at CV {}", cv_idx));
+        }
+
+        let mut cv_row = Vec::with_capacity(num_dv);
+        for dv_idx in 0..num_dv {
+            let k = model.physics.gain_dv[cv_idx][dv_idx];
+            let tau = model.physics.tau_dv[cv_idx][dv_idx];
+            let theta = model.physics.dead_time_dv[cv_idx][dv_idx];
+            cv_row.push(generate_fopdt_curve(k, tau, theta, sample_time, p_horizon));
+        }
+        dv_coefficients.push(cv_row);
+    }
+
+    Ok(dv_coefficients)
 }
 
 /// Load a step response model (direct coefficients)
@@ -265,21 +316,21 @@ pub fn parse_legacy_stepresponse(
     Ok(step_coefficients)
 }
 
-/// Generate FOPDT step response curve
+/// Generate FOPDT step response curve sampled at t = (step + 1) * sample_time.
+/// Index 0 corresponds to the 1-step-ahead response s(1 * Ts) after a unit step at t = 0.
 fn generate_fopdt_curve(k: f64, tau: f64, theta: f64, sample_time: f64, horizon: usize) -> Vec<f64> {
     let mut curve = Vec::with_capacity(horizon);
     for step in 0..horizon {
-        let t = (step as f64) * sample_time;  // Changed: removed + 1.0
+        let t = ((step + 1) as f64) * sample_time;
         if t < theta {
+            curve.push(0.0);
+        } else if tau.abs() < 1e-6 {
+            curve.push(k);
+        } else if t <= theta {
             curve.push(0.0);
         } else {
             let exponent = -(t - theta) / tau;
-            let response = if tau.abs() < 1e-6 {
-                k
-            } else {
-                k * (1.0 - exponent.exp())
-            };
-            curve.push(response);
+            curve.push(k * (1.0 - exponent.exp()));
         }
     }
     curve
@@ -291,9 +342,15 @@ mod tests {
 
     #[test]
     fn test_fopdt_curve_generation() {
-        let curve = generate_fopdt_curve(2.0, 60.0, 10.0, 20.0, 10);
+        // Dead time 25s with Ts=20s: t=20s (step 0) is inside dead time, t=40s (step 1) responds
+        let curve = generate_fopdt_curve(2.0, 60.0, 25.0, 20.0, 10);
         assert_eq!(curve.len(), 10);
-        assert_eq!(curve[0], 0.0); // Before dead time
-        assert!(curve[9] > curve[1]); // Should be increasing
+        assert_eq!(curve[0], 0.0); // Before dead time (t=20s < 25s)
+        assert!(curve[1] > 0.0);   // After dead time (t=40s > 25s)
+        assert!(curve[9] > curve[1]); // Monotonically increasing
+
+        // Zero dead time must respond immediately at step 0 (t = 1 * Ts)
+        let no_delay = generate_fopdt_curve(2.0, 60.0, 0.0, 20.0, 5);
+        assert!(no_delay[0] > 0.0, "Zero dead-time FOPDT must respond at first prediction step");
     }
 }

@@ -296,9 +296,6 @@ async fn main() -> Result<()> {
         if let Err(e) = opc_interface::write_single(&session, &NodeId::new(namespace, NODE_REFLUX_MODE), init_mode).await {
             println!("  Warning: Failed to write Reflux:Mode - {}", e);
         }
-        if let Err(e) = opc_interface::write_single(&session, &NodeId::new(namespace, "Reflux:ModeTarget"), init_mode).await {
-            println!("  Warning: Failed to write Reflux:ModeTarget - {}", e);
-        }
         
         if let Err(e) = opc_interface::write_single(&session, &write_steam_pv, init_steam).await {
             println!("  Warning: Failed to write Steam:PV - {}", e);
@@ -311,9 +308,6 @@ async fn main() -> Result<()> {
         }
         if let Err(e) = opc_interface::write_single(&session, &NodeId::new(namespace, NODE_STEAM_MODE), init_mode).await {
             println!("  Warning: Failed to write Steam:Mode - {}", e);
-        }
-        if let Err(e) = opc_interface::write_single(&session, &NodeId::new(namespace, "Steam:ModeTarget"), init_mode).await {
-            println!("  Warning: Failed to write Steam:ModeTarget - {}", e);
         }
         
         if let Err(e) = opc_interface::write_single(&session, &NodeId::new(namespace, NODE_FEED_DV), init_feed).await {

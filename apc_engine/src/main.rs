@@ -7,7 +7,7 @@ use anyhow::{Result, anyhow, Context};
 use clap::Parser;
 use config::{UnifiedModel, AppSettings, AuthMode};
 use dmc::DmcController;
-use modelloader::{load_parametric_model, load_stepresponse_model};
+use modelloader::{load_parametric_model, load_parametric_dv_model, load_stepresponse_model};
 use std::path::PathBuf;
 use std::time::Duration;
 use serde_json::json;
@@ -239,7 +239,6 @@ async fn save_configuration(
                         "sp": mv.node_ids.sp,
                         "op": mv.node_ids.op,
                         "mode": mv.node_ids.mode,
-                        "mode_target": mv.node_ids.mode_target,
                         "future_plan": mv.node_ids.future_plan,
                         "limits": {
                             "high": mv.node_ids.limits.high,
@@ -304,7 +303,7 @@ fn load_model_and_controller(model_path: &str) -> Result<(UnifiedModel, DmcContr
         "parametric" => {
             println!("📊 Generating step response from FOPDT parameters...");
             let mv_coeffs = load_parametric_model(&model)?;
-            let dv_coeffs = Vec::new();
+            let dv_coeffs = load_parametric_dv_model(&model)?;
             (mv_coeffs, dv_coeffs)
         }
         "step_response" => {
@@ -516,17 +515,14 @@ async fn main() -> Result<()> {
             .map(|cv| NodeId::new(ns, cv.node_ids.target.clone()))
             .collect();
 
-        // 2. MVs (Read/Write to Setpoint)
+        // 2. MVs (Read/Write Setpoint in Remote Cascade)
         let mv_nodes: Vec<NodeId> = model.variables.mvs.iter()
-            .map(|mv| NodeId::new(ns, mv.node_ids.sp.clone())) 
+            .map(|mv| NodeId::new(ns, mv.node_ids.sp.clone()))
             .collect();
         
-        // 2a. MV Modes (Read Only - check if PID accepts RCAS)
+        // 2a. MV Modes (Read Only - check if PID is in RCAS = 3)
         let mv_mode_nodes: Vec<NodeId> = model.variables.mvs.iter()
             .map(|mv| NodeId::new(ns, mv.node_ids.mode.clone()))
-            .collect();
-        let mv_mode_target_nodes: Vec<NodeId> = model.variables.mvs.iter()
-            .map(|mv| NodeId::new(ns, mv.node_ids.mode_target.clone()))
             .collect();
         
         // 2b. MV Economic Targets (Optional - only if target node exists)
@@ -699,14 +695,10 @@ async fn main() -> Result<()> {
             let pvs_res = opc_interface::read_bulk(&session, &pv_nodes).await;
             let tgts_res = opc_interface::read_bulk(&session, &target_nodes).await;
             
-            // CRITICAL: Read OP (actual output) not SP (setpoint) for feedback control
-            // The DMC needs to know what the PIDs are actually outputting, not what we requested
-            let mv_op_nodes_for_read: Vec<NodeId> = model.variables.mvs.iter()
-                .map(|mv| NodeId::new(ns, mv.node_ids.op.clone()))
-                .collect();
-            let mvs_res = opc_interface::read_bulk(&session, &mv_op_nodes_for_read).await;
+            // Read MV SP (engineering units) as current MV state — NOT OP (valve %),
+            // because DMC writes incremental moves to SP (u_proposed = u_current + delta).
+            let mvs_res = opc_interface::read_bulk(&session, &mv_nodes).await;
             let mv_modes_res = opc_interface::read_bulk(&session, &mv_mode_nodes).await;
-            let mv_mode_targets_res = opc_interface::read_bulk(&session, &mv_mode_target_nodes).await;
             
             // Read MV targets (only for MVs that have target nodes)
             let mut mv_target_values = vec![0.0; model.variables.mvs.len()];
@@ -780,10 +772,6 @@ async fn main() -> Result<()> {
                 println!("❌ Failed to read MV Mode nodes. First node: {:?}", mv_mode_nodes.first());
                 println!("   Expected {} MV Modes", mv_mode_nodes.len());
             }
-            if mv_mode_targets_res.is_err() {
-                println!("❌ Failed to read MV ModeTarget nodes. First node: {:?}", mv_mode_target_nodes.first());
-                println!("   Expected {} MV ModeTargets", mv_mode_target_nodes.len());
-            }
             if dvs_res.is_err() {
                 println!("❌ Failed to read DV PV nodes. First node: {:?}", dv_nodes.first());
                 println!("   Expected {} DV PVs", dv_nodes.len());
@@ -828,8 +816,8 @@ async fn main() -> Result<()> {
                 println!("❌ Failed to read DV Low Limit nodes. First node: {:?}", dv_low_nodes.first());
             }
 
-            match (pvs_res, tgts_res, mvs_res, mv_modes_res, mv_mode_targets_res, dvs_res, high_res, low_res, hh_res, ll_res, cv_high_res, cv_low_res, cv_hh_res, cv_ll_res, cv_weight_res, cv_alpha_res, mv_weight_res, dv_high_res, dv_low_res, mode_res) {
-                (Ok(pvs), Ok(targets), Ok(current_mvs), Ok(mv_modes), Ok(mv_mode_targets), Ok(current_dvs), Ok(lim_h), Ok(lim_l), Ok(lim_hh), Ok(lim_ll), Ok(cv_lim_h), Ok(cv_lim_l), Ok(cv_lim_hh), Ok(cv_lim_ll), Ok(cv_weights), Ok(cv_alphas), Ok(mv_weights), Ok(dv_lim_h), Ok(dv_lim_l), Ok(mode_vec)) => {
+            match (pvs_res, tgts_res, mvs_res, mv_modes_res, dvs_res, high_res, low_res, hh_res, ll_res, cv_high_res, cv_low_res, cv_hh_res, cv_ll_res, cv_weight_res, cv_alpha_res, mv_weight_res, dv_high_res, dv_low_res, mode_res) {
+                (Ok(pvs), Ok(targets), Ok(current_mvs), Ok(mv_modes), Ok(current_dvs), Ok(lim_h), Ok(lim_l), Ok(lim_hh), Ok(lim_ll), Ok(cv_lim_h), Ok(cv_lim_l), Ok(cv_lim_hh), Ok(cv_lim_ll), Ok(cv_weights), Ok(cv_alphas), Ok(mv_weights), Ok(dv_lim_h), Ok(dv_lim_l), Ok(mode_vec)) => {
                     
                     // 1. DETERMINE MODE
                     // 0 = Idle, 1 = Monitor (Calc but don't write), 2 = Engage
@@ -842,8 +830,9 @@ async fn main() -> Result<()> {
                         println!("[{}] Operating mode → {} ({})", engine_id, mode_name, operating_mode);
                     }
 
-                    // If Idle, skip calculation but keep heartbeat alive
+                    // If Idle, skip calculation, reset prediction state, and keep heartbeat alive
                     if operating_mode == 0 {
+                        controller.reset_state();
                         let _ = opc_interface::write_single(&session, &node_solver_status, 0.0).await;
                     } else {
                         // === INPUT VALIDATION (Defense in Depth) ===
@@ -923,6 +912,7 @@ async fn main() -> Result<()> {
                         
                         // If any input is invalid, skip this scan to prevent solver crash
                         if !input_valid {
+                            controller.reset_state();
                             println!("🛑 SKIPPING control scan due to invalid inputs.");
                             println!("   Controller will retry in {} seconds.", model.tuning.sample_time);
                             let _ = opc_interface::write_single(&session, &node_solver_status, 99.0).await; // Status 99 = Input Error
@@ -935,11 +925,17 @@ async fn main() -> Result<()> {
                         
                         // === INPUTS VALIDATED - PROCEED WITH CONTROL ===
 
-                        // B. SOLVE (Always commit predictions - needed for deadtime tracking)
-                        // Bias correction handles discrepancies from unmeasured disturbances (operator moves)
+                        // Determine per-MV availability: only MVs in Remote Cascade (Mode == 3)
+                        // can be moved by the QP; non-RCAS MVs are frozen at Δu = 0 inside the QP
+                        // so active MVs compensate cleanly.
+                        let mv_available: Vec<bool> = mv_modes.iter()
+                            .map(|&m| (m as i32) == 3)
+                            .collect();
+
+                        // B. SOLVE
                         let solve_start = tokio::time::Instant::now();
                         
-                        let dmc_result = controller.next_move(
+                        let dmc_result = controller.next_move_with_availability(
                             &pvs, 
                             &targets, 
                             &current_mvs,
@@ -951,8 +947,9 @@ async fn main() -> Result<()> {
                             &cv_lim_h,     // CV upper limits (for soft constraints & rail-riding)
                             &cv_weights,   // Dynamic CV weights from OPC UA
                             &cv_alphas,    // Dynamic CV alphas from OPC UA
-                            &mv_weights,   // Dynamic MV weights from OPC UA (for future use)
-                            operating_mode == 2  // Commit only in Mode 2 (Engage)
+                            &mv_weights,   // Dynamic MV weights from OPC UA
+                            &mv_available, // Freeze non-RCAS MVs inside QP
+                            operating_mode == 2  // Commit open-loop state only in Mode 2 (Engage)
                         );
 
                         // Calc Execution Time
@@ -1026,12 +1023,6 @@ async fn main() -> Result<()> {
 
                         let delta_mvs = dmc_result.next_move;
 
-                        // Read current OP values for bumpless transfer
-                        let mv_op_nodes: Vec<NodeId> = model.variables.mvs.iter()
-                            .map(|mv| NodeId::new(ns, mv.node_ids.op.clone()))
-                            .collect();
-                        let current_ops = opc_interface::read_bulk(&session, &mv_op_nodes).await.unwrap_or_else(|_| vec![0.0; model.variables.mvs.len()]);
-
                         // --- D. WRITE MV FUTURE PLAN & STEADY STATE ---
                         let m_horizon = model.tuning.control_horizon as usize;
                         let num_mv = model.variables.mvs.len();
@@ -1067,28 +1058,11 @@ async fn main() -> Result<()> {
                             let u_current = current_mvs[i];
                             let u_proposed = u_current + delta;
 
-                            // 1. Check PID Mode - Generic MPC Protocol
-                            // DCS adapter modules translate native modes to this protocol:
-                            //   0 = Operator Control (MAN/IMAN/OOS)
-                            //   1 = Local Auto (PID to local setpoint)
-                            //   2 = Cascade (accepts upstream controller SP)
-                            //   3 = Remote Cascade (accepts MPC SP) ← MPC writes here
+                            // 1. Check PID Mode (0=Operator, 1=Auto, 2=Cascade, 3=RemoteCascade)
+                            // DCS owns SP and bumpless transfer when not in RCAS.
+                            // Non-RCAS MVs are already frozen at Δu=0 inside the QP.
                             let actual_mode = mv_modes[i] as i32;
-                            let target_mode = mv_mode_targets[i] as i32;
-                            
                             if actual_mode != 3 {
-                                // PID not in Remote Cascade yet
-                                if target_mode == 3 {
-                                    // Operator requested Remote Cascade - send bumpless setpoint
-                                    if operating_mode == 2 {
-                                        let bumpless_sp = current_ops[i];
-                                        let _ = opc_interface::write_single(&session, &mv_nodes[i], bumpless_sp).await;
-                                        println!("🔄 {} preparing for Remote Cascade - sending bumpless SP: {:.2}", 
-                                            model.variables.mvs[i].name, bumpless_sp);
-                                    }
-                                } else {
-                                    // Operator hasn't requested Remote Cascade - skip
-                                }
                                 continue;
                             }
 
@@ -1134,6 +1108,7 @@ async fn main() -> Result<()> {
                     }
                 }
                 _ => {
+                    controller.reset_state();
                     println!("⚠️ Communication Error: Failed to read tags.");
                     println!("🔌 Network failed. Restarting connection...");
                     break; // Trigger Reconnect
@@ -1145,7 +1120,7 @@ async fn main() -> Result<()> {
             let _ = opc_interface::write_single(&session, &node_heartbeat, heartbeat_counter as f64).await;
 
             // D. SLEEP (Countdown Loop)
-            let target_tick = Duration::from_secs(model.tuning.sample_time as u64);
+            let target_tick = Duration::from_secs_f64(model.tuning.sample_time.max(0.1));
             
             loop {
                 let elapsed = tick_start.elapsed();

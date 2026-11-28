@@ -184,10 +184,10 @@ pub struct MvLimits {
 pub struct MvNodes {
     #[allow(dead_code)] // Reserved for future feedback validation
     pub pv: String,          // Actual process measurement
-    pub sp: String,          // Setpoint (where MPC writes)
+    pub sp: String,          // Setpoint (where MPC writes in RCAS)
+    #[allow(dead_code)] // Reserved for valve saturation / windup monitoring
     pub op: String,          // PID output to valve
     pub mode: String,        // Actual PID mode (Generic: 0=Operator, 1=Auto, 2=Cascade, 3=RemoteCascade)
-    pub mode_target: String, // Target/requested mode from operator
     #[serde(default)]
     pub target: Option<String>, // Optional economic target node
     pub future_plan: String,

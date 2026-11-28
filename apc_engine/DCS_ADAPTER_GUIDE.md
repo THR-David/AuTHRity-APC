@@ -6,7 +6,7 @@ This document describes the generic MPC mode protocol and required OPC UA nodes 
 
 ## Generic MPC Protocol
 
-The MPC system uses a **vendor-neutral mode protocol**. DCS-specific adapters must translate native modes to the values below.
+The MPC system uses a **vendor-neutral mode protocol**. DCS-specific adapters translate native PID modes to the values below.
 
 ### MPC Mode Values
 
@@ -22,35 +22,30 @@ The MPC system uses a **vendor-neutral mode protocol**. DCS-specific adapters mu
 For each Manipulated Variable, provide these nodes (names are examples):
 
 ```yaml
-MVName:PV           # Process measurement (Double)
-MVName:SP           # Setpoint input for MPC (Double)
-MVName:OP           # Controller output to field (Double)
-MVName:Mode         # Current mode 0-3 (Int32)
-MVName:ModeTarget   # Requested mode 0-3 (Int32)
-MVName:FuturePlan   # Control horizon visualization (Double[])
-MVName:HighLimit    # MV high limit
-MVName:LowLimit     # MV low limit
-MVName:HighHighLimit# MV high-high limit (safety)
-MVName:LowLowLimit  # MV low-low limit (safety)
+MVName:PV            # Process measurement (Double)
+MVName:SP            # Setpoint input for MPC in engineering units (Double)
+MVName:OP            # Controller output to field % (Double)
+MVName:Mode          # Current PID mode 0-3 (Int32)
+MVName:FuturePlan    # Control horizon visualization (Double[])
+MVName:HighLimit     # MV high limit
+MVName:LowLimit      # MV low limit
+MVName:HighHighLimit # MV high-high limit (safety)
+MVName:LowLowLimit   # MV low-low limit (safety)
 ```
 
 ---
 
-## Bumpless Transfer Handshake
+## Pure RCAS Operation (No Custom Handshake)
 
-The MPC implements a standard bumpless transfer sequence:
+`apc_engine` relies on native DCS Remote Cascade (`RCAS`) behavior — no separate `ModeTarget` handshake tag is required:
 
-1. **Operator Action**: Sets `ModeTarget = 3` (Remote Cascade)
-2. **MPC Response**: Writes current `OP` value to `SP` (no bump)
-3. **DCS Response**: Transitions `Mode → 3`
-4. **MPC Control**: Begins sending calculated moves
-
-**Timeline:**
-```
-Scan 1: Mode=1, Target=3  → MPC writes bumpless SP
-Scan 2: Mode=3, Target=3  → MPC writes first controller move
-Scan 3+: Normal operation
-```
+1. **When `Mode != 3` (not in RCAS)**:
+   - The DCS owns `SP` and handles bumpless transfer natively when transitioning into RCAS.
+   - `apc_engine` does **not** write to `SP` and freezes that MV at $\Delta u = 0$ inside the QP so active MVs compensate cleanly.
+2. **When `Mode == 3` (in RCAS)**:
+   - `apc_engine` reads the current `SP` (engineering units), computes the constrained move $\Delta u$, and writes `SP + Δu` when in Engage mode (`OperatingMode == 2`) and within `[LowLowLimit, HighHighLimit]`.
+3. **Watchdog**:
+   - `apc_engine` increments `<Controller>:Heartbeat` every scan. Configure the DCS to drop loops from `RCAS` back to `AUTO` if `Heartbeat` stops updating.
 
 ---
 

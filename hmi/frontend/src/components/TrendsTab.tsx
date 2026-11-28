@@ -765,7 +765,7 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({ cvList, mvList, dvList, de
 
   const allTags = useMemo<TagDef[]>(() => {
     const cvFields = ['PV', 'Target', 'Prediction', 'LowLimit', 'HighLimit'];
-    const mvFields = ['OP', 'SP', 'Mode', 'ModeTarget', 'LowLimit', 'HighLimit'];
+    const mvFields = ['OP', 'SP', 'Mode', 'LowLimit', 'HighLimit'];
 
     const tags: TagDef[] = [];
 
@@ -910,7 +910,7 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({ cvList, mvList, dvList, de
 
       Object.values(next).forEach(v => {
         const isCvCore = v.type === 'CV' && ['PV', 'Target', 'Prediction'].some(s => v.key.endsWith(`:${s}`));
-        const isMvCore = v.type === 'MV' && ['OP', 'SP', 'Mode', 'ModeTarget'].some(s => v.key.endsWith(`:${s}`));
+        const isMvCore = v.type === 'MV' && ['OP', 'SP', 'Mode'].some(s => v.key.endsWith(`:${s}`));
         const isDvCore = v.type === 'DV' && v.key.endsWith(':PV');
         if (preset === 'ALL') v.enabled = true;
         if (preset === 'CV' && (isCvCore || v.key.endsWith(':Error'))) v.enabled = true;
@@ -934,7 +934,7 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({ cvList, mvList, dvList, de
   const isLimitField = (field: string): boolean => field === 'LowLimit' || field === 'HighLimit';
   const isDiagnosticField = (field: string): boolean => field === 'Error' || field === 'ConstraintDistance' || field === 'SaturationFlag';
   const isCoreField = (field: string): boolean =>
-    ['PV', 'Target', 'Prediction', 'OP', 'SP', 'Mode', 'ModeTarget'].includes(field);
+    ['PV', 'Target', 'Prediction', 'OP', 'SP', 'Mode'].includes(field);
   const deferredSeriesSearch = useDeferredValue(seriesSearch);
 
   const seriesRows = useMemo<SeriesRowData[]>(() => {
@@ -1247,7 +1247,6 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({ cvList, mvList, dvList, de
       requested.add(`${mv}:OP`);
       requested.add(`${mv}:SP`);
       requested.add(`${mv}:Mode`);
-      requested.add(`${mv}:ModeTarget`);
       requested.add(`${mv}:LowLimit`);
       requested.add(`${mv}:HighLimit`);
     });
@@ -1482,7 +1481,7 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({ cvList, mvList, dvList, de
     if (!showEvents || visibleWindowRows.length < 2) return [];
 
     const events: TrendEvent[] = [];
-    const keys = Object.keys(variables).filter(k => k.endsWith(':Mode') || k.endsWith(':ModeTarget'));
+    const keys = Object.keys(variables).filter(k => k.endsWith(':Mode'));
     const previous: Record<string, number> = {};
 
     visibleWindowRows.forEach(row => {

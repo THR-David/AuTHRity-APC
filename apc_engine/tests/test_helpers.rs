@@ -68,7 +68,6 @@ pub fn create_simple_1x1_model() -> UnifiedModel {
                     sp: "MV1:SP".to_string(),
                     op: "MV1:OP".to_string(),
                     mode: "MV1:Mode".to_string(),
-                    mode_target: "MV1:ModeTarget".to_string(),
                     target: None,
                     future_plan: "MV1:Plan".to_string(),
                     limits: LimitNodes {
@@ -154,7 +153,6 @@ pub fn create_2x2_model() -> UnifiedModel {
             sp: "MV2:SP".to_string(),
             op: "MV2:OP".to_string(),
             mode: "MV2:Mode".to_string(),
-            mode_target: "MV2:ModeTarget".to_string(),
             target: None,
             future_plan: "MV2:Plan".to_string(),
             limits: LimitNodes {

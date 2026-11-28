@@ -477,3 +477,351 @@ fn test_dynamic_mv_weight_changes_move_aggressiveness() {
         "Lower MV weight should allow larger move than high MV weight"
     );
 }
+
+#[test]
+fn test_ece_factor_does_not_shift_target_or_overshoot() {
+    // Regression test: previously ece_factor divided error_vec (q) without scaling P by 1/ece^2,
+    // causing 1/ece overshoot (e.g. 14x for ece=0.07) or under-correction (0.3% for ece=310).
+    for &ece in &[0.07, 1.0, 310.0] {
+        let mut model = test_helpers::create_simple_1x1_model();
+        model.variables.cvs[0].ece_factor = ece;
+        model.variables.cvs[0].weight = 100.0;
+        model.variables.mvs[0].weight_r = 1e-6;
+        model.variables.mvs[0].max_move = 50.0;
+        model.tuning.terminal_weight_factor = 10.0;
+
+        let step_coeffs = model.physics.step_coefficients.clone();
+        let dv_coeffs = model.physics.dv_coefficients.clone();
+        let mut controller = DmcController::new_from_coefficients(step_coeffs, dv_coeffs, &model);
+
+        // Steady-state gain is 0.5, target is 50, PV is 40 -> required total MV move is +20.0
+        let result = controller.next_move(
+            &[40.0],
+            &[50.0],
+            &[50.0],
+            &[],
+            &[],
+            &[0.0],
+            &[100.0],
+            &[0.0],
+            &[100.0],
+            &[100.0],
+            &[0.0],
+            &[1e-6],
+            true,
+        );
+
+        assert_eq!(result.status, SolverStatus::Solved);
+        let final_pred = *result.predicted_pvs.last().unwrap();
+        assert!(
+            (final_pred - 50.0).abs() < 0.2,
+            "ECE={} shifted target! Expected terminal prediction ~50.0, got {:.4}",
+            ece,
+            final_pred
+        );
+    }
+}
+
+#[test]
+fn test_dynamic_cv_weight_updates_both_hessian_and_gradient() {
+    // Regression test: increasing live CV weight must not overshoot the setpoint.
+    let mut model = test_helpers::create_simple_1x1_model();
+    model.variables.cvs[0].weight = 1.0; // JSON baseline
+    model.variables.mvs[0].weight_r = 1e-5;
+    model.variables.mvs[0].max_move = 50.0;
+    model.tuning.terminal_weight_factor = 10.0;
+
+    let step_coeffs = model.physics.step_coefficients.clone();
+    let mut controller = DmcController::new_from_coefficients(step_coeffs, vec![], &model);
+
+    // Pass 10x larger live CV weight than JSON baseline
+    let result = controller.next_move(
+        &[40.0],
+        &[50.0],
+        &[50.0],
+        &[],
+        &[],
+        &[0.0],
+        &[100.0],
+        &[0.0],
+        &[100.0],
+        &[10.0],
+        &[0.0],
+        &[1e-5],
+        true,
+    );
+
+    assert_eq!(result.status, SolverStatus::Solved);
+    let total_mv_change: f64 = result.future_plan.iter().sum();
+    // With gain 0.5 and error +10, exact steady-state MV move is +20 (not +200!)
+    assert!(
+        (total_mv_change - 20.0).abs() < 0.5,
+        "Live CV weight mismatched Hessian/gradient! Expected total MV move ~20.0, got {:.3}",
+        total_mv_change
+    );
+}
+
+#[test]
+fn test_receding_horizon_exact_plant_tracks_with_zero_bias() {
+    // Regression test: open-loop free response must commit ONLY realized Δu_act,
+    // not the entire M-step planned trajectory.
+    let mut model = test_helpers::create_simple_1x1_model();
+    model.variables.mvs[0].max_move = 5.0;
+    model.variables.mvs[0].weight_r = 0.05;
+    let coeffs = model.physics.step_coefficients[0][0].clone();
+    let p_horizon = model.tuning.prediction_horizon;
+
+    let mut controller = DmcController::new_from_coefficients(
+        model.physics.step_coefficients.clone(),
+        vec![],
+        &model,
+    );
+
+    // Exact step-response plant simulator: y(k) = y0 + sum_{j>=1} s[min(j-1, P-1)] * du(k-j)
+    let y0 = 40.0;
+    let mut mv = 50.0;
+    let mut du_history: Vec<f64> = Vec::new();
+    let target = 50.0;
+
+    let mut cv = y0;
+    for cycle in 0..30 {
+        let result = controller.next_move(
+            &[cv],
+            &[target],
+            &[mv],
+            &[],
+            &[],
+            &[10.0],
+            &[90.0],
+            &[20.0],
+            &[80.0],
+            &[1.0],
+            &[0.0],
+            &[0.05],
+            true,
+        );
+        assert_eq!(result.status, SolverStatus::Solved);
+        if cycle > 0 {
+            assert!(
+                result.cv_bias[0].abs() < 1e-6,
+                "Exact plant should have zero prediction bias at cycle {}, got {:.6}",
+                cycle,
+                result.cv_bias[0]
+            );
+        }
+
+        let du = result.next_move[0];
+        mv += du;
+        du_history.push(du);
+
+        // Compute exact plant output for next scan
+        let mut next_cv = y0;
+        let n = du_history.len();
+        for (i, &past_du) in du_history.iter().enumerate() {
+            let age = n - i; // 1 for the move just made
+            let s_idx = (age - 1).min(p_horizon - 1);
+            next_cv += coeffs[s_idx] * past_du;
+        }
+        cv = next_cv;
+    }
+
+    assert!(
+        (cv - target).abs() < 0.05,
+        "Closed-loop CV should converge to target 50.0, got {:.4}",
+        cv
+    );
+    assert!(
+        (mv - 70.0).abs() < 0.1,
+        "Closed-loop MV should converge to 70.0 (50 + 10/0.5), got {:.4}",
+        mv
+    );
+}
+
+#[test]
+fn test_non_rcas_mv_is_frozen_and_active_mv_compensates() {
+    let model = test_helpers::create_2x2_model();
+    let mut controller = DmcController::new_from_coefficients(
+        model.physics.step_coefficients.clone(),
+        vec![],
+        &model,
+    );
+
+    // Freeze MV0 (not in RCAS), keep MV1 active
+    let result = controller.next_move_with_availability(
+        &[40.0, 38.0],
+        &[50.0, 45.0],
+        &[50.0, 50.0],
+        &[],
+        &[],
+        &[10.0, 10.0],
+        &[90.0, 90.0],
+        &[20.0, 20.0],
+        &[80.0, 80.0],
+        &[1.0, 1.0],
+        &[0.0, 0.0],
+        &[0.1, 0.1],
+        &[false, true],
+        true,
+    );
+
+    assert_eq!(result.status, SolverStatus::Solved);
+    assert!(
+        result.next_move[0].abs() < 1e-6,
+        "Frozen MV0 must not move, got {:.6}",
+        result.next_move[0]
+    );
+    assert!(
+        result.next_move[1] > 0.5,
+        "Active MV1 should compensate for frozen MV0, got {:.4}",
+        result.next_move[1]
+    );
+}
+
+#[test]
+fn test_violated_mv_limit_ramps_back_without_infeasibility() {
+    // Regression test: if current MV is above high limit by more than max_move,
+    // controller must stay feasible and ramp back down at max_move per scan.
+    let mut model = test_helpers::create_simple_1x1_model();
+    model.variables.mvs[0].max_move = 2.0;
+
+    let mut controller = DmcController::new_from_coefficients(
+        model.physics.step_coefficients.clone(),
+        vec![],
+        &model,
+    );
+
+    // MV is at 95.0, operator tightened high limit to 88.0 (7 units above limit > max_move 2.0)
+    let result = controller.next_move(
+        &[50.0],
+        &[50.0],
+        &[95.0],
+        &[],
+        &[],
+        &[10.0],
+        &[88.0],
+        &[20.0],
+        &[80.0],
+        &[1.0],
+        &[0.0],
+        &[0.1],
+        true,
+    );
+
+    assert_eq!(
+        result.status,
+        SolverStatus::Solved,
+        "Violated MV limit must remain feasible via ramp-back relaxation"
+    );
+    assert!(
+        (result.next_move[0] - (-2.0)).abs() < 1e-4,
+        "MV should ramp down at -max_move (-2.0), got {:.4}",
+        result.next_move[0]
+    );
+}
+
+#[test]
+fn test_true_zone_control_allows_mv_maximize_until_cv_high_limit() {
+    // In Zone mode, CV inside [40, 60] must NOT be pinned at current PV (50);
+    // MV Maximize should be free to push MV up until CV reaches 60.
+    let mut model = test_helpers::create_simple_1x1_model();
+    model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
+    model.variables.cvs[0].weight = 10.0;
+    model.variables.cvs[0].slack_weight = 1000.0;
+    model.variables.mvs[0].optimization_mode = MvOptimizationMode::Maximize;
+    model.variables.mvs[0].target_weight = 1.0;
+    model.variables.mvs[0].max_move = 25.0;
+
+    let mut controller = DmcController::new_from_coefficients(
+        model.physics.step_coefficients.clone(),
+        vec![],
+        &model,
+    );
+
+    let result = controller.next_move(
+        &[50.0],
+        &[50.0],
+        &[50.0],
+        &[],
+        &[50.0],
+        &[10.0],
+        &[90.0],
+        &[40.0],
+        &[60.0],
+        &[10.0],
+        &[0.0],
+        &[0.1],
+        true,
+    );
+
+    assert_eq!(result.status, SolverStatus::Solved);
+    assert!(
+        result.next_move[0] > 1.0,
+        "True zone control must allow MV to maximize while CV is inside [40, 60], got {:.4}",
+        result.next_move[0]
+    );
+    let max_pred_cv = result.predicted_pvs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        max_pred_cv <= 60.05,
+        "L1+L2 soft constraint must keep predicted CV at/below high limit 60.0, got {:.4}",
+        max_pred_cv
+    );
+}
+
+#[test]
+fn test_integrating_cv_rejects_unmeasured_ramp_disturbance() {
+    // Tank level integrator: y(k+1) = y(k) + 0.5 * (u(k) - u_nom) + d_ramp
+    let mut model = test_helpers::create_simple_1x1_model();
+    model.variables.cvs[0].is_integrating = true;
+    model.variables.cvs[0].weight = 5.0;
+    model.variables.mvs[0].weight_r = 0.5;
+    model.variables.mvs[0].max_move = 5.0;
+    model.tuning.prediction_horizon = 10;
+    model.tuning.control_horizon = 4;
+    // Ramp step response: s(t) = 0.5 * (t + 1)
+    model.physics.step_coefficients = vec![vec![
+        (1..=10).map(|k| 0.5 * k as f64).collect()
+    ]];
+
+    let mut controller = DmcController::new_from_coefficients(
+        model.physics.step_coefficients.clone(),
+        vec![],
+        &model,
+    );
+
+    let mut level = 50.0;
+    let mut mv = 50.0;
+    let target = 50.0;
+    let unmeasured_outflow = -1.0; // Drains 1.0 per scan -> needs MV = 52.0 for equilibrium
+
+    for _cycle in 0..40 {
+        let result = controller.next_move(
+            &[level],
+            &[target],
+            &[mv],
+            &[],
+            &[],
+            &[0.0],
+            &[100.0],
+            &[10.0],
+            &[90.0],
+            &[5.0],
+            &[0.0],
+            &[0.5],
+            true,
+        );
+        assert_eq!(result.status, SolverStatus::Solved);
+        mv += result.next_move[0];
+        level += 0.5 * (mv - 50.0) + unmeasured_outflow;
+    }
+
+    assert!(
+        (level - target).abs() < 0.1,
+        "Integrating CV should reject unmeasured ramp disturbance with zero offset, got level={:.4}",
+        level
+    );
+    assert!(
+        (mv - 52.0).abs() < 0.1,
+        "MV should settle at equilibrium 52.0 to balance outflow, got mv={:.4}",
+        mv
+    );
+}

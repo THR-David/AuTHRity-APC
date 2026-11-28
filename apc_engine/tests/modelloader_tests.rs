@@ -1,5 +1,7 @@
 // Integration tests for modelloader.rs
-use authrity_apc_engine::modelloader::{load_parametric_model, load_stepresponse_model};
+use authrity_apc_engine::modelloader::{
+    load_parametric_dv_model, load_parametric_model, load_stepresponse_model,
+};
 use authrity_apc_engine::config::*;
 
 // Import test helper models
@@ -201,4 +203,29 @@ fn test_parametric_large_dead_time() {
     for i in 0..10 {
         assert_eq!(coeffs[0][0][i], 0.0, "Response should be zero during dead time at step {}", i);
     }
+}
+
+#[test]
+fn test_load_parametric_dv_model_success() {
+    let mut model = test_helpers::create_model_with_dv();
+    model.metadata.model_type = "parametric".to_string();
+    model.physics.gain = vec![vec![0.5]];
+    model.physics.tau = vec![vec![5.0]];
+    model.physics.dead_time = vec![vec![1.0]];
+    model.physics.gain_dv = vec![vec![-0.3]];
+    model.physics.tau_dv = vec![vec![4.0]];
+    model.physics.dead_time_dv = vec![vec![0.0]];
+
+    let dv_coeffs = load_parametric_dv_model(&model).expect("Should load parametric DV model");
+    assert_eq!(dv_coeffs.len(), 1);
+    assert_eq!(dv_coeffs[0].len(), 1);
+    assert_eq!(dv_coeffs[0][0].len(), model.tuning.prediction_horizon);
+    assert!(
+        dv_coeffs[0][0][0] < 0.0,
+        "Zero dead-time DV with negative gain should respond immediately at step 0"
+    );
+    assert!(
+        dv_coeffs[0][0][9] < dv_coeffs[0][0][0],
+        "DV step response magnitude should grow over the horizon"
+    );
 }
