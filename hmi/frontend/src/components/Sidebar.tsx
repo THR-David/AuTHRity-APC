@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 interface SidebarProps {
     activeModel: string;
     onSelect: (model: string) => void;
-    allowGenerator: boolean;
     allowSettings: boolean;
     username: string;
     role: string;
@@ -13,7 +12,7 @@ interface SidebarProps {
 }
 
 
-export const Sidebar = ({ activeModel, onSelect, allowGenerator, allowSettings, username, role, onChangePassword, onLogout }: SidebarProps) => {
+export const Sidebar = ({ activeModel, onSelect, allowSettings, username, role, onChangePassword, onLogout }: SidebarProps) => {
     const [modelList, setModelList] = useState<string[]>([]);
     const [accountMenuOpen, setAccountMenuOpen] = useState(false);
     const accountMenuRef = useRef<HTMLDivElement | null>(null);
@@ -97,24 +96,6 @@ export const Sidebar = ({ activeModel, onSelect, allowGenerator, allowSettings, 
                         {modelName}
                     </button>
                 ))}
-
-                <div className="my-4 border-b border-slate-800"></div>
-
-                <div className="text-xs font-bold text-slate-500 uppercase px-3 mb-2">Tools</div>
-                
-                {allowGenerator && (
-                    <button 
-                        onClick={() => onSelect("Generator")}
-                        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200
-                        ${activeModel === "Generator" 
-                            ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" 
-                            : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
-                        }`}
-                    >
-                        <Layers size={18} />
-                        Generator
-                    </button>
-                )}
             </nav>
 
             {/* Footer */}

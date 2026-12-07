@@ -9,3 +9,4 @@ pub mod config;
 pub mod dmc;
 pub mod modelloader;
 pub mod opc_interface;
+pub mod steady_state;

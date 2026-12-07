@@ -1,6 +1,6 @@
 # AuTHRity System Overview (code-aligned)
 
-This document reflects the current implementation across `hmi`, `controller_host`, `apc_engine`, `opcua_server`, and `virtual_plant`.
+This document reflects the current implementation across `model_studio`, `apc_engine`, `controller_host`, `hmi`, `opcua_server`, and `virtual_plant`.
 
 ---
 
@@ -41,6 +41,13 @@ This document reflects the current implementation across `hmi`, `controller_host
 
 ## Service Responsibilities
 
+## `model_studio` (Offline DMCplus Modeling Workbench)
+- Native Rust (`eframe` / `egui` / `egui_plot`) desktop workbench for the full offline modeling lifecycle.
+- Imports Aspen DMC Collect (`.clc`), CSV/TXT, or QuestDB historian data with immutable raw samples and non-destructive interpolation/slice replay.
+- Runs Multi-TTSS Block-Hankel SVD Subspace and Regularized FIR identification over Dependents & Independents with optional exact steady-state gain Clarabel QP constraints.
+- Assembles Master Models, verifies closed-loop control in-process against `authrity_apc_engine::dmc::DmcController`, persists `.amsp` workspaces atomically, and exports/deploys `UnifiedModel` `.json` + pure-RCAS OPC UA `.yaml`.
+- Detailed index: [model_studio/ARCHITECTURE_INDEX.md](model_studio/ARCHITECTURE_INDEX.md).
+
 ## `controller_host` (Supervisor)
 - Hosts controller lifecycle API (`/api/controllers`, `/start`, `/stop`, `/config`, `/models/...`, `/api/deploy`).
 - Stores deployed model files by controller folder/version.
@@ -49,9 +56,9 @@ This document reflects the current implementation across `hmi`, `controller_host
 - Exposes health endpoint (`/api/health`).
 
 ## `apc_engine` (Controller runtime)
-- Loads `UnifiedModel` JSON.
-- Runs periodic DMC cycle: reads OPC UA values, solves constrained moves, writes outputs in engage mode.
-- Honors operating mode and per-MV mode gates (remote cascade logic).
+- Loads `UnifiedModel` JSON (`parametric` or `step_response`).
+- Runs periodic Two-Stage Ranked LP/QP + Dynamic QP DMC cycle (`clarabel`, default `terminal_weight = 1.0`): reads OPC UA values, solves constrained moves, writes outputs in engage mode.
+- Uses pure native DCS Remote Cascade (`Mode == 3`, no `ModeTarget`).
 - Supports model save trigger path (`save_configuration`) for runtime snapshots.
 - Reads live tuning/limits from OPC UA each cycle (JSON is baseline, OPC is live truth).
 
@@ -213,6 +220,7 @@ This document reflects the current implementation across `hmi`, `controller_host
 
 ## File Anchors
 
+- Model Studio entry & shell: `model_studio/src/main.rs` (index: `model_studio/ARCHITECTURE_INDEX.md`)
 - HMI app/bootstrap/routes: `hmi/src/main.rs`
 - HMI auth/RBAC: `hmi/src/auth.rs`
 - HMI route handlers + WS authorization: `hmi/src/web_routes.rs`
@@ -225,7 +233,10 @@ This document reflects the current implementation across `hmi`, `controller_host
 
 ## Related Docs
 
+- `AGENTS.md`
 - `README.md`
+- `model_studio/README.md`
+- `model_studio/ARCHITECTURE_INDEX.md`
+- `roadmap/ROADMAP.md`
 - `CONFIGURATION_GUIDE.md`
 - `hmi/QUESTDB_SETUP.md`
-- `roadmap/hmi-rbac-implementation-plan.md`

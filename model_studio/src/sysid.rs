@@ -1,0 +1,1677 @@
+// src/sysid.rs
+//
+// DMCplus-grade System Identification & Data Acquisition Engine:
+//   • QuestDB Tag Discovery + HTTP SQL Loader (primary historian workflow)
+//   • CSV File Loader (offline / pre-APC exports)
+//   • Coupled MIMO Synthetic Plant Generator (with realistic spikes & multi-input moves)
+//   • Multi-TTSS Identification Case Bank Runner:
+//       - Subspace Identification (Ho-Kalman / PBSID Block-Hankel SVD with automatic order selection
+//         + BIBO stabilization + optimal data-space input-matrix refit)
+//       - MISO Regularized Differenced FIR
+//       - Both Unconstrained [Unc] and Sign/Monotonicity-Constrained [Con] (solved via Clarabel QP)
+//         across every configured TTSS horizon (e.g. 45 / 90 / 120 min)
+
+use crate::model::{fopdt_curve, StudioModel};
+use crate::project::{
+    parse_ttss_list, CandidateModelResult, CaseCvBankResult, DataSlice, DataVector, GainConstraint,
+    IdCase, IdentifiedInputCurve, ModelFamily, SliceKind, StudioDataset, VectorRole,
+};
+use anyhow::{anyhow, Context, Result};
+use chrono::DateTime;
+use clarabel::algebra::CscMatrix;
+use clarabel::solver::{DefaultSettings, DefaultSolver, IPSolver, SolverStatus, SupportedConeT};
+use nalgebra::{DMatrix, DVector};
+use std::collections::HashMap;
+use std::path::Path;
+
+/// Discover distinct tag names available in a QuestDB historian table.
+pub fn list_questdb_tags(base_url: &str, table: &str) -> Result<Vec<String>> {
+    let clean_url = base_url.trim_end_matches('/');
+    let sql = format!("SELECT DISTINCT tag FROM {} ORDER BY tag ASC", table);
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+
+    let resp = client
+        .get(format!("{}/exec", clean_url))
+        .query(&[("query", sql.as_str())])
+        .send()
+        .context("Failed to connect to QuestDB HTTP API")?;
+
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().unwrap_or_default();
+        return Err(anyhow!("QuestDB error {}: {}", code, body));
+    }
+
+    let val: serde_json::Value = resp.json().context("Invalid JSON from QuestDB")?;
+    let rows = val
+        .get("dataset")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("QuestDB response missing 'dataset'"))?;
+
+    let tags: Vec<String> = rows
+        .iter()
+        .filter_map(|r| r.as_array()?.first()?.as_str().map(|s| s.to_string()))
+        .collect();
+
+    Ok(tags)
+}
+
+/// Pull selected tags from QuestDB into a `StudioDataset`.
+pub fn load_dataset_from_questdb(
+    dataset_name: &str,
+    base_url: &str,
+    table: &str,
+    tags: &[String],
+    minutes_back: i64,
+    sample_sec: u32,
+) -> Result<StudioDataset> {
+    if tags.is_empty() {
+        return Err(anyhow!("Select at least one tag to fetch from QuestDB"));
+    }
+    let clean_url = base_url.trim_end_matches('/');
+    let tag_list = tags
+        .iter()
+        .map(|t| format!("'{}'", t.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let sql = format!(
+        "SELECT timestamp, tag, avg(value) AS val FROM {} WHERE tag IN ({}) AND timestamp > dateadd('m', -{}, now()) SAMPLE BY {}s FILL(PREV) ORDER BY timestamp ASC",
+        table,
+        tag_list,
+        minutes_back.max(1),
+        sample_sec.max(1)
+    );
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()?;
+
+    let resp = client
+        .get(format!("{}/exec", clean_url))
+        .query(&[("query", sql.as_str())])
+        .send()
+        .context("Failed to connect to QuestDB HTTP API")?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().unwrap_or_default();
+        return Err(anyhow!("QuestDB error {}: {}", status, body));
+    }
+
+    let json_val: serde_json::Value = resp.json().context("Invalid JSON response from QuestDB")?;
+    let rows = json_val
+        .get("dataset")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("QuestDB response missing 'dataset' array"))?;
+
+    if rows.is_empty() {
+        return Err(anyhow!("QuestDB returned 0 rows for selected tags/range"));
+    }
+
+    let mut ts_list: Vec<f64> = Vec::new();
+    let mut t0_opt: Option<f64> = None;
+    let mut col_data: Vec<Vec<f64>> = vec![Vec::new(); tags.len()];
+    let mut last_vals = vec![0.0; tags.len()];
+    let mut last_ts_str = String::new();
+
+    for row in rows {
+        let arr = match row.as_array() {
+            Some(a) if a.len() >= 3 => a,
+            _ => continue,
+        };
+        let ts_str = arr[0].as_str().unwrap_or_default();
+        let tag_str = arr[1].as_str().unwrap_or_default();
+        let val = arr[2].as_f64().unwrap_or(f64::NAN);
+        if !val.is_finite() {
+            continue;
+        }
+
+        if ts_str != last_ts_str {
+            let t_sec = DateTime::parse_from_rfc3339(ts_str)
+                .map(|dt| dt.timestamp() as f64 + (dt.timestamp_subsec_nanos() as f64) * 1e-9)
+                .unwrap_or(ts_list.len() as f64 * sample_sec as f64);
+            let t0 = *t0_opt.get_or_insert(t_sec);
+            ts_list.push((t_sec - t0).max(0.0));
+            for i in 0..tags.len() {
+                col_data[i].push(last_vals[i]);
+            }
+            last_ts_str = ts_str.to_string();
+        }
+
+        if let Some(pos) = tags.iter().position(|t| t == tag_str) {
+            last_vals[pos] = val;
+            if let Some(slot) = col_data[pos].last_mut() {
+                *slot = val;
+            }
+        }
+    }
+
+    let vectors = tags
+        .iter()
+        .zip(col_data.into_iter())
+        .map(|(tag, values)| DataVector {
+            name: tag.clone(),
+            description: String::new(),
+            units: String::new(),
+            role: infer_role_from_tag(tag),
+            formula: None,
+            raw_values: values.clone(),
+            values,
+        })
+        .collect();
+
+    Ok(StudioDataset {
+        name: dataset_name.to_string(),
+        source: format!("QuestDB ({} @ {}s, last {}m)", table, sample_sec, minutes_back),
+        start_epoch_sec: t0_opt,
+        timestamps_sec: ts_list,
+        vectors,
+        slices: Vec::new(),
+        interpolations: Vec::new(),
+        vector_lists: Vec::new(),
+        next_edit_id: 0,
+    })
+}
+
+/// Load a CSV file (column 0 = ISO-8601 timestamp or seconds, remaining numeric columns = vectors).
+pub fn load_dataset_from_csv(path: &Path) -> Result<StudioDataset> {
+    let mut reader = csv::ReaderBuilder::new()
+        .flexible(true)
+        .from_path(path)
+        .with_context(|| format!("Failed to open CSV: {}", path.display()))?;
+
+    let headers: Vec<String> = reader
+        .headers()
+        .context("Missing CSV headers")?
+        .iter()
+        .map(|s| s.trim().to_string())
+        .collect();
+
+    if headers.len() < 2 {
+        return Err(anyhow!("CSV must have at least 2 columns (timestamp + 1 vector)"));
+    }
+
+    let mut raw_rows: Vec<Vec<String>> = Vec::new();
+    for rec in reader.records() {
+        let r = rec?;
+        if r.len() >= 2 {
+            raw_rows.push(r.iter().map(|s| s.trim().to_string()).collect());
+        }
+    }
+    if raw_rows.len() < 5 {
+        return Err(anyhow!("CSV has fewer than 5 data rows"));
+    }
+
+    let mut timestamps_sec = Vec::with_capacity(raw_rows.len());
+    let mut t0_opt: Option<f64> = None;
+    let mut has_calendar_ts = false;
+
+    for (idx, row) in raw_rows.iter().enumerate() {
+        let s = &row[0];
+        let parsed = if let Ok(v) = s.parse::<f64>() {
+            v
+        } else if let Some(epoch) = parse_clc_timestamp(s) {
+            has_calendar_ts = true;
+            epoch
+        } else {
+            idx as f64
+        };
+        let t0 = *t0_opt.get_or_insert(parsed);
+        timestamps_sec.push((parsed - t0).max(0.0));
+    }
+
+    let mut vectors = Vec::new();
+    for col_i in 1..headers.len() {
+        let mut vals = Vec::with_capacity(raw_rows.len());
+        let mut valid_count = 0usize;
+        let mut last_valid = 0.0f64;
+
+        for row in &raw_rows {
+            if let Some(cell) = row.get(col_i) {
+                if let Ok(v) = cell.parse::<f64>() {
+                    if v.is_finite() {
+                        last_valid = v;
+                        valid_count += 1;
+                    }
+                }
+            }
+            vals.push(last_valid);
+        }
+
+        if valid_count >= raw_rows.len() / 2 {
+            let name = headers[col_i].clone();
+            vectors.push(DataVector {
+                role: infer_role_from_tag(&name),
+                name,
+                description: String::new(),
+                units: String::new(),
+                formula: None,
+                raw_values: vals.clone(),
+                values: vals,
+            });
+        }
+    }
+
+    if vectors.is_empty() {
+        return Err(anyhow!("No numeric vector columns found in CSV"));
+    }
+
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("CSV_Dataset")
+        .to_string();
+
+    Ok(StudioDataset {
+        name,
+        source: format!("CSV: {}", path.display()),
+        start_epoch_sec: if has_calendar_ts { t0_opt } else { None },
+        timestamps_sec,
+        vectors,
+        slices: Vec::new(),
+        interpolations: Vec::new(),
+        vector_lists: Vec::new(),
+        next_edit_id: 0,
+    })
+}
+
+/// Auto-detect and load either an Aspen DMCplus Collect (`.clc`) file or a standard `.csv`/`.txt` file.
+pub fn load_dataset_from_file(path: &Path) -> Result<StudioDataset> {
+    let is_clc_ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("clc"))
+        .unwrap_or(false);
+    if is_clc_ext {
+        return load_dataset_from_clc(path);
+    }
+
+    // Content sniff in case a .txt file is actually an Aspen .CLC export
+    if let Ok(head) = std::fs::read_to_string(path) {
+        if head.lines().take(15).any(|l| l.trim().starts_with("==========")) {
+            return load_dataset_from_clc(path);
+        }
+    }
+    load_dataset_from_csv(path)
+}
+
+/// Parse an Aspen DMCplus Collect (`.clc`) ASCII data file into a `StudioDataset`:
+///   • Header: title, description, n_tags, tags_per_block, start_time, dt_tenths_sec, n_rows
+///   • Tag table (`====` delimited): `TagName~~~Alias~~~Description~~~Units`
+///   • Multi-block data (`====` delimited, typically 10 tags/block): `MM-DD-YYYY HH:MM:SS, val, G/B, ...`
+///   • Drops trailing all-bad (`B` / `-9999`) sentinel rows and forward/back-fills isolated bad samples.
+pub fn load_dataset_from_clc(path: &Path) -> Result<StudioDataset> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read CLC file: {}", path.display()))?;
+
+    let is_sep = |line: &str| {
+        let t = line.trim();
+        t.len() >= 10 && t.chars().all(|c| c == '=')
+    };
+
+    // Split file into sections delimited by `========...` separator lines
+    let mut sections: Vec<Vec<&str>> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_sep(trimmed) {
+            sections.push(std::mem::take(&mut current));
+        } else {
+            current.push(trimmed);
+        }
+    }
+    if !current.is_empty() {
+        sections.push(current);
+    }
+
+    if sections.len() < 3 {
+        return Err(anyhow!(
+            "Invalid .CLC format: expected header, tag table, and at least one data block"
+        ));
+    }
+
+    // --- Section 0: Header ---
+    let header = &sections[0];
+    let title = header
+        .first()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("CLC_Dataset")
+                .to_string()
+        });
+    let expected_tags: usize = header
+        .get(2)
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    let tags_per_block: usize = header
+        .get(3)
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(10)
+        .max(1);
+    let header_start_epoch = header
+        .get(4)
+        .and_then(|s| parse_clc_timestamp(s.trim()));
+    // Header line 6 in Aspen DMC Collect (.clc) is the plant sample interval in seconds (e.g. 20s).
+    let header_dt_sec: Option<f64> = header
+        .get(5)
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|&v| v.is_finite() && v > 0.0);
+
+    // --- Section 1: Tag Metadata (`Tag~~~Alias~~~Description~~~Units`) ---
+    let tag_lines = &sections[1];
+    let n_tags = if expected_tags > 0 {
+        expected_tags.min(tag_lines.len())
+    } else {
+        tag_lines.len()
+    };
+    if n_tags == 0 {
+        return Err(anyhow!("No tags found in .CLC tag metadata section"));
+    }
+
+    struct ClcTagMeta {
+        name: String,
+        description: String,
+        units: String,
+    }
+    let mut metas = Vec::with_capacity(n_tags);
+    for line in tag_lines.iter().take(n_tags) {
+        let parts: Vec<&str> = line.split("~~~").collect();
+        let name = parts.first().map(|s| s.trim()).unwrap_or("").to_string();
+        let desc = parts.get(2).map(|s| s.trim()).unwrap_or("").to_string();
+        let units = parts.get(3).map(|s| s.trim()).unwrap_or("").to_string();
+        metas.push(ClcTagMeta {
+            name: if name.is_empty() {
+                format!("Tag_{}", metas.len() + 1)
+            } else {
+                name
+            },
+            description: desc,
+            units,
+        });
+    }
+
+    // --- Sections 2..: Data Blocks (each block has up to `tags_per_block` tags) ---
+    let data_blocks = &sections[2..];
+    let n_rows = data_blocks.iter().map(|b| b.len()).min().unwrap_or(0);
+    if n_rows < 2 {
+        return Err(anyhow!("CLC data blocks contain fewer than 2 rows"));
+    }
+
+    // Build timeline anchored at Header Start Time (line 5) with Header Sample Time (line 6, seconds).
+    // (In Aspen training/simulator .clc exports, wall-clock row timestamps may be 10x accelerated
+    //  while header line 6 holds the true plant sample period, e.g. 20s.)
+    let row0_epoch = data_blocks[0]
+        .first()
+        .and_then(|l| l.split(',').next())
+        .and_then(|s| parse_clc_timestamp(s.trim()));
+    let start_epoch_sec = header_start_epoch.or(row0_epoch);
+
+    let mut timestamps_sec = Vec::with_capacity(n_rows);
+    if let Some(dt_sec) = header_dt_sec {
+        for row_i in 0..n_rows {
+            timestamps_sec.push(row_i as f64 * dt_sec);
+        }
+    } else {
+        let mut t0_opt: Option<f64> = None;
+        for (row_i, line) in data_blocks[0].iter().take(n_rows).enumerate() {
+            let ts_field = line.split(',').next().unwrap_or("").trim();
+            let parsed = parse_clc_timestamp(ts_field).unwrap_or(row_i as f64);
+            let t0 = *t0_opt.get_or_insert(parsed);
+            timestamps_sec.push((parsed - t0).max(0.0));
+        }
+    }
+
+    // Parse values & quality flags across all blocks
+    let mut raw_values: Vec<Vec<Option<f64>>> = vec![vec![None; n_rows]; n_tags];
+    let mut row_has_any_good = vec![false; n_rows];
+    let mut bad_sample_count = 0usize;
+
+    for (blk_i, block_lines) in data_blocks.iter().enumerate() {
+        let tag_offset = blk_i * tags_per_block;
+        if tag_offset >= n_tags {
+            break;
+        }
+        let blk_tags = (n_tags - tag_offset).min(tags_per_block);
+
+        for (row_i, line) in block_lines.iter().take(n_rows).enumerate() {
+            let mut fields = line.split(',');
+            let _ts = fields.next(); // timestamp already parsed from block 0
+            for local_j in 0..blk_tags {
+                let val_str = fields.next().map(|s| s.trim()).unwrap_or("");
+                let qual_str = fields.next().map(|s| s.trim()).unwrap_or("G");
+                let is_good = !qual_str.eq_ignore_ascii_case("B")
+                    && !qual_str.eq_ignore_ascii_case("BAD");
+                if is_good {
+                    if let Ok(v) = val_str.parse::<f64>() {
+                        if v.is_finite() {
+                            raw_values[tag_offset + local_j][row_i] = Some(v);
+                            row_has_any_good[row_i] = true;
+                            continue;
+                        }
+                    }
+                }
+                bad_sample_count += 1;
+            }
+        }
+    }
+
+    // Drop trailing all-bad sentinel rows (e.g., `-9999.00,B` at end of DMC Collect files)
+    let mut clean_rows = n_rows;
+    while clean_rows > 0 && !row_has_any_good[clean_rows - 1] {
+        clean_rows -= 1;
+    }
+    if clean_rows < 2 {
+        return Err(anyhow!("CLC file contains no valid (Good quality) data rows"));
+    }
+    timestamps_sec.truncate(clean_rows);
+
+    // Fill any isolated interior bad-quality values by forward-fill (and backfill for leading bad)
+    let mut vectors = Vec::with_capacity(n_tags);
+    for (tag_i, meta) in metas.into_iter().enumerate() {
+        let slice = &raw_values[tag_i][..clean_rows];
+        let first_good = slice.iter().flatten().copied().next().unwrap_or(0.0);
+        let mut last_good = first_good;
+        let mut vals = Vec::with_capacity(clean_rows);
+        for opt in slice {
+            if let Some(v) = opt {
+                last_good = *v;
+            }
+            vals.push(last_good);
+        }
+        vectors.push(DataVector {
+            role: infer_role_from_tag(&meta.name),
+            name: meta.name,
+            description: meta.description,
+            units: meta.units,
+            formula: None,
+            raw_values: vals.clone(),
+            values: vals,
+        });
+    }
+
+    let trimmed_tail = n_rows - clean_rows;
+    let source = if trimmed_tail > 0 || bad_sample_count > 0 {
+        format!(
+            "DMC Collect (.clc): {} ({} trailing bad row(s) dropped)",
+            path.file_name().and_then(|s| s.to_str()).unwrap_or("file.clc"),
+            trimmed_tail
+        )
+    } else {
+        format!(
+            "DMC Collect (.clc): {}",
+            path.file_name().and_then(|s| s.to_str()).unwrap_or("file.clc")
+        )
+    };
+
+    Ok(StudioDataset {
+        name: title,
+        source,
+        start_epoch_sec,
+        timestamps_sec,
+        vectors,
+        slices: Vec::new(),
+        interpolations: Vec::new(),
+        vector_lists: Vec::new(),
+        next_edit_id: 0,
+    })
+}
+
+fn parse_clc_timestamp(s: &str) -> Option<f64> {
+    if let Ok(v) = s.parse::<f64>() {
+        return Some(v);
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Some(dt.timestamp() as f64 + (dt.timestamp_subsec_nanos() as f64) * 1e-9);
+    }
+    for fmt in [
+        "%m-%d-%Y %H:%M:%S%.f",
+        "%m-%d-%Y %H:%M:%S",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+        "%d-%m-%Y %H:%M:%S",
+        "%m/%d/%Y %H:%M:%S",
+    ] {
+        if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(s, fmt) {
+            return Some(
+                ndt.and_utc().timestamp() as f64
+                    + (ndt.and_utc().timestamp_subsec_nanos() as f64) * 1e-9,
+            );
+        }
+    }
+    None
+}
+
+/// Generate a realistic coupled 2-MV + 1-DV → 2-CV step-test dataset matching the default Master Model
+/// (`Reflux`, `Steam`, `Feed_Flow` → `Top_Comp`, `Btm_Temp`), including a simulated bad-data period
+/// so you can immediately exercise vector math, bad-data slicing, and Multi-TTSS Subspace + FIR.
+#[allow(dead_code)]
+pub fn generate_coupled_mimo_dataset(sample_time: f64) -> StudioDataset {
+    let dt = sample_time.max(1.0);
+    let n = 400; // ~66 min at Ts=10s
+    let mut ts = Vec::with_capacity(n);
+
+    // Independent multi-step excitations (uncorrelated so MISO separates all 3 inputs cleanly!)
+    let mut reflux = vec![80.0; n];
+    let mut steam = vec![50.0; n];
+    let mut feed = vec![140.0; n];
+
+    for k in 0..n {
+        ts.push(k as f64 * dt);
+        reflux[k] = if k < 25 { 80.0 }
+            else if k < 90 { 92.0 }
+            else if k < 170 { 72.0 }
+            else if k < 260 { 86.0 }
+            else if k < 330 { 76.0 }
+            else { 84.0 };
+
+        steam[k] = if k < 55 { 50.0 }
+            else if k < 130 { 58.0 }
+            else if k < 210 { 44.0 }
+            else if k < 290 { 54.0 }
+            else if k < 360 { 46.0 }
+            else { 50.0 };
+
+        feed[k] = if k < 105 { 140.0 }
+            else if k < 195 { 155.0 }
+            else if k < 280 { 130.0 }
+            else { 145.0 };
+    }
+
+    // True coupled FOPDT plant (matches StudioModel::default() physics):
+    //   Top_Comp <- Reflux (+0.18, τ=70, θ=20), Steam (-0.25, τ=50, θ=10), Feed (-0.08, τ=60, θ=20)
+    //   Btm_Temp <- Reflux (-0.35, τ=60, θ=10), Steam (+0.90, τ=40, θ=10), Feed (-0.12, τ=50, θ=10)
+    let sim_channel = |u: &[f64], u0: f64, gain: f64, tau: f64, theta: f64| -> Vec<f64> {
+        let d = (theta / dt).round() as usize;
+        let a = 1.0 - (-dt / tau).exp();
+        let mut x = 0.0;
+        let mut out = Vec::with_capacity(n);
+        for k in 0..n {
+            let u_del = u[k.saturating_sub(d)] - u0;
+            x += a * (gain * u_del - x);
+            out.push(x);
+        }
+        out
+    };
+
+    let c0_r = sim_channel(&reflux, 80.0, 0.18, 70.0, 20.0);
+    let c0_s = sim_channel(&steam, 50.0, -0.25, 50.0, 10.0);
+    let c0_f = sim_channel(&feed, 140.0, -0.08, 60.0, 20.0);
+
+    let c1_r = sim_channel(&reflux, 80.0, -0.35, 60.0, 10.0);
+    let c1_s = sim_channel(&steam, 50.0, 0.90, 40.0, 10.0);
+    let c1_f = sim_channel(&feed, 140.0, -0.12, 50.0, 10.0);
+
+    let mut top_comp = Vec::with_capacity(n);
+    let mut btm_temp = Vec::with_capacity(n);
+    let mut rng: u64 = 0xD1B54A32D192ED03;
+
+    for k in 0..n {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let n0 = (((rng >> 33) as f64) / (u32::MAX as f64) - 0.5) * 0.08;
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let n1 = (((rng >> 33) as f64) / (u32::MAX as f64) - 0.5) * 0.12;
+
+        // Inject a brief simulated analyzer upset around k=225..238 to demonstrate Exclude Slices!
+        let bad_upset = if (225..238).contains(&k) { 4.5 } else { 0.0 };
+
+        top_comp.push(96.0 + c0_r[k] + c0_s[k] + c0_f[k] + n0 + bad_upset);
+        btm_temp.push(125.0 + c1_r[k] + c1_s[k] + c1_f[k] + n1);
+    }
+
+    StudioDataset {
+        name: "StepTest_Demo".to_string(),
+        source: "Synthetic 2×2+DV Coupled Plant (with analyzer upset at 2250–2380s)".to_string(),
+        start_epoch_sec: None,
+        timestamps_sec: ts,
+        vectors: vec![
+            DataVector { name: "Reflux".into(), description: "Overhead Reflux Flow SP".into(), units: "m3/h".into(), role: VectorRole::Mv, formula: None, raw_values: reflux.clone(), values: reflux },
+            DataVector { name: "Steam".into(), description: "Reboiler Steam Flow SP".into(), units: "t/h".into(), role: VectorRole::Mv, formula: None, raw_values: steam.clone(), values: steam },
+            DataVector { name: "Feed_Flow".into(), description: "Column Feed Rate".into(), units: "m3/h".into(), role: VectorRole::Dv, formula: None, raw_values: feed.clone(), values: feed },
+            DataVector { name: "Top_Comp".into(), description: "Top Product Composition".into(), units: "mol%".into(), role: VectorRole::Cv, formula: None, raw_values: top_comp.clone(), values: top_comp },
+            DataVector { name: "Btm_Temp".into(), description: "Bottom Tray Temperature".into(), units: "degC".into(), role: VectorRole::Cv, formula: None, raw_values: btm_temp.clone(), values: btm_temp },
+        ],
+        slices: vec![DataSlice {
+            name: "Analyzer Upset".to_string(),
+            start_sec: 2230.0,
+            end_sec: 2420.0,
+            kind: SliceKind::ExcludeBad,
+            enabled: true,
+        }],
+        interpolations: Vec::new(),
+        vector_lists: Vec::new(),
+        next_edit_id: 0,
+    }
+}
+
+fn infer_role_from_tag(tag: &str) -> VectorRole {
+    let lower = tag.to_ascii_lowercase();
+    if lower.ends_with(":sp") || lower.ends_with("_sp") || lower.contains("bias") {
+        VectorRole::Mv
+    } else if lower.contains("feed") || lower.contains("_dv") || lower.ends_with(":dv") {
+        VectorRole::Dv
+    } else if lower.ends_with(":pv")
+        || lower.ends_with("_pv")
+        || lower.ends_with(":op")
+        || lower.ends_with("_op")
+        || lower.ends_with("_pf")
+    {
+        VectorRole::Cv
+    } else {
+        VectorRole::Unused
+    }
+}
+
+struct ActiveInputSpec {
+    input_idx: usize,
+    name: String,
+    constraint: GainConstraint,
+}
+
+struct MisoSegment {
+    t: Vec<f64>,
+    y: Vec<f64>,
+    u: Vec<Vec<f64>>, // [input_idx][sample_idx]
+}
+
+struct NormalEquations {
+    xtx: DMatrix<f64>,
+    xty: DVector<f64>,
+    n_obs: usize,
+    scale: f64,
+}
+
+/// Run a DMCplus Multi-TTSS Identification Case across all selected datasets & clean slices.
+/// Produces a full candidate bank per active CV:
+///   • Subspace [Unc] & [Con] for each Subspace TTSS horizon (e.g. 45, 90, 120 min)
+///   • FIR [Unc] & [Con] for each FIR TTSS horizon
+pub fn run_identification_case(
+    case: &IdCase,
+    master: &StudioModel,
+    datasets: &[StudioDataset],
+) -> Result<Vec<CaseCvBankResult>> {
+    if case.dataset_indices.is_empty() {
+        return Err(anyhow!("Select at least one Dataset for this Case"));
+    }
+    if !case.run_subspace && !case.run_fir {
+        return Err(anyhow!("Enable at least one model family (Subspace or FIR)"));
+    }
+    if !case.run_unconstrained && !case.run_constrained {
+        return Err(anyhow!("Enable at least Unconstrained or Constrained identification"));
+    }
+
+    let sub_ttss = if case.run_subspace {
+        parse_ttss_list(&case.subspace_ttss_text)
+    } else {
+        Vec::new()
+    };
+    let fir_ttss = if case.run_fir {
+        parse_ttss_list(&case.fir_ttss_text)
+    } else {
+        Vec::new()
+    };
+    if sub_ttss.is_empty() && fir_ttss.is_empty() {
+        return Err(anyhow!(
+            "Enter at least one valid TTSS horizon in minutes (e.g. '45, 90, 120')"
+        ));
+    }
+
+    let dt = master.sample_time.max(0.1);
+    let mut bank_results = Vec::new();
+
+    for (dep_i, dep_name) in case.dependents.iter().enumerate() {
+        if !case.active_dependents.get(dep_i).copied().unwrap_or(false) {
+            continue;
+        }
+
+        // Gather active Independents and their optional Gain Constraints (blank = Free, 0 = Exclude, number = Fixed K_ss)
+        let mut active_inputs: Vec<ActiveInputSpec> = Vec::new();
+        for (ind_j, ind_name) in case.independents.iter().enumerate() {
+            let ind_on = case.active_independents.get(ind_j).copied().unwrap_or(false);
+            if !ind_on {
+                continue;
+            }
+            let raw_con = case
+                .gain_constraints
+                .get(dep_i)
+                .and_then(|r| r.get(ind_j))
+                .map(|s| s.as_str())
+                .unwrap_or("");
+            let con = GainConstraint::parse(raw_con).ok_or_else(|| {
+                anyhow!(
+                    "Invalid gain constraint '{}' for ({} ← {}). Use blank, 0, a number (e.g. 1.25), +, or -.",
+                    raw_con,
+                    dep_name,
+                    ind_name
+                )
+            })?;
+            if con.is_active() {
+                active_inputs.push(ActiveInputSpec {
+                    input_idx: ind_j,
+                    name: ind_name.clone(),
+                    constraint: con,
+                });
+            }
+        }
+
+        if active_inputs.is_empty() {
+            continue;
+        }
+
+        let has_any_constraint = active_inputs.iter().any(|inp| inp.constraint.is_constrained());
+        let dep_vec_name = case.resolve_vector_name(dep_name);
+        let input_vec_names: Vec<&str> = active_inputs
+            .iter()
+            .map(|inp| case.resolve_vector_name(&inp.name))
+            .collect();
+
+        let segments = extract_miso_segments(
+            datasets,
+            &case.dataset_indices,
+            dep_vec_name,
+            &input_vec_names,
+            dt,
+        )?;
+
+        // Cache normal equations per horizon step count N so Subspace & FIR at the same TTSS share X^T X!
+        let mut eq_cache: HashMap<usize, NormalEquations> = HashMap::new();
+        for &ttss_min in sub_ttss.iter().chain(fir_ttss.iter()) {
+            let n_steps = ((ttss_min * 60.0) / dt).round().clamp(4.0, 240.0) as usize;
+            if !eq_cache.contains_key(&n_steps) {
+                let eq = build_differenced_normal_equations(&segments, active_inputs.len(), n_steps)?;
+                eq_cache.insert(n_steps, eq);
+            }
+        }
+
+        let mut candidates: Vec<CandidateModelResult> = Vec::new();
+
+        // --- 1. SUBSPACE BANK (Unconstrained + Constrained for each Subspace TTSS) ---
+        for &ttss_min in &sub_ttss {
+            let n_steps = ((ttss_min * 60.0) / dt).round().clamp(4.0, 240.0) as usize;
+            let eq = &eq_cache[&n_steps];
+
+            if case.run_unconstrained {
+                if let Ok(cand) = identify_subspace_candidate(
+                    &active_inputs,
+                    &segments,
+                    eq,
+                    ttss_min,
+                    n_steps,
+                    case.subspace_order,
+                    false,
+                ) {
+                    candidates.push(cand);
+                }
+            }
+            if case.run_constrained && has_any_constraint {
+                if let Ok(cand) = identify_subspace_candidate(
+                    &active_inputs,
+                    &segments,
+                    eq,
+                    ttss_min,
+                    n_steps,
+                    case.subspace_order,
+                    true,
+                ) {
+                    candidates.push(cand);
+                }
+            }
+        }
+
+        // --- 2. FIR BANK (Unconstrained + Constrained for each FIR TTSS) ---
+        let fir_lam = case.fir_smoothness.max(1e-4);
+        for &ttss_min in &fir_ttss {
+            let n_steps = ((ttss_min * 60.0) / dt).round().clamp(4.0, 240.0) as usize;
+            let eq = &eq_cache[&n_steps];
+
+            if case.run_unconstrained {
+                if let Ok(cand) = identify_fir_candidate(
+                    &active_inputs,
+                    &segments,
+                    eq,
+                    ttss_min,
+                    n_steps,
+                    fir_lam,
+                    false,
+                ) {
+                    candidates.push(cand);
+                }
+            }
+            if case.run_constrained && has_any_constraint {
+                if let Ok(cand) = identify_fir_candidate(
+                    &active_inputs,
+                    &segments,
+                    eq,
+                    ttss_min,
+                    n_steps,
+                    fir_lam,
+                    true,
+                ) {
+                    candidates.push(cand);
+                }
+            }
+        }
+
+        if candidates.is_empty() {
+            return Err(anyhow!(
+                "No candidate models converged for Dependent '{}' — check TTSS horizons vs. dataset duration",
+                dep_name
+            ));
+        }
+
+        // Auto-select the candidate with the highest R² as the default highlight
+        let best_idx = candidates
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.r2.partial_cmp(&b.r2).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+
+        bank_results.push(CaseCvBankResult {
+            cv_idx: dep_i,
+            cv_name: dep_name.clone(),
+            candidates,
+            selected_candidate: best_idx,
+        });
+    }
+
+    if bank_results.is_empty() {
+        return Err(anyhow!(
+            "No active Dependent × Independent pairs were identified. Add at least one Dependent and one Independent."
+        ));
+    }
+
+    Ok(bank_results)
+}
+
+fn extract_miso_segments(
+    datasets: &[StudioDataset],
+    ds_indices: &[usize],
+    cv_vec_name: &str,
+    input_vec_names: &[&str],
+    dt: f64,
+) -> Result<Vec<MisoSegment>> {
+    let mut segments = Vec::new();
+    let mut time_offset = 0.0;
+
+    for &ds_idx in ds_indices {
+        let Some(ds) = datasets.get(ds_idx) else {
+            continue;
+        };
+        if ds.find_vector(cv_vec_name).is_none() {
+            return Err(anyhow!(
+                "Dataset '{}' does not contain CV vector '{}'",
+                ds.name,
+                cv_vec_name
+            ));
+        }
+        for &in_name in input_vec_names {
+            if ds.find_vector(in_name).is_none() {
+                return Err(anyhow!(
+                    "Dataset '{}' does not contain input vector '{}'",
+                    ds.name,
+                    in_name
+                ));
+            }
+        }
+
+        for (t_start, t_end) in ds.valid_time_intervals() {
+            if t_end - t_start < 4.0 * dt {
+                continue;
+            }
+            let Some((t_grid, y_grid)) = ds.resample_vector(cv_vec_name, t_start, t_end, dt) else {
+                continue;
+            };
+            let mut u_grids = Vec::with_capacity(input_vec_names.len());
+            let mut ok = true;
+            for &in_name in input_vec_names {
+                if let Some((_, ug)) = ds.resample_vector(in_name, t_start, t_end, dt) {
+                    if ug.len() == y_grid.len() {
+                        u_grids.push(ug);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && y_grid.len() >= 6 {
+                let shifted_t: Vec<f64> = t_grid.iter().map(|&t| t + time_offset).collect();
+                segments.push(MisoSegment {
+                    t: shifted_t,
+                    y: y_grid,
+                    u: u_grids,
+                });
+            }
+        }
+        time_offset += ds.duration_sec() + 60.0;
+    }
+
+    if segments.is_empty() {
+        return Err(anyhow!(
+            "No valid samples remain after applying dataset Include/Exclude slices"
+        ));
+    }
+    Ok(segments)
+}
+
+/// Build unregularized differenced normal equations `(X^T X, X^T y)` for `m` inputs & horizon `n_steps`.
+fn build_differenced_normal_equations(
+    segments: &[MisoSegment],
+    m: usize,
+    n_steps: usize,
+) -> Result<NormalEquations> {
+    let n_params = m * n_steps;
+    let mut xtx = DMatrix::<f64>::zeros(n_params, n_params);
+    let mut xty = DVector::<f64>::zeros(n_params);
+    let mut n_obs = 0usize;
+
+    for seg in segments {
+        let len = seg.y.len();
+        if len <= 2 {
+            continue;
+        }
+        let dy: Vec<f64> = (1..len).map(|k| seg.y[k] - seg.y[k - 1]).collect();
+        let du: Vec<Vec<f64>> = (0..m)
+            .map(|j| (1..len).map(|k| seg.u[j][k] - seg.u[j][k - 1]).collect())
+            .collect();
+
+        let start_k = if dy.len() > n_steps + 10 { n_steps } else { 1 };
+        let mut phi = vec![0.0; n_params];
+
+        for k in start_k..dy.len() {
+            for j in 0..m {
+                let base = j * n_steps;
+                for lag in 0..n_steps {
+                    phi[base + lag] = if k >= lag { du[j][k - lag] } else { 0.0 };
+                }
+            }
+            let target = dy[k];
+            for a in 0..n_params {
+                let pa = phi[a];
+                if pa.abs() < 1e-15 {
+                    continue;
+                }
+                xty[a] += pa * target;
+                for b in a..n_params {
+                    let pb = phi[b];
+                    if pb.abs() > 1e-15 {
+                        xtx[(a, b)] += pa * pb;
+                    }
+                }
+            }
+            n_obs += 1;
+        }
+    }
+
+    if n_obs < 4 {
+        return Err(anyhow!("Too few valid samples ({}) for horizon N={}", n_obs, n_steps));
+    }
+
+    for a in 0..n_params {
+        for b in (a + 1)..n_params {
+            xtx[(b, a)] = xtx[(a, b)];
+        }
+    }
+
+    let scale = (xtx.trace() / (n_params as f64)).max(1e-6);
+    Ok(NormalEquations {
+        xtx,
+        xty,
+        n_obs,
+        scale,
+    })
+}
+
+/// Add 2nd-difference step smoothness (1st-difference on impulse `h`) + tail settling + ridge.
+fn regularized_fir_hessian(
+    eq: &NormalEquations,
+    m: usize,
+    n_steps: usize,
+    smoothness_lambda: f64,
+) -> DMatrix<f64> {
+    let mut p = eq.xtx.clone();
+    let lam = smoothness_lambda * eq.scale * 0.05;
+    let ridge = 1e-6 * eq.scale;
+
+    for j in 0..m {
+        let base = j * n_steps;
+        for l in 0..n_steps {
+            p[(base + l, base + l)] += ridge;
+        }
+        for l in 1..n_steps {
+            let i0 = base + l - 1;
+            let i1 = base + l;
+            p[(i0, i0)] += lam;
+            p[(i1, i1)] += lam;
+            p[(i0, i1)] -= lam;
+            p[(i1, i0)] -= lam;
+        }
+        let tail = base + n_steps - 1;
+        p[(tail, tail)] += 2.0 * lam;
+    }
+    p
+}
+
+/// Format TTSS minutes cleanly for model bank badges (e.g. "45m", "90m", "3.5m").
+fn fmt_ttss(ttss_min: f64) -> String {
+    if (ttss_min - ttss_min.round()).abs() < 1e-2 {
+        format!("{:.0}m", ttss_min.round())
+    } else {
+        format!("{:.1}m", ttss_min)
+    }
+}
+
+/// MISO Regularized Differenced FIR — Unconstrained (SVD) or Sign/Monotonicity-Constrained (Clarabel QP).
+fn identify_fir_candidate(
+    inputs: &[ActiveInputSpec],
+    segments: &[MisoSegment],
+    eq: &NormalEquations,
+    ttss_min: f64,
+    n_steps: usize,
+    smoothness_lambda: f64,
+    constrained: bool,
+) -> Result<CandidateModelResult> {
+    let m = inputs.len();
+    let n_params = m * n_steps;
+    let p_mat = regularized_fir_hessian(eq, m, n_steps, smoothness_lambda);
+
+    let h_vec = if !constrained {
+        p_mat
+            .svd(true, true)
+            .solve(&eq.xty, 1e-10)
+            .map_err(|e| anyhow!("MISO FIR solve failed: {}", e))?
+    } else {
+        // Build Clarabel equality (FixedGain: Σ h_{j,l} = K_fixed) and optional inequality (+ / -) constraints
+        let mut eq_triplets: Vec<(usize, usize, f64)> = Vec::new();
+        let mut eq_rhs: Vec<f64> = Vec::new();
+        let mut ineq_triplets: Vec<(usize, usize, f64)> = Vec::new();
+        let mut ineq_row = 0usize;
+        for (j, inp) in inputs.iter().enumerate() {
+            let base = j * n_steps;
+            match inp.constraint {
+                GainConstraint::FixedGain(k_fixed) => {
+                    let r = eq_rhs.len();
+                    for l in 0..n_steps {
+                        eq_triplets.push((r, base + l, 1.0));
+                    }
+                    eq_rhs.push(k_fixed);
+                }
+                GainConstraint::Positive => {
+                    for l in 0..n_steps {
+                        ineq_triplets.push((ineq_row, base + l, -1.0));
+                        ineq_row += 1;
+                    }
+                }
+                GainConstraint::Negative => {
+                    for l in 0..n_steps {
+                        ineq_triplets.push((ineq_row, base + l, 1.0));
+                        ineq_row += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let x = solve_dense_qp_triplets(
+            &p_mat,
+            &eq.xty,
+            n_params,
+            &eq_triplets,
+            &eq_rhs,
+            ineq_row,
+            &ineq_triplets,
+        )?;
+        DVector::from_vec(x)
+    };
+
+    let mut step_curves: Vec<Vec<f64>> = Vec::with_capacity(m);
+    for j in 0..m {
+        let base = j * n_steps;
+        let mut s = Vec::with_capacity(n_steps);
+        let mut acc = 0.0;
+        for l in 0..n_steps {
+            acc += h_vec[base + l];
+            s.push(acc);
+        }
+        step_curves.push(s);
+    }
+
+    let (times, measured, predicted, r2, rmse) = simulate_step_curves_on_segments(segments, &step_curves);
+    let curves = inputs
+        .iter()
+        .enumerate()
+        .map(|(j, inp)| IdentifiedInputCurve {
+            input_idx: inp.input_idx,
+            input_name: inp.name.clone(),
+            constraint: inp.constraint,
+            steady_state_gain: step_curves[j].last().copied().unwrap_or(0.0),
+            step_curve: step_curves[j].clone(),
+            fopdt_params: None,
+        })
+        .collect();
+
+    let tag = if constrained { "Con" } else { "Unc" };
+    Ok(CandidateModelResult {
+        label: format!("FIR {} [{}]", fmt_ttss(ttss_min), tag),
+        family: ModelFamily::Fir,
+        ttss_min,
+        horizon_steps: n_steps,
+        constrained,
+        state_order: None,
+        r2,
+        rmse,
+        n_samples: eq.n_obs,
+        times,
+        measured,
+        predicted,
+        curves,
+    })
+}
+
+/// Predictor-Based / Ho-Kalman Subspace Identification (Multi-Input Block-Hankel SVD):
+///   1. Estimate lightly smoothed multi-segment Markov parameters H_1..H_N (immune to slice gaps & closed-loop bias)
+///   2. Channel-normalize & construct Block-Hankel matrix -> SVD -> automatic state order selection `n`
+///   3. Extract Observability O_n -> state-space poles (A, C) with guaranteed BIBO stability (ρ(A) < 0.992)
+///   4. Refit input matrix B directly against plant normal equations (Unconstrained LS or Constrained Clarabel QP)
+fn identify_subspace_candidate(
+    inputs: &[ActiveInputSpec],
+    segments: &[MisoSegment],
+    eq: &NormalEquations,
+    ttss_min: f64,
+    n_steps: usize,
+    manual_order: Option<usize>,
+    constrained: bool,
+) -> Result<CandidateModelResult> {
+    let m = inputs.len();
+
+    // Stage 1: High-resolution lightly smoothed Markov parameters across all clean slices
+    let p_markov = regularized_fir_hessian(eq, m, n_steps, 0.25);
+    let h0 = p_markov
+        .svd(true, true)
+        .solve(&eq.xty, 1e-10)
+        .map_err(|e| anyhow!("Subspace Stage-1 Markov solve failed: {}", e))?;
+
+    // Per-channel L2 normalization so mixed engineering units contribute equally to Hankel SVD
+    let mut chan_norm = vec![1.0; m];
+    for j in 0..m {
+        let base = j * n_steps;
+        let nrm: f64 = (0..n_steps).map(|l| h0[base + l].powi(2)).sum::<f64>().sqrt();
+        chan_norm[j] = if nrm > 1e-9 { nrm } else { 1.0 };
+    }
+
+    // Stage 2: Block-Hankel matrix H ∈ R^{r × (c * m)} where r + c - 1 = n_steps
+    let r = ((n_steps + 1) / 2).max(2);
+    let c = (n_steps + 1 - r).max(2);
+    let mut hankel = DMatrix::<f64>::zeros(r, c * m);
+    for i in 0..r {
+        for j in 0..c {
+            let k = i + j; // 0-based Markov index (0..n_steps)
+            if k < n_steps {
+                for u in 0..m {
+                    hankel[(i, j * m + u)] = h0[u * n_steps + k] / chan_norm[u];
+                }
+            }
+        }
+    }
+
+    let svd = hankel.svd(true, false);
+    let u_mat = svd.u.as_ref().ok_or_else(|| anyhow!("Subspace Hankel SVD failed"))?;
+    let sv = &svd.singular_values;
+    let max_order = (r - 1).min(sv.len()).min(8).max(1);
+
+    // Automatic DMCplus-style state order selection from Hankel singular value drop-off
+    let order = if let Some(ord) = manual_order {
+        ord.clamp(1, max_order)
+    } else {
+        let total_e: f64 = sv.iter().map(|s| s * s).sum::<f64>().max(1e-18);
+        let s0 = sv[0].max(1e-12);
+        let min_auto = if m > 1 { 2.min(max_order) } else { 1 };
+        let cap_auto = max_order.min(6);
+        let mut chosen = cap_auto;
+        let mut acc_e = 0.0;
+        for idx in 0..cap_auto {
+            acc_e += sv[idx] * sv[idx];
+            let n_cand = idx + 1;
+            let next_ratio = if idx + 1 < sv.len() { sv[idx + 1] / s0 } else { 0.0 };
+            if n_cand >= min_auto && (acc_e / total_e >= 0.990 || next_ratio < 0.05) {
+                chosen = n_cand;
+                break;
+            }
+        }
+        chosen
+    };
+
+    // Build Observability matrix O_n = U[:, 0..order] * diag(sqrt(sv[0..order]))
+    let mut obs = DMatrix::<f64>::zeros(r, order);
+    for col in 0..order {
+        let s_sqrt = sv[col].max(1e-12).sqrt();
+        for row in 0..r {
+            obs[(row, col)] = u_mat[(row, col)] * s_sqrt;
+        }
+    }
+
+    // C = first row of O_n (1 × order); A = O_up^+ * O_down (order × order)
+    let c_row = obs.row(0).into_owned();
+    let o_up = obs.rows(0, r - 1).into_owned();
+    let o_down = obs.rows(1, r - 1).into_owned();
+
+    let mut a_mat = DMatrix::<f64>::zeros(order, order);
+    let o_up_svd = o_up.svd(true, true);
+    for col in 0..order {
+        let rhs = o_down.column(col).into_owned();
+        let sol = o_up_svd
+            .solve(&rhs, 1e-10)
+            .map_err(|e| anyhow!("Subspace A-matrix shift-invariance solve failed: {}", e))?;
+        for row in 0..order {
+            a_mat[(row, col)] = sol[row];
+        }
+    }
+
+    // Guarantee discrete-time BIBO stability: contract spectral radius if >= 0.992
+    let eigs = a_mat.complex_eigenvalues();
+    let rho = eigs.iter().map(|z| z.re.hypot(z.im)).fold(0.0_f64, f64::max);
+    if rho > 0.992 && rho.is_finite() {
+        a_mat *= 0.985 / rho;
+    }
+
+    // Stage 3: Build impulse basis Phi ∈ R^{N × order} where row k = C * A^k
+    // and cumulative step basis Psi ∈ R^{N × order} where row k = Σ_{l=0..=k} Phi_l
+    let mut phi = DMatrix::<f64>::zeros(n_steps, order);
+    let mut psi = DMatrix::<f64>::zeros(n_steps, order);
+    let mut cur = c_row; // 1 × order
+    for k in 0..n_steps {
+        for col in 0..order {
+            phi[(k, col)] = cur[(0, col)];
+            psi[(k, col)] = if k == 0 {
+                cur[(0, col)]
+            } else {
+                psi[(k - 1, col)] + cur[(0, col)]
+            };
+        }
+        cur = &cur * &a_mat;
+    }
+
+    // Project plant normal equations onto the tiny (m * order)-dimensional subspace B-matrix!
+    // Block (j1, j2) of P_sub is Phi^T * (X^T X)_{j1, j2} * Phi
+    let dim_b = m * order;
+    let mut p_sub = DMatrix::<f64>::zeros(dim_b, dim_b);
+    let mut q_sub = DVector::<f64>::zeros(dim_b);
+    let phi_t = phi.transpose();
+
+    for j1 in 0..m {
+        let r1 = j1 * n_steps;
+        let xty_block = eq.xty.rows(r1, n_steps);
+        let q_block = &phi_t * xty_block;
+        for a in 0..order {
+            q_sub[j1 * order + a] = q_block[a];
+        }
+
+        for j2 in j1..m {
+            let r2 = j2 * n_steps;
+            let xtx_block = eq.xtx.view((r1, r2), (n_steps, n_steps));
+            let p_block = &phi_t * xtx_block * &phi;
+            for a in 0..order {
+                for b in 0..order {
+                    let val = p_block[(a, b)];
+                    p_sub[(j1 * order + a, j2 * order + b)] = val;
+                    if j1 != j2 {
+                        p_sub[(j2 * order + b, j1 * order + a)] = val;
+                    }
+                }
+            }
+        }
+    }
+
+    // Tiny ridge for guaranteed SPD conditioning
+    let sub_scale = (p_sub.trace() / (dim_b as f64)).max(1e-6);
+    for d in 0..dim_b {
+        p_sub[(d, d)] += 1e-6 * sub_scale;
+    }
+
+    let b_vec = if !constrained {
+        p_sub
+            .svd(true, true)
+            .solve(&q_sub, 1e-10)
+            .map_err(|e| anyhow!("Subspace Stage-3 B-matrix refit failed: {}", e))?
+    } else {
+        // Constrained Subspace QP:
+        //   FixedGain(K) => Psi[N-1, :] * b_j = K  (exact steady-state gain at TTSS!)
+        //   Positive (+) => -Psi * b_j <= 0
+        //   Negative (-) => +Psi * b_j <= 0
+        let mut eq_triplets: Vec<(usize, usize, f64)> = Vec::new();
+        let mut eq_rhs: Vec<f64> = Vec::new();
+        let mut ineq_triplets: Vec<(usize, usize, f64)> = Vec::new();
+        let mut ineq_row = 0usize;
+        for (j, inp) in inputs.iter().enumerate() {
+            let col_base = j * order;
+            match inp.constraint {
+                GainConstraint::FixedGain(k_fixed) => {
+                    let r = eq_rhs.len();
+                    let last_k = n_steps - 1;
+                    for o in 0..order {
+                        let v = psi[(last_k, o)];
+                        if v.abs() > 1e-14 {
+                            eq_triplets.push((r, col_base + o, v));
+                        }
+                    }
+                    eq_rhs.push(k_fixed);
+                }
+                GainConstraint::Positive => {
+                    for k in 0..n_steps {
+                        for o in 0..order {
+                            let v = -psi[(k, o)];
+                            if v.abs() > 1e-14 {
+                                ineq_triplets.push((ineq_row, col_base + o, v));
+                            }
+                        }
+                        ineq_row += 1;
+                    }
+                }
+                GainConstraint::Negative => {
+                    for k in 0..n_steps {
+                        for o in 0..order {
+                            let v = psi[(k, o)];
+                            if v.abs() > 1e-14 {
+                                ineq_triplets.push((ineq_row, col_base + o, v));
+                            }
+                        }
+                        ineq_row += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let x = solve_dense_qp_triplets(
+            &p_sub,
+            &q_sub,
+            dim_b,
+            &eq_triplets,
+            &eq_rhs,
+            ineq_row,
+            &ineq_triplets,
+        )?;
+        DVector::from_vec(x)
+    };
+
+    // Materialize step curves S_j = Psi * b_j
+    let mut step_curves: Vec<Vec<f64>> = Vec::with_capacity(m);
+    for j in 0..m {
+        let bj = b_vec.rows(j * order, order);
+        let sj = &psi * bj;
+        step_curves.push(sj.iter().copied().collect());
+    }
+
+    let (times, measured, predicted, r2, rmse) = simulate_step_curves_on_segments(segments, &step_curves);
+    let curves = inputs
+        .iter()
+        .enumerate()
+        .map(|(j, inp)| IdentifiedInputCurve {
+            input_idx: inp.input_idx,
+            input_name: inp.name.clone(),
+            constraint: inp.constraint,
+            steady_state_gain: step_curves[j].last().copied().unwrap_or(0.0),
+            step_curve: step_curves[j].clone(),
+            fopdt_params: None,
+        })
+        .collect();
+
+    let tag = if constrained { "Con" } else { "Unc" };
+    Ok(CandidateModelResult {
+        label: format!("Subspace {} (n={}) [{}]", fmt_ttss(ttss_min), order, tag),
+        family: ModelFamily::Subspace,
+        ttss_min,
+        horizon_steps: n_steps,
+        constrained,
+        state_order: Some(order),
+        r2,
+        rmse,
+        n_samples: eq.n_obs,
+        times,
+        measured,
+        predicted,
+        curves,
+    })
+}
+
+/// Solve convex QP: `min 0.5 x^T P x - rhs^T x`
+/// subject to equality constraints `A_eq x = b_eq` (ZeroCone) and inequality `A_ineq x <= 0` (NonnegativeCone)
+/// using Clarabel.
+fn solve_dense_qp_triplets(
+    p_dense: &DMatrix<f64>,
+    rhs: &DVector<f64>,
+    n_var: usize,
+    eq_triplets: &[(usize, usize, f64)],
+    eq_rhs: &[f64],
+    n_ineq: usize,
+    ineq_triplets: &[(usize, usize, f64)],
+) -> Result<Vec<f64>> {
+    let scale = (p_dense.trace() / (n_var.max(1) as f64)).max(1e-8);
+
+    // Upper-triangular CSC for P / scale
+    let mut p_col_ptr = Vec::with_capacity(n_var + 1);
+    let mut p_row_val = Vec::new();
+    let mut p_nz = Vec::new();
+    p_col_ptr.push(0);
+    for col in 0..n_var {
+        for row in 0..=col {
+            let v = p_dense[(row, col)] / scale;
+            if v.abs() > 1e-14 || row == col {
+                p_row_val.push(row);
+                p_nz.push(v);
+            }
+        }
+        p_col_ptr.push(p_row_val.len());
+    }
+    let p_csc = CscMatrix::new(n_var, n_var, p_col_ptr, p_row_val, p_nz);
+
+    let q_vec: Vec<f64> = rhs.iter().map(|&v| -v / scale).collect();
+
+    let n_eq = eq_rhs.len();
+    let n_con = n_eq + n_ineq;
+
+    // CSC for stacked A = [A_eq; A_ineq] (n_con × n_var)
+    let mut by_col: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n_var];
+    for &(r, c, v) in eq_triplets {
+        if r < n_eq && c < n_var {
+            by_col[c].push((r, v));
+        }
+    }
+    for &(r, c, v) in ineq_triplets {
+        if r < n_ineq && c < n_var {
+            by_col[c].push((n_eq + r, v));
+        }
+    }
+    let mut a_col_ptr = Vec::with_capacity(n_var + 1);
+    let mut a_row_val = Vec::new();
+    let mut a_nz = Vec::new();
+    a_col_ptr.push(0);
+    for col_entries in &mut by_col {
+        col_entries.sort_by_key(|&(r, _)| r);
+        for &(r, v) in col_entries.iter() {
+            a_row_val.push(r);
+            a_nz.push(v);
+        }
+        a_col_ptr.push(a_row_val.len());
+    }
+    let a_csc = CscMatrix::new(n_con, n_var, a_col_ptr, a_row_val, a_nz);
+    let mut b_vec = Vec::with_capacity(n_con);
+    b_vec.extend_from_slice(eq_rhs);
+    b_vec.resize(n_con, 0.0);
+
+    let mut cones = Vec::new();
+    if n_eq > 0 {
+        cones.push(SupportedConeT::ZeroConeT(n_eq));
+    }
+    if n_ineq > 0 {
+        cones.push(SupportedConeT::NonnegativeConeT(n_ineq));
+    }
+
+    let mut settings = DefaultSettings::default();
+    settings.verbose = false;
+    settings.tol_gap_abs = 1e-7;
+    settings.tol_gap_rel = 1e-7;
+    settings.tol_feas = 1e-7;
+    settings.max_iter = 200;
+
+    let mut solver = DefaultSolver::new(&p_csc, &q_vec, &a_csc, &b_vec, &cones, settings)
+        .map_err(|e| anyhow!("Clarabel QP init failed: {:?}", e))?;
+    solver.solve();
+    match solver.solution.status {
+        SolverStatus::Solved | SolverStatus::AlmostSolved => Ok(solver.solution.x),
+        status => Err(anyhow!("Constrained identification QP did not converge: {:?}", status)),
+    }
+}
+
+/// Fit FOPDT `(K, tau, dead_time)` to a unit step-response curve via global grid + golden-section search.
+pub fn fit_fopdt_to_step_curve(step_curve: &[f64], dt: f64) -> (f64, f64, f64) {
+    let p = step_curve.len();
+    if p == 0 {
+        return (0.0, 60.0, 0.0);
+    }
+
+    let max_dead_steps = (p / 2).min(20);
+    let tau_grid = [0.5 * dt, dt, 2.0 * dt, 4.0 * dt, 7.0 * dt, 12.0 * dt, 20.0 * dt, 35.0 * dt, 60.0 * dt];
+
+    let eval_cand = |tau: f64, d: usize| -> (f64, f64) {
+        let theta = (d as f64) * dt;
+        let unit = fopdt_curve(1.0, tau, theta, dt, p);
+        let num: f64 = unit.iter().zip(step_curve.iter()).map(|(u, y)| u * y).sum();
+        let den: f64 = unit.iter().map(|u| u * u).sum();
+        if den < 1e-12 {
+            return (0.0, f64::INFINITY);
+        }
+        let k = num / den;
+        let sse: f64 = unit
+            .iter()
+            .zip(step_curve.iter())
+            .map(|(u, y)| (y - k * u).powi(2))
+            .sum();
+        (k, sse)
+    };
+
+    let mut best_sse = f64::INFINITY;
+    let mut best_k = 0.0;
+    let mut best_tau = 4.0 * dt;
+    let mut best_d = 0usize;
+
+    for d in 0..=max_dead_steps {
+        for &tau in &tau_grid {
+            let (k, sse) = eval_cand(tau, d);
+            if sse < best_sse {
+                best_sse = sse;
+                best_k = k;
+                best_tau = tau;
+                best_d = d;
+            }
+        }
+    }
+
+    // Refine tau around best candidate
+    for d in best_d.saturating_sub(1)..=(best_d + 1).min(max_dead_steps) {
+        let mut lo = (best_tau * 0.4).max(0.1 * dt);
+        let mut hi = best_tau * 2.4;
+        for _ in 0..22 {
+            let m1 = lo + (hi - lo) / 3.0;
+            let m2 = hi - (hi - lo) / 3.0;
+            if eval_cand(m1, d).1 < eval_cand(m2, d).1 {
+                hi = m2;
+            } else {
+                lo = m1;
+            }
+        }
+        let tau = 0.5 * (lo + hi);
+        let (k, sse) = eval_cand(tau, d);
+        if sse < best_sse {
+            best_sse = sse;
+            best_k = k;
+            best_tau = tau;
+            best_d = d;
+        }
+    }
+
+    (best_k, best_tau, (best_d as f64) * dt)
+}
+
+/// Simulate identified multi-input step-response curves across all segments (free-run, zero feedback).
+fn simulate_step_curves_on_segments(
+    segments: &[MisoSegment],
+    step_curves: &[Vec<f64>],
+) -> (Vec<f64>, Vec<f64>, Vec<f64>, f64, f64) {
+    let m = step_curves.len();
+    let p = step_curves.first().map(|c| c.len()).unwrap_or(1);
+
+    let mut times = Vec::new();
+    let mut measured = Vec::new();
+    let mut predicted = Vec::new();
+
+    for seg in segments {
+        let len = seg.y.len();
+        if len < 2 {
+            continue;
+        }
+        let mut y_dyn = vec![0.0; len];
+        let du: Vec<Vec<f64>> = (0..m)
+            .map(|j| (1..len).map(|k| seg.u[j][k] - seg.u[j][k - 1]).collect())
+            .collect();
+
+        for k in 1..len {
+            let mut acc = 0.0;
+            for j in 0..m {
+                let s = &step_curves[j];
+                // Exact O(p) telescoping split:
+                //   For past <= k - p, s_idx == p - 1 is constant => sum of du = u[k - p + 1] - u[0]
+                let recent_start = if k >= p {
+                    let steady_u = seg.u[j][k - p + 1] - seg.u[j][0];
+                    acc += s[p - 1] * steady_u;
+                    k - p + 1
+                } else {
+                    0
+                };
+                for past in recent_start..k {
+                    let s_idx = k - past - 1;
+                    acc += s[s_idx] * du[j][past];
+                }
+            }
+            y_dyn[k] = acc;
+        }
+
+        let y0 = (0..len).map(|k| seg.y[k] - y_dyn[k]).sum::<f64>() / (len as f64);
+
+        for k in 0..len {
+            times.push(seg.t[k]);
+            measured.push(seg.y[k]);
+            predicted.push(y0 + y_dyn[k]);
+        }
+    }
+
+    let (r2, rmse) = compute_fit_metrics(&measured, &predicted);
+    (times, measured, predicted, r2, rmse)
+}
+
+fn compute_fit_metrics(measured: &[f64], simulated: &[f64]) -> (f64, f64) {
+    if measured.is_empty() || measured.len() != simulated.len() {
+        return (0.0, 0.0);
+    }
+    let n = measured.len() as f64;
+    let mean = measured.iter().sum::<f64>() / n;
+    let mut sse = 0.0;
+    let mut sst = 0.0;
+    for (&m, &s) in measured.iter().zip(simulated.iter()) {
+        sse += (m - s).powi(2);
+        sst += (m - mean).powi(2);
+    }
+    let rmse = (sse / n).sqrt();
+    let r2 = if sst > 1e-12 { 1.0 - sse / sst } else { 0.0 };
+    (r2, rmse)
+}

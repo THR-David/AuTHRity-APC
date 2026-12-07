@@ -2,6 +2,7 @@ mod config;
 mod dmc;
 mod opc_interface;
 mod modelloader;
+mod steady_state;
 
 use anyhow::{Result, anyhow, Context}; 
 use clap::Parser;
@@ -188,6 +189,11 @@ async fn save_configuration(
                 "weight": cv.weight,
                 "alpha": cv.alpha,
                 "ece_factor": cv.ece_factor,
+                "ece_high": cv.effective_ece_high(),
+                "ece_low": cv.effective_ece_low(),
+                "rank": cv.rank,
+                "lp_cost": cv.lp_cost,
+                "bias_filter": cv.bias_filter,
                 "slack_weight": cv.slack_weight,
                 "is_integrating": cv.is_integrating,
                 "optimization_mode": match &cv.optimization_mode {
@@ -223,6 +229,8 @@ async fn save_configuration(
                     "weight_r": mv.weight_r,
                     "max_move": mv.max_move,
                     "target_weight": mv.target_weight,
+                    "lp_cost": mv.lp_cost,
+                    "lp_quad_cost": mv.lp_quad_cost,
                     "optimization_mode": match &mv.optimization_mode {
                         config::MvOptimizationMode::Target { value } => json!({ "type": "Target", "value": value }),
                         config::MvOptimizationMode::Maximize => json!({ "type": "Maximize" }),
@@ -1042,9 +1050,14 @@ async fn main() -> Result<()> {
                             // Write future plan visualization
                             let _ = opc_interface::write_array(&session, &mv_plan_nodes[i], plan_absolute.clone()).await;
                             
-                            // Write MV steady state (last value in control horizon)
-                            if let Some(&last_mv) = plan_absolute.last() {
-                                let _ = opc_interface::write_single(&session, &mv_steadystate_nodes[i], last_mv).await;
+                            // Write MV steady state (Stage 1 LP optimal target, clamped to limits)
+                            let ss_mv = dmc_result
+                                .mv_ss_targets
+                                .get(i)
+                                .copied()
+                                .or_else(|| plan_absolute.last().copied());
+                            if let Some(last_mv) = ss_mv {
+                                let _ = opc_interface::write_single(&session, &mv_steadystate_nodes[i], last_mv.clamp(lim_l[i], lim_h[i])).await;
                             }
                             
                             // Write last move delta (only in Engage mode)
@@ -1094,8 +1107,13 @@ async fn main() -> Result<()> {
                             // Write prediction trajectory
                             let _ = opc_interface::write_array(&session, &cv_pred_nodes[j], cv_trajectory.clone()).await;
                             
-                            // Write CV steady state (last value in prediction horizon)
-                            if let Some(&last_cv) = cv_trajectory.last() {
+                            // Write CV steady state (Stage 1 LP optimal target)
+                            let ss_cv = dmc_result
+                                .cv_ss_targets
+                                .get(j)
+                                .copied()
+                                .or_else(|| cv_trajectory.last().copied());
+                            if let Some(last_cv) = ss_cv {
                                 let _ = opc_interface::write_single(&session, &cv_steadystate_nodes[j], last_cv).await;
                             }
                             

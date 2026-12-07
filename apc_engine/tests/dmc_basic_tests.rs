@@ -825,3 +825,264 @@ fn test_integrating_cv_rejects_unmeasured_ramp_disturbance() {
         mv
     );
 }
+
+#[test]
+fn test_cv_rank_strictly_protects_rank_1_over_rank_2_on_conflict() {
+    // 2 CVs, 1 MV (under-actuated conflict):
+    // Both CVs have gain +1.0 from MV1, currently at PV = 50, MV = 50.
+    // CV0 (Rank 1, safety high limit) must stay <= 45 (needs Δu <= -5).
+    // CV1 (Rank 2, softer low limit) wants >= 55 (needs Δu >= +5).
+    // Strict lexicographic ranking MUST satisfy Rank 1 (CV0 <= 45) completely,
+    // letting Rank 2 (CV1) absorb the unavoidable violation.
+    let mut model = test_helpers::create_2x2_model();
+    model.variables.mvs.truncate(1); // 2 CVs, 1 MV
+    model.variables.mvs[0].max_move = 20.0;
+    model.variables.mvs[0].limits.low = 0.0;
+    model.variables.mvs[0].limits.high = 100.0;
+
+    model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
+    model.variables.cvs[0].rank = 1; // Safety / highest priority
+    model.variables.cvs[0].ece_high = Some(1.0);
+    model.variables.cvs[0].ece_low = Some(1.0);
+
+    model.variables.cvs[1].optimization_mode = OptimizationMode::Zone;
+    model.variables.cvs[1].rank = 2; // Lower priority
+    model.variables.cvs[1].ece_high = Some(1.0);
+    model.variables.cvs[1].ece_low = Some(1.0);
+
+    model.physics.step_coefficients = vec![
+        vec![vec![0.5, 0.8, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]],
+        vec![vec![0.5, 0.8, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]],
+    ];
+
+    let mut controller = DmcController::new_from_coefficients(
+        model.physics.step_coefficients.clone(),
+        vec![],
+        &model,
+    );
+
+    let result = controller.next_move(
+        &[50.0, 50.0],
+        &[40.0, 60.0],
+        &[50.0],
+        &[],
+        &[],
+        &[0.0],
+        &[100.0],
+        &[0.0, 55.0],  // CV1 wants >= 55
+        &[45.0, 100.0], // CV0 MUST stay <= 45
+        &[1.0, 1.0],
+        &[0.0, 0.0],
+        &[0.05],
+        true,
+    );
+
+    assert_eq!(result.status, SolverStatus::Solved);
+    // Stage 1 LP must satisfy Rank 1 (CV0 <= 45.0) exactly!
+    assert!(
+        result.cv_ss_targets[0] <= 45.01,
+        "Rank 1 CV0 must be strictly satisfied (<= 45.0), got ss_target={:.4}",
+        result.cv_ss_targets[0]
+    );
+    assert!(
+        result.mv_ss_targets[0] <= 45.01,
+        "MV steady-state target must drop to <= 45.0 to protect Rank 1 CV0, got {:.4}",
+        result.mv_ss_targets[0]
+    );
+    assert!(
+        result.next_move[0] < -1.0,
+        "MV must move downward to protect Rank 1 CV0, got {:.4}",
+        result.next_move[0]
+    );
+}
+
+#[test]
+fn test_asymmetric_ece_high_low_governs_same_rank_conflict() {
+    // 2 CVs in the SAME Rank (Rank 1), 1 MV with gain +1.0 to both:
+    // Both start at PV = 50.
+    // CV0 violates HIGH limit (max = 45, ece_high = 0.5 -> very tight upper limit!).
+    // CV1 violates LOW limit (min = 55, ece_low = 2.0 -> 4x more tolerant lower limit!).
+    // Because both are Rank 1, ECE_high(0.5) vs ECE_low(2.0) must keep CV0 much closer
+    // to 45 than CV1 is to 55.
+    let mut model = test_helpers::create_2x2_model();
+    model.variables.mvs.truncate(1);
+    model.variables.mvs[0].max_move = 20.0;
+
+    model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
+    model.variables.cvs[0].rank = 1;
+    model.variables.cvs[0].ece_high = Some(0.5);
+    model.variables.cvs[0].ece_low = Some(5.0);
+
+    model.variables.cvs[1].optimization_mode = OptimizationMode::Zone;
+    model.variables.cvs[1].rank = 1;
+    model.variables.cvs[1].ece_high = Some(5.0);
+    model.variables.cvs[1].ece_low = Some(2.0);
+
+    model.physics.step_coefficients = vec![
+        vec![vec![0.5, 0.8, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]],
+        vec![vec![0.5, 0.8, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]],
+    ];
+
+    let mut controller = DmcController::new_from_coefficients(
+        model.physics.step_coefficients.clone(),
+        vec![],
+        &model,
+    );
+
+    let result = controller.next_move(
+        &[50.0, 50.0],
+        &[45.0, 55.0],
+        &[50.0],
+        &[],
+        &[],
+        &[0.0],
+        &[100.0],
+        &[0.0, 55.0],
+        &[45.0, 100.0],
+        &[1.0, 1.0],
+        &[0.0, 0.0],
+        &[0.05],
+        true,
+    );
+
+    assert_eq!(result.status, SolverStatus::Solved);
+    let cv0_high_violation = (result.cv_ss_targets[0] - 45.0).max(0.0);
+    let cv1_low_violation = (55.0 - result.cv_ss_targets[1]).max(0.0);
+    assert!(
+        cv0_high_violation * 4.0 < cv1_low_violation,
+        "Tighter ECE_high (0.5) must protect CV0 much harder than looser ECE_low (2.0): cv0_viol={:.4}, cv1_viol={:.4}",
+        cv0_high_violation,
+        cv1_low_violation
+    );
+}
+
+#[test]
+fn test_lp_cost_economic_optimization_finds_optimal_constraint_vertex() {
+    // Classic industrial LP optimization:
+    // 2 MVs (MV0 = Feed with lp_cost = -10.0 maximize; MV1 = Steam with lp_cost = +2.0 minimize)
+    // 1 Zone CV (Quality/Duty) in [0, 60], gain = [+1.0, -0.5] from [MV0, MV1].
+    // Currently MV0 = 50, MV1 = 40, CV = 50 (headroom = 10 to CV high limit 60).
+    // With MV0 in [10, 90] and MV1 in [10, 90]:
+    // Increasing Feed by +1 earns $10, and offsetting its CV rise takes +2 Steam costing $4 -> net profit +$6/unit!
+    // Optimal LP vertex: push Feed (MV0) ALL the way to its high limit 90 (Δu0 = +40),
+    // and raise Steam (MV1) just enough to keep CV at 60: 50 + 40 - 0.5*Δu1 = 60 => Δu1 = +60 => MV1 = 90 (capped), wait:
+    // At MV1 high = 90 (Δu1_max = +50): 50 + Δu0 - 0.5*50 <= 60 => Δu0 <= 35 => MV0 = 85, MV1 = 90, CV = 60!
+    let mut model = test_helpers::create_2x2_model();
+    model.variables.cvs.truncate(1);
+    model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
+    model.variables.cvs[0].rank = 1;
+    model.variables.cvs[0].ece_high = Some(1.0);
+    model.variables.cvs[0].ece_low = Some(1.0);
+
+    model.variables.mvs[0].lp_cost = -10.0; // Maximize Feed ($10/unit profit)
+    model.variables.mvs[0].max_move = 10.0;
+    model.variables.mvs[1].lp_cost = 2.0;   // Minimize Steam ($2/unit cost)
+    model.variables.mvs[1].max_move = 10.0;
+
+    model.physics.step_coefficients = vec![vec![
+        vec![0.5, 0.8, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],     // CV <- Feed (+1.0)
+        vec![-0.25, -0.4, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5], // CV <- Steam (-0.5)
+    ]];
+
+    let mut controller = DmcController::new_from_coefficients(
+        model.physics.step_coefficients.clone(),
+        vec![],
+        &model,
+    );
+
+    let result = controller.next_move(
+        &[50.0],
+        &[50.0],
+        &[50.0, 40.0],
+        &[],
+        &[],
+        &[10.0, 10.0],
+        &[90.0, 90.0],
+        &[0.0],
+        &[60.0],
+        &[1.0],
+        &[0.0],
+        &[0.1, 0.1],
+        true,
+    );
+
+    assert_eq!(result.status, SolverStatus::Solved);
+    // Exact LP optimum: MV0 = 85.0, MV1 = 90.0, CV = 60.0
+    assert!(
+        (result.mv_ss_targets[0] - 85.0).abs() < 0.2,
+        "Expected LP optimal Feed (MV0) = 85.0, got {:.3}",
+        result.mv_ss_targets[0]
+    );
+    assert!(
+        (result.mv_ss_targets[1] - 90.0).abs() < 0.2,
+        "Expected LP optimal Steam (MV1) = 90.0, got {:.3}",
+        result.mv_ss_targets[1]
+    );
+    assert!(
+        (result.cv_ss_targets[0] - 60.0).abs() < 0.1,
+        "Expected LP to ride CV high limit 60.0, got {:.3}",
+        result.cv_ss_targets[0]
+    );
+    assert!(result.next_move[0] > 0.0, "Feed MV should move upward toward LP target");
+    assert!(result.next_move[1] > 0.0, "Steam MV should move upward to open CV constraint headroom for Feed");
+}
+
+#[test]
+fn test_bias_filter_stabilizes_severe_gain_mismatch() {
+    // Earlier simulation showed 2.5x gain mismatch with aggressive tuning (alpha=0, R=0.01)
+    // caused bang-bang oscillation when bias_filter = 1.0.
+    // With bias_filter = 0.25, the observer damps mismatch cleanly with zero bang-bang flips!
+    let mut model = test_helpers::create_simple_1x1_model();
+    model.metadata.model_type = "parametric".to_string();
+    model.tuning.prediction_horizon = 20;
+    model.tuning.control_horizon = 10;
+    model.tuning.sample_time = 10.0;
+    model.variables.cvs[0].alpha = 0.0;
+    model.variables.cvs[0].bias_filter = 0.25;
+    model.variables.mvs[0].weight_r = 0.01;
+    model.variables.mvs[0].max_move = 1.0;
+    model.variables.mvs[0].limits.low = -15.0;
+    model.variables.mvs[0].limits.high = 15.0;
+    model.variables.cvs[0].limits.low = -10.0;
+    model.variables.cvs[0].limits.high = 10.0;
+    model.physics.gain = vec![vec![-1.2]];
+    model.physics.tau = vec![vec![80.0]];
+    model.physics.dead_time = vec![vec![20.0]];
+
+    let coeffs = authrity_apc_engine::modelloader::load_parametric_model(&model).unwrap();
+    let mut controller = DmcController::new_from_coefficients(coeffs, vec![], &model);
+
+    // Plant has 2.5x larger gain (-3.0 vs model -1.2)
+    let mut state = 0.0f64;
+    let mut delay = vec![0.0f64; 2];
+    let mut mv = 0.0f64;
+    let mut cv = 0.0f64;
+    let mut prev_du = 0.0f64;
+    let mut bang_bang_flips = 0usize;
+
+    for k in 0..300 {
+        let dist = 2.0 * (2.0 * std::f64::consts::PI * (k as f64) / 120.0).sin();
+        let res = controller.next_move(
+            &[cv], &[0.0], &[mv], &[], &[],
+            &[-15.0], &[15.0], &[-10.0], &[10.0],
+            &[1.0], &[0.0], &[0.01], true,
+        );
+        assert_eq!(res.status, SolverStatus::Solved);
+        let du = res.next_move[0];
+        if k > 50 && prev_du * du < 0.0 && du.abs() > 0.9 && prev_du.abs() > 0.9 {
+            bang_bang_flips += 1;
+        }
+        prev_du = du;
+        mv += du;
+        delay.push(mv);
+        let delayed = delay.remove(0);
+        let a = 1.0 - (-10.0f64 / 80.0).exp();
+        state += a * (-3.0 * delayed - state);
+        cv = state + dist;
+    }
+
+    assert_eq!(
+        bang_bang_flips, 0,
+        "Bias filter (0.25) should prevent bang-bang oscillation under 2.5x gain mismatch"
+    );
+}

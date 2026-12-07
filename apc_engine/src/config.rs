@@ -47,11 +47,11 @@ pub struct Tuning {
     pub solver_tolerance: f64,
     pub max_iterations: usize,
     #[serde(default = "default_terminal_weight")]
-    pub terminal_weight_factor: f64, // Feature 3: Multiply last step weight (default 10.0)
+    pub terminal_weight_factor: f64, // Multiply last step weight (default 1.0 = classic DMC)
 }
 
 fn default_terminal_weight() -> f64 {
-    10.0 // Industry standard: heavily weight terminal state for stability
+    1.0 // Classic DMC default: avoids distorting ECE / move-suppression tuning
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -95,19 +95,51 @@ pub struct CvConfig {
     pub weight: f64,
     #[serde(default)] // Default to 0.0 if missing (Backwards Compat)
     pub alpha: f64,
-    #[serde(default = "default_ece_factor")] // Default to 1.0 if missing
-    pub ece_factor: f64, // Equal Concern Error normalization factor
+    #[serde(default = "default_ece_factor")] // Default to 1.0 if missing (legacy fallback)
+    pub ece_factor: f64, // Equal Concern Error in engineering units (fallback for high/low)
+    #[serde(default)]
+    pub ece_high: Option<f64>, // Equal Concern Error Upper (engineering units; defaults to ece_factor)
+    #[serde(default)]
+    pub ece_low: Option<f64>, // Equal Concern Error Lower (engineering units; defaults to ece_factor)
+    #[serde(default = "default_cv_rank")]
+    pub rank: u32, // CV priority rank (1 = highest priority, higher number = lower priority)
+    #[serde(default)]
+    pub lp_cost: f64, // Steady-state LP linear cost ($/unit: negative = maximize, positive = minimize)
+    #[serde(default = "default_bias_filter")]
+    pub bias_filter: f64, // Observer innovation gain in (0, 1] (1.0 = deadbeat, 0.2-0.5 = filtered)
     #[serde(default)] // Default to Target mode with value from limits.target
     pub optimization_mode: OptimizationMode,
     #[serde(default = "default_slack_weight")] // Penalty for soft constraint violations
     pub slack_weight: f64,
     #[serde(default)] // Feature 2: Integrating variable flag
-    pub is_integrating: bool, // If true, use input disturbance instead of output bias
+    pub is_integrating: bool, // If true, use dual-integrator disturbance observer
     pub limits: CvLimits,
     pub node_ids: CvNodes,
 }
 
+impl CvConfig {
+    /// Effective Equal Concern Error for upper-limit violations (engineering units).
+    pub fn effective_ece_high(&self) -> f64 {
+        let v = self.ece_high.unwrap_or(self.ece_factor);
+        if v.is_finite() && v > 1e-9 { v } else { 1.0 }
+    }
+
+    /// Effective Equal Concern Error for lower-limit violations (engineering units).
+    pub fn effective_ece_low(&self) -> f64 {
+        let v = self.ece_low.unwrap_or(self.ece_factor);
+        if v.is_finite() && v > 1e-9 { v } else { 1.0 }
+    }
+}
+
 fn default_ece_factor() -> f64 {
+    1.0
+}
+
+fn default_cv_rank() -> u32 {
+    1
+}
+
+fn default_bias_filter() -> f64 {
     1.0
 }
 
@@ -168,8 +200,16 @@ pub struct MvConfig {
     pub target: Option<f64>,        // Optional target for economic MVs
     #[serde(default)]
     pub target_weight: f64,         // Weight for target tracking (0.0 = no target)
+    #[serde(default)]
+    pub lp_cost: f64,               // Steady-state LP linear cost ($/unit: negative = maximize, positive = minimize)
+    #[serde(default = "default_lp_quad_cost")]
+    pub lp_quad_cost: f64,          // Small quadratic tie-breaker for unique steady-state LP solution
     pub limits: MvLimits,
     pub node_ids: MvNodes,
+}
+
+fn default_lp_quad_cost() -> f64 {
+    1e-4
 }
 
 #[derive(Debug, Deserialize, Clone)]

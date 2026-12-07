@@ -41,6 +41,8 @@ deployment/artifacts/
 hmi/config/hmi.db
 controller_host/config/opc_client.env
 opcua_server/config/serversettings.env
+/resources
+
 
 # Private Keys / Certs (Security!)
 **/pki/**
@@ -57,3 +59,4 @@ PRE_PUBLIC_CHECKLIST.md
 # Local planning notes (kept out of repo)
 roadmap/**
 !roadmap/README.local.md
+AGENTS.md

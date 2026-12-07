@@ -1,0 +1,1458 @@
+// src/ui/datasets_tab.rs
+// Clean DMCplus-style Datasets & Vector Trends Viewport:
+//   • All vectors live in the Left Project Browser (Name, Description, Units + Folder organization)
+//   • Main canvas is ~80% dedicated to the Vector Trends & Slice Editor plot
+//   • Single unified bottom card: "Data Modifications & Slices"
+//       - Interpolations automatically filtered to currently plotted vectors (with optional "Show All")
+//       - Exclude Bad / Include Good Data Slices in the same box
+//   • Modal Popup Window for "+ Calculated Vector..." with clean `a + b` variable binding
+//     (bind each variable to any Dataset Vector OR a numeric Constant)
+
+use crate::project::{DataSlice, SliceKind, StudioDataset, StudioProject};
+use crate::sysid::{
+    list_questdb_tags, load_dataset_from_file, load_dataset_from_questdb,
+};
+use crate::theme::ThemeTokens;
+use crate::vector_ops::{
+    compute_stats, evaluate_formula, extract_formula_variables, substitute_formula_bindings,
+    unpack_formula_to_bindings, REGISTERED_FUNCTIONS,
+};
+use eframe::egui::{self, Color32, RichText, Stroke};
+use egui_plot::{
+    GridMark, Legend, Line, LineStyle, Plot, PlotBounds, PlotPoint, PlotPoints, Polygon,
+    Text as PlotText, VLine,
+};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone)]
+pub enum VarBindingKind {
+    Vector(String),
+    Constant(f64),
+}
+
+pub struct DatasetsTabState {
+    pub selected_dataset: usize,
+    /// `None` = All Vectors; `Some(idx)` = viewing `ds.vector_lists[idx]` folder
+    pub selected_vector_list: Option<usize>,
+    pub plotted_vectors: HashSet<String>,
+    /// Clipboard for copying vector names between sidebar folders
+    pub copied_vector_names: Vec<String>,
+
+    // Calculated Vector Popup Modal (`a + b` variable binder!)
+    pub show_calc_modal: bool,
+    /// `None` = creating a new calculated vector; `Some(orig)` = editing existing calculated vector
+    pub calc_editing_original: Option<String>,
+    pub calc_name: String,
+    pub calc_units: String,
+    pub calc_expr: String,
+    pub calc_bindings: HashMap<String, VarBindingKind>,
+    pub show_func_help: bool,
+
+    // QuestDB Historian Browser
+    pub show_questdb: bool,
+    pub qdb_url: String,
+    pub qdb_table: String,
+    pub qdb_available_tags: Vec<String>,
+    pub qdb_selected_tags: HashSet<String>,
+    pub qdb_tag_filter: String,
+    pub qdb_minutes: i64,
+    pub qdb_sample_sec: u32,
+    pub qdb_dataset_name: String,
+
+    // Trend viewport controls (X-zoom, Y-bounds, resizable height)
+    pub plot_height: f32,
+    pub unlock_x_zoom: bool,
+    pub reset_x_next: bool,
+    pub auto_y: bool,
+    pub y_min: f64,
+    pub y_max: f64,
+    pub last_x_bounds: Option<(f64, f64)>,
+    pub show_raw_underlay: bool,
+    pub show_modifications_panel: bool,
+    pub show_all_modifications: bool,
+
+    // Mark Timeframe -> Exclude / Include / Interpolate / Remove Interpolation
+    pub mark_mode: bool,
+    pub mark_draft_start: Option<f64>,
+    pub marked_range: Option<(f64, f64)>,
+    pub interp_target: Option<String>, // None = All Plotted Vectors, Some(name) = specific vector
+    pub interp_note: String,
+
+    pub status: String,
+}
+
+impl Default for DatasetsTabState {
+    fn default() -> Self {
+        Self {
+            selected_dataset: 0,
+            selected_vector_list: None,
+            plotted_vectors: HashSet::new(),
+            copied_vector_names: Vec::new(),
+            show_calc_modal: false,
+            calc_editing_original: None,
+            calc_name: "Calc_Vec".to_string(),
+            calc_units: String::new(),
+            calc_expr: "a - b".to_string(),
+            calc_bindings: HashMap::new(),
+            show_func_help: false,
+            show_questdb: false,
+            qdb_url: "http://127.0.0.1:9000".to_string(),
+            qdb_table: "process_history".to_string(),
+            qdb_available_tags: Vec::new(),
+            qdb_selected_tags: HashSet::new(),
+            qdb_tag_filter: String::new(),
+            qdb_minutes: 120,
+            qdb_sample_sec: 10,
+            qdb_dataset_name: "QuestDB_Pull".to_string(),
+            plot_height: 440.0,
+            unlock_x_zoom: false,
+            reset_x_next: false,
+            auto_y: true,
+            y_min: 0.0,
+            y_max: 100.0,
+            last_x_bounds: None,
+            show_raw_underlay: true,
+            show_modifications_panel: false,
+            show_all_modifications: false,
+            mark_mode: false,
+            mark_draft_start: None,
+            marked_range: None,
+            interp_target: None,
+            interp_note: "Spike cleanup".to_string(),
+            status: "Ready — import a .clc/.csv plant file or connect QuestDB Historian.".to_string(),
+        }
+    }
+}
+
+impl DatasetsTabState {
+    pub fn trigger_import_file(&mut self, project: &mut StudioProject) -> bool {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Plant Data (DMC .clc, .csv, .txt)", &["clc", "CLC", "csv", "CSV", "txt"])
+            .add_filter("Aspen DMC Collect (*.clc)", &["clc", "CLC"])
+            .add_filter("CSV Plant Data (*.csv)", &["csv", "CSV", "txt"])
+            .pick_file()
+        {
+            match load_dataset_from_file(&path) {
+                Ok(ds) => {
+                    self.status = format!(
+                        "Imported '{}' ({} rows, {} vectors, dt={:.1}s — raw data protected)",
+                        ds.name,
+                        ds.row_count(),
+                        ds.vectors.len(),
+                        ds.median_dt()
+                    );
+                    project.datasets.push(ds);
+                    self.selected_dataset = project.datasets.len() - 1;
+                    self.selected_vector_list = None;
+                    self.plotted_vectors.clear();
+                    if let Some(first) = project.datasets[self.selected_dataset].vectors.first() {
+                        self.plotted_vectors.insert(first.name.clone());
+                    }
+                    self.marked_range = None;
+                    self.mark_draft_start = None;
+                    self.last_x_bounds = None;
+                    self.reset_x_next = true;
+                    project.sync_all();
+                    return true;
+                }
+                Err(e) => self.status = format!("Import error: {}", e),
+            }
+        }
+        false
+    }
+
+    pub fn open_create_calc_modal(&mut self) {
+        self.calc_editing_original = None;
+        self.calc_name = "Calc_Vec".to_string();
+        self.calc_units.clear();
+        self.calc_expr = "a - b".to_string();
+        self.calc_bindings.clear();
+        self.show_calc_modal = true;
+    }
+
+    pub fn open_edit_calc_modal(&mut self, ds: &StudioDataset, vec_name: &str) {
+        let Some(v) = ds.find_vector(vec_name) else {
+            return;
+        };
+        let Some(formula) = v.formula.as_deref() else {
+            return;
+        };
+        let (expr, pairs) = unpack_formula_to_bindings(formula);
+        self.calc_editing_original = Some(v.name.clone());
+        self.calc_name = v.name.clone();
+        self.calc_units = v.units.clone();
+        self.calc_expr = expr;
+        self.calc_bindings.clear();
+        for (var, tag) in pairs {
+            self.calc_bindings.insert(var, VarBindingKind::Vector(tag));
+        }
+        self.show_calc_modal = true;
+    }
+}
+
+pub fn show(
+    ui: &mut egui::Ui,
+    project: &mut StudioProject,
+    state: &mut DatasetsTabState,
+    tokens: &ThemeTokens,
+) {
+    // --- Optional QuestDB Historian Tag Browser Drawer ---
+    if state.show_questdb {
+        tokens.card_block(ui, |ui| {
+            ui.horizontal(|ui| {
+                tokens.section_micro_label(
+                    ui,
+                    "QuestDB Historian Import (Recommended Plant Data Source)",
+                    tokens.accent_datasets,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Close").clicked() {
+                        state.show_questdb = false;
+                    }
+                });
+            });
+            ui.add_space(5.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("QuestDB URL:");
+                ui.add(egui::TextEdit::singleline(&mut state.qdb_url).desired_width(180.0));
+                ui.label("Table:");
+                ui.add(egui::TextEdit::singleline(&mut state.qdb_table).desired_width(125.0));
+                if tokens.accent_button(ui, "Discover Tags", tokens.accent_datasets).clicked() {
+                    match list_questdb_tags(&state.qdb_url, &state.qdb_table) {
+                        Ok(tags) => {
+                            state.status = format!("Found {} tags in QuestDB '{}'", tags.len(), state.qdb_table);
+                            state.qdb_available_tags = tags;
+                        }
+                        Err(e) => state.status = format!("QuestDB discovery error: {}", e),
+                    }
+                }
+                ui.separator();
+                ui.label("Dataset Name:");
+                ui.add(egui::TextEdit::singleline(&mut state.qdb_dataset_name).desired_width(125.0));
+                ui.label("Last (min):");
+                ui.add(egui::DragValue::new(&mut state.qdb_minutes).range(1..=43200));
+                ui.label("Sample (s):");
+                ui.add(egui::DragValue::new(&mut state.qdb_sample_sec).range(1..=300));
+            });
+
+            if !state.qdb_available_tags.is_empty() {
+                ui.add_space(5.0);
+                ui.horizontal(|ui| {
+                    ui.label("Filter:");
+                    ui.add(egui::TextEdit::singleline(&mut state.qdb_tag_filter).desired_width(180.0));
+                    if ui.small_button("Select Filtered").clicked() {
+                        let q = state.qdb_tag_filter.to_ascii_lowercase();
+                        for t in &state.qdb_available_tags {
+                            if q.is_empty() || t.to_ascii_lowercase().contains(&q) {
+                                state.qdb_selected_tags.insert(t.clone());
+                            }
+                        }
+                    }
+                    if ui.small_button("Clear Selection").clicked() {
+                        state.qdb_selected_tags.clear();
+                    }
+                    ui.label(
+                        RichText::new(format!("({} selected)", state.qdb_selected_tags.len()))
+                            .small()
+                            .color(tokens.text_muted),
+                    );
+                    if tokens.accent_button(ui, "Fetch Dataset", tokens.ok).clicked() {
+                        let mut tags: Vec<String> = state.qdb_selected_tags.iter().cloned().collect();
+                        tags.sort();
+                        match load_dataset_from_questdb(
+                            &state.qdb_dataset_name,
+                            &state.qdb_url,
+                            &state.qdb_table,
+                            &tags,
+                            state.qdb_minutes,
+                            state.qdb_sample_sec,
+                        ) {
+                            Ok(ds) => {
+                                state.status = format!(
+                                    "Fetched '{}' ({} rows, {} vectors)",
+                                    ds.name,
+                                    ds.row_count(),
+                                    ds.vectors.len()
+                                );
+                                project.datasets.push(ds);
+                                state.selected_dataset = project.datasets.len() - 1;
+                                state.selected_vector_list = None;
+                                state.show_questdb = false;
+                                state.reset_x_next = true;
+                                project.sync_all();
+                            }
+                            Err(e) => state.status = format!("QuestDB fetch error: {}", e),
+                        }
+                    }
+                });
+
+                let q = state.qdb_tag_filter.to_ascii_lowercase();
+                egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for tag in &state.qdb_available_tags {
+                            if !q.is_empty() && !tag.to_ascii_lowercase().contains(&q) {
+                                continue;
+                            }
+                            let mut checked = state.qdb_selected_tags.contains(tag);
+                            if ui.checkbox(&mut checked, tag).changed() {
+                                if checked {
+                                    state.qdb_selected_tags.insert(tag.clone());
+                                } else {
+                                    state.qdb_selected_tags.remove(tag);
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+        });
+        ui.add_space(8.0);
+    }
+
+    // --- 2-Card Quick-Start Launchpad when no datasets exist yet ---
+    if project.datasets.is_empty() {
+        let avail_h = ui.available_height();
+        ui.add_space((avail_h * 0.16).clamp(16.0, 110.0));
+
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new("Plant Data & Vector Workspace")
+                    .size(18.0)
+                    .strong()
+                    .color(tokens.text_primary),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Import Aspen .clc / CSV step-test files or connect to QuestDB Historian.")
+                    .color(tokens.text_secondary),
+            );
+            ui.add_space(18.0);
+
+            let card_w = ((ui.available_width() - 60.0) / 2.0).clamp(240.0, 340.0);
+            let total_w = card_w * 2.0 + 18.0;
+            ui.allocate_ui(egui::vec2(total_w, 165.0), |ui| {
+                ui.columns(2, |cols| {
+                    tokens.card_frame().show(&mut cols[0], |ui| {
+                        ui.set_min_size(egui::vec2(card_w - 28.0, 145.0));
+                        ui.vertical(|ui| {
+                            tokens.section_micro_label(ui, "DMC Collect / CSV", tokens.accent_master);
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Import CLC / CSV File").size(14.5).strong().color(tokens.text_primary));
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Load Aspen DMC Collect (.clc) response tests or timestamped CSV/TXT historian exports.")
+                                    .small()
+                                    .color(tokens.text_secondary),
+                            );
+                            ui.add_space(14.0);
+                            if tokens.accent_button(ui, "Import CLC / CSV...", tokens.accent_master).clicked() {
+                                state.trigger_import_file(project);
+                            }
+                        });
+                    });
+
+                    tokens.card_frame().show(&mut cols[1], |ui| {
+                        ui.set_min_size(egui::vec2(card_w - 28.0, 145.0));
+                        ui.vertical(|ui| {
+                            tokens.section_micro_label(ui, "Historian", tokens.accent_datasets);
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Connect QuestDB").size(14.5).strong().color(tokens.text_primary));
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Browse live plant tags and pull uniform time-series windows directly from QuestDB.")
+                                    .small()
+                                    .color(tokens.text_secondary),
+                            );
+                            ui.add_space(14.0);
+                            if tokens.accent_button(ui, "Open QuestDB Browser", tokens.accent_datasets).clicked() {
+                                state.show_questdb = true;
+                            }
+                        });
+                    });
+                });
+            });
+        });
+        return;
+    }
+
+    state.selected_dataset = state.selected_dataset.min(project.datasets.len() - 1);
+    let ds_idx = state.selected_dataset;
+    if let Some(li) = state.selected_vector_list {
+        if li >= project.datasets[ds_idx].vector_lists.len() {
+            state.selected_vector_list = None;
+        }
+    }
+
+    // --- Active Dataset Header Strip (Full Width) ---
+    tokens.subcard_block(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let ds = &mut project.datasets[ds_idx];
+            ui.label(RichText::new("DATASET").size(10.5).strong().color(tokens.text_muted));
+            ui.add(egui::TextEdit::singleline(&mut ds.name).desired_width(185.0));
+            tokens.kpi_pill(ui, "ROWS", &ds.row_count().to_string(), tokens.text_primary);
+            let dur_min = ds.duration_sec() / 60.0;
+            let span_str = if dur_min >= 120.0 {
+                format!("{:.1} hr", dur_min / 60.0)
+            } else {
+                format!("{:.1} min", dur_min)
+            };
+            tokens.kpi_pill(ui, "SPAN", &span_str, tokens.info);
+            tokens.kpi_pill(ui, "DT", &format!("{:.1}s", ds.median_dt()), tokens.teal);
+            if ds.start_epoch_sec.is_some() {
+                tokens.kpi_pill(ui, "START", &ds.format_time(0.0, true), tokens.text_secondary);
+            }
+            tokens.kpi_pill(ui, "PLOTTED", &state.plotted_vectors.len().to_string(), tokens.accent_datasets);
+            ui.label(RichText::new("RAW PROTECTED").size(10.0).strong().color(tokens.ok));
+            if !state.plotted_vectors.is_empty() && ui.small_button("Clear Plotted").clicked() {
+                state.plotted_vectors.clear();
+            }
+        });
+    });
+
+    ui.add_space(8.0);
+
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        let ds = &mut project.datasets[ds_idx];
+        ds.ensure_raw_values();
+
+        // Compute natural Y bounds across plotted vectors
+        let mut data_y_min = f64::INFINITY;
+        let mut data_y_max = f64::NEG_INFINITY;
+        for v in &ds.vectors {
+            if state.plotted_vectors.contains(&v.name) {
+                let st = compute_stats(&v.values);
+                data_y_min = data_y_min.min(st.min);
+                data_y_max = data_y_max.max(st.max);
+            }
+        }
+        if !data_y_min.is_finite() || !data_y_max.is_finite() || (data_y_max - data_y_min).abs() < 1e-6 {
+            data_y_min = 0.0;
+            data_y_max = 100.0;
+        }
+        let y_pad = ((data_y_max - data_y_min) * 0.05).max(1e-3);
+        if state.auto_y {
+            state.y_min = data_y_min - y_pad;
+            state.y_max = data_y_max + y_pad;
+        } else if state.y_max <= state.y_min + 1e-6 {
+            state.y_max = state.y_min + 1.0;
+        }
+
+        // --- 1. HERO PLOT: Vector Trends & Slice Editor ---
+        tokens.card_block(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                tokens.section_micro_label(ui, "Vector Trends & Slice Editor", tokens.accent_datasets);
+
+                tokens
+                    .toggle_button(ui, &mut state.unlock_x_zoom, "Unlock X-Zoom", tokens.info)
+                    .on_hover_text("Drag or Ctrl+scroll to zoom/pan the Time (X) axis while keeping Y locked");
+                if state.unlock_x_zoom && ui.small_button("Reset X").clicked() {
+                    state.reset_x_next = true;
+                    state.last_x_bounds = None;
+                }
+
+                ui.separator();
+
+                ui.checkbox(&mut state.auto_y, "Auto Y")
+                    .on_hover_text("Uncheck to lock or manually edit Y-axis Min / Max while zooming X");
+                if !state.auto_y {
+                    ui.label(RichText::new("Y Min:").small().color(tokens.text_secondary));
+                    ui.add(egui::DragValue::new(&mut state.y_min).speed((data_y_max - data_y_min).max(1.0) * 0.01));
+                    ui.label(RichText::new("Y Max:").small().color(tokens.text_secondary));
+                    ui.add(egui::DragValue::new(&mut state.y_max).speed((data_y_max - data_y_min).max(1.0) * 0.01));
+                }
+
+                ui.separator();
+
+                tokens
+                    .toggle_button(ui, &mut state.mark_mode, "Mark Timeframe", tokens.warn)
+                    .on_hover_text("Click twice on the plot to select a timeframe to Mark Bad, Interpolate, or Remove Interpolation");
+
+                if !ds.interpolations.is_empty() {
+                    ui.checkbox(&mut state.show_raw_underlay, "Raw Underlay")
+                        .on_hover_text("Show faint dotted raw values underneath interpolated windows");
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut state.plot_height)
+                            .speed(4.0)
+                            .range(200.0..=920.0)
+                            .suffix(" px"),
+                    );
+                    ui.label(RichText::new("Height:").small().color(tokens.text_muted));
+                });
+            });
+
+            // Active Mark Prompt or Marked Timeframe Action Bar
+            if let Some(s) = state.mark_draft_start {
+                ui.add_space(4.0);
+                tokens.subcard_block(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Marking start at {} — click end time on plot...",
+                                ds.format_time(s, true)
+                            ))
+                            .strong()
+                            .color(tokens.warn),
+                        );
+                        if ui.small_button("Cancel").clicked() {
+                            state.mark_draft_start = None;
+                        }
+                    });
+                });
+            } else if let Some((a, b)) = state.marked_range {
+                ui.add_space(4.0);
+                let n_in_range = ds
+                    .timestamps_sec
+                    .iter()
+                    .filter(|&&t| t >= a && t <= b)
+                    .count();
+                let overlapping_interps = ds
+                    .interpolations
+                    .iter()
+                    .filter(|ed| ed.end_sec >= a && ed.start_sec <= b)
+                    .count();
+
+                tokens.subcard_block(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        tokens.section_micro_label(ui, "Marked Timeframe", tokens.warn);
+                        tokens.kpi_pill(
+                            ui,
+                            "WINDOW",
+                            &format!("{} → {}", ds.format_time(a, true), ds.format_time(b, true)),
+                            tokens.text_primary,
+                        );
+                        tokens.kpi_pill(ui, "SAMPLES", &n_in_range.to_string(), tokens.info);
+
+                        ui.separator();
+
+                        if tokens.accent_button(ui, "Mark Bad (Exclude)", tokens.danger).clicked() {
+                            let idx = ds.slices.len() + 1;
+                            ds.slices.push(DataSlice {
+                                name: format!("Bad_{}", idx),
+                                start_sec: a,
+                                end_sec: b,
+                                kind: SliceKind::ExcludeBad,
+                                enabled: true,
+                            });
+                            state.status = format!(
+                                "Added Exclude slice ({} → {})",
+                                ds.format_time(a, true),
+                                ds.format_time(b, true)
+                            );
+                            state.marked_range = None;
+                        }
+
+                        if ui.button("Mark Good (Include)").clicked() {
+                            let idx = ds.slices.len() + 1;
+                            ds.slices.push(DataSlice {
+                                name: format!("Good_{}", idx),
+                                start_sec: a,
+                                end_sec: b,
+                                kind: SliceKind::IncludeOnly,
+                                enabled: true,
+                            });
+                            state.status = format!(
+                                "Added Include window ({} → {})",
+                                ds.format_time(a, true),
+                                ds.format_time(b, true)
+                            );
+                            state.marked_range = None;
+                        }
+
+                        ui.separator();
+
+                        let target_label = state
+                            .interp_target
+                            .clone()
+                            .unwrap_or_else(|| "All Plotted".to_string());
+                        egui::ComboBox::from_id_salt(("interp_target_combo", ds_idx))
+                            .width(120.0)
+                            .selected_text(target_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut state.interp_target, None, "All Plotted");
+                                for v in &ds.vectors {
+                                    ui.selectable_value(
+                                        &mut state.interp_target,
+                                        Some(v.name.clone()),
+                                        &v.name,
+                                    );
+                                }
+                            });
+
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.interp_note)
+                                .hint_text("Reason / Note...")
+                                .desired_width(115.0),
+                        );
+
+                        if tokens.accent_button(ui, "Interpolate", tokens.teal).clicked() {
+                            let target_names: Vec<String> = match &state.interp_target {
+                                Some(name) => vec![name.clone()],
+                                None => ds
+                                    .vectors
+                                    .iter()
+                                    .filter(|v| state.plotted_vectors.contains(&v.name))
+                                    .map(|v| v.name.clone())
+                                    .collect(),
+                            };
+
+                            if target_names.is_empty() {
+                                state.status = "Select at least one vector in the sidebar to interpolate.".to_string();
+                            } else {
+                                let count = target_names.len();
+                                let replaced = ds.add_interpolation(
+                                    target_names,
+                                    a,
+                                    b,
+                                    state.interp_note.trim().to_string(),
+                                );
+                                state.status = format!(
+                                    "Logged non-destructive interpolation on {} vector(s) across {} samples ({} → {})",
+                                    count,
+                                    replaced,
+                                    ds.format_time(a, true),
+                                    ds.format_time(b, true)
+                                );
+                                state.marked_range = None;
+                            }
+                        }
+
+                        if overlapping_interps > 0 {
+                            if tokens
+                                .accent_button(
+                                    ui,
+                                    &format!("Remove Interp ({})", overlapping_interps),
+                                    tokens.warn,
+                                )
+                                .on_hover_text("Remove recorded interpolation(s) overlapping this area and restore sacred raw data")
+                                .clicked()
+                            {
+                                let removed = ds.remove_interpolations_overlapping(a, b);
+                                state.status = format!(
+                                    "Removed {} interpolation(s) — sacred raw data restored.",
+                                    removed
+                                );
+                                state.marked_range = None;
+                            }
+                        }
+
+                        if ui.small_button("Clear").clicked() {
+                            state.marked_range = None;
+                        }
+                    });
+                });
+            }
+
+            ui.add_space(4.0);
+
+            let palette = tokens.plot_palette();
+            let epoch0 = ds.start_epoch_sec;
+            let dur_sec = ds.duration_sec().max(1.0);
+            // Tight vector timeframe with a small 1.5% clickable gutter before Start (0) and after End (dur_sec)
+            let edge_pad = (dur_sec * 0.015).max(1.0);
+            let max_pan_pad = edge_pad * 4.0;
+            let shade_y_min = state.y_min;
+            let shade_y_max = state.y_max;
+            let did_reset_x = state.reset_x_next;
+
+            let mut plot = Plot::new(("dataset_vector_plot", ds_idx))
+                .height(state.plot_height)
+                .set_margin_fraction(egui::vec2(0.0, 0.0))
+                .legend(Legend::default())
+                .x_axis_label(if epoch0.is_some() { "Date / Time" } else { "Elapsed Time (HH:MM:SS)" })
+                .x_axis_formatter(move |mark: GridMark, range: &std::ops::RangeInclusive<f64>| {
+                    let span = (range.end() - range.start()).abs();
+                    format_axis_time(epoch0, mark.value, span < 1800.0)
+                })
+                .label_formatter(move |name: &str, pt: &PlotPoint| {
+                    let t_str = format_axis_time(epoch0, pt.x, true);
+                    if name.is_empty() {
+                        format!("{}\ny = {:.4}", t_str, pt.y)
+                    } else {
+                        format!("{}\n{}\ny = {:.4}", name, t_str, pt.y)
+                    }
+                });
+
+            if state.unlock_x_zoom && !did_reset_x {
+                plot = plot
+                    .allow_drag([true, false])
+                    .allow_zoom([true, false])
+                    .allow_scroll(false)
+                    .allow_boxed_zoom(true);
+            } else {
+                plot = plot
+                    .allow_drag(false)
+                    .allow_zoom(false)
+                    .allow_scroll(false)
+                    .allow_boxed_zoom(false)
+                    .reset();
+                state.reset_x_next = false;
+                state.last_x_bounds = None;
+            }
+
+            let vis_x = if state.unlock_x_zoom {
+                state.last_x_bounds
+            } else {
+                None
+            };
+
+            plot.show(ui, |plot_ui| {
+                // 0. Dataset Start / End timeframe boundaries & subtle out-of-range gutters
+                let gutter_fill = if tokens.is_dark {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 52)
+                } else {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 22)
+                };
+                for (g0, g1) in [(-max_pan_pad, 0.0), (dur_sec, dur_sec + max_pan_pad)] {
+                    let poly = PlotPoints::from(vec![
+                        [g0, shade_y_min],
+                        [g1, shade_y_min],
+                        [g1, shade_y_max],
+                        [g0, shade_y_max],
+                    ]);
+                    plot_ui.polygon(Polygon::new(poly).fill_color(gutter_fill).stroke(Stroke::NONE));
+                }
+                plot_ui.vline(
+                    VLine::new(0.0)
+                        .color(tokens.border_strong)
+                        .style(LineStyle::dashed_dense())
+                        .width(1.4),
+                );
+                plot_ui.vline(
+                    VLine::new(dur_sec)
+                        .color(tokens.border_strong)
+                        .style(LineStyle::dashed_dense())
+                        .width(1.4),
+                );
+                let label_y = shade_y_max - (shade_y_max - shade_y_min) * 0.04;
+                plot_ui.text(
+                    PlotText::new(
+                        PlotPoint::new(0.0, label_y),
+                        RichText::new(" START").size(10.0).strong().color(tokens.text_muted),
+                    )
+                    .anchor(egui::Align2::LEFT_TOP),
+                );
+                plot_ui.text(
+                    PlotText::new(
+                        PlotPoint::new(dur_sec, label_y),
+                        RichText::new("END ").size(10.0).strong().color(tokens.text_muted),
+                    )
+                    .anchor(egui::Align2::RIGHT_TOP),
+                );
+                // 1. Exclude / Include slice regions
+                for sl in ds.slices.iter().filter(|s| s.enabled && s.end_sec > s.start_sec) {
+                    let (fill, border) = match sl.kind {
+                        SliceKind::ExcludeBad => (
+                            Color32::from_rgba_unmultiplied(
+                                tokens.danger.r(),
+                                tokens.danger.g(),
+                                tokens.danger.b(),
+                                44,
+                            ),
+                            tokens.danger,
+                        ),
+                        SliceKind::IncludeOnly => (
+                            Color32::from_rgba_unmultiplied(
+                                tokens.ok.r(),
+                                tokens.ok.g(),
+                                tokens.ok.b(),
+                                38,
+                            ),
+                            tokens.ok,
+                        ),
+                    };
+                    let poly = PlotPoints::from(vec![
+                        [sl.start_sec, shade_y_min],
+                        [sl.end_sec, shade_y_min],
+                        [sl.end_sec, shade_y_max],
+                        [sl.start_sec, shade_y_max],
+                    ]);
+                    plot_ui.polygon(
+                        Polygon::new(poly)
+                            .fill_color(fill)
+                            .stroke(Stroke::new(1.0, border)),
+                    );
+                }
+
+                // 2. Documented Interpolation highlight bands (omitted from legend — vectors only!)
+                for ed in ds.interpolations.iter().filter(|e| {
+                    e.enabled
+                        && e.end_sec > e.start_sec
+                        && (state.show_all_modifications
+                            || e.vector_names.iter().any(|n| state.plotted_vectors.contains(n)))
+                }) {
+                    let poly = PlotPoints::from(vec![
+                        [ed.start_sec, shade_y_min],
+                        [ed.end_sec, shade_y_min],
+                        [ed.end_sec, shade_y_max],
+                        [ed.start_sec, shade_y_max],
+                    ]);
+                    plot_ui.polygon(
+                        Polygon::new(poly)
+                            .fill_color(Color32::from_rgba_unmultiplied(
+                                tokens.teal.r(),
+                                tokens.teal.g(),
+                                tokens.teal.b(),
+                                48,
+                            ))
+                            .stroke(Stroke::new(1.4, tokens.teal))
+                            .style(LineStyle::dashed_dense()),
+                    );
+                }
+
+                // 3. Active Marked Timeframe band (omitted from legend — vectors only!)
+                if let Some((a, b)) = state.marked_range {
+                    let poly = PlotPoints::from(vec![
+                        [a, shade_y_min],
+                        [b, shade_y_min],
+                        [b, shade_y_max],
+                        [a, shade_y_max],
+                    ]);
+                    plot_ui.polygon(
+                        Polygon::new(poly)
+                            .fill_color(Color32::from_rgba_unmultiplied(
+                                tokens.warn.r(),
+                                tokens.warn.g(),
+                                tokens.warn.b(),
+                                56,
+                            ))
+                            .stroke(Stroke::new(1.5, tokens.warn)),
+                    );
+                }
+
+                if let Some(s) = state.mark_draft_start {
+                    plot_ui.vline(
+                        VLine::new(s)
+                            .color(tokens.warn)
+                            .style(LineStyle::dashed_dense()),
+                    );
+                }
+
+                // 4. Plotted vectors (+ optional dotted Raw Underlay when interpolated)
+                let mut color_i = 0usize;
+                for v in &ds.vectors {
+                    if !state.plotted_vectors.contains(&v.name) {
+                        continue;
+                    }
+                    let col = palette[color_i % palette.len()];
+                    color_i += 1;
+
+                    let has_active_interp = ds
+                        .interpolations
+                        .iter()
+                        .any(|e| e.enabled && e.vector_names.iter().any(|n| n == &v.name));
+
+                    if state.show_raw_underlay && has_active_interp && v.raw_values.len() == ds.timestamps_sec.len() {
+                        let raw_pts: PlotPoints =
+                            decimate_window_min_max(&ds.timestamps_sec, &v.raw_values, vis_x, 2200).into();
+                        plot_ui.line(
+                            Line::new(raw_pts)
+                                .color(col.gamma_multiply(0.45))
+                                .style(LineStyle::dotted_dense())
+                                .width(1.4)
+                                .name(format!("{} (raw)", v.name)),
+                        );
+                    }
+
+                    let pts: PlotPoints =
+                        decimate_window_min_max(&ds.timestamps_sec, &v.values, vis_x, 2600).into();
+                    plot_ui.line(Line::new(pts).color(col).width(2.0).name(&v.name));
+                }
+
+                // Frame X tightly to the vector timeframe [-edge_pad, dur_sec + edge_pad] (or clamp active X-zoom)
+                let cur_bounds = plot_ui.plot_bounds();
+                let (x0, x1) = if state.unlock_x_zoom && !did_reset_x {
+                    let min_x = cur_bounds.min()[0].max(-max_pan_pad);
+                    let max_x = cur_bounds.max()[0].min(dur_sec + max_pan_pad);
+                    if max_x > min_x + 1.0 {
+                        state.last_x_bounds = Some((min_x, max_x));
+                        (min_x, max_x)
+                    } else {
+                        state.last_x_bounds = Some((-edge_pad, dur_sec + edge_pad));
+                        (-edge_pad, dur_sec + edge_pad)
+                    }
+                } else {
+                    state.last_x_bounds = None;
+                    (-edge_pad, dur_sec + edge_pad)
+                };
+                plot_ui.set_plot_bounds(PlotBounds::from_min_max(
+                    [x0, state.y_min],
+                    [x1, state.y_max],
+                ));
+
+                // Click-to-mark timeframe endpoints when Mark Timeframe mode is active
+                if state.mark_mode && plot_ui.response().clicked() {
+                    if let Some(pos) = plot_ui.pointer_coordinate() {
+                        let t_click = pos.x.clamp(0.0, dur_sec);
+                        if let Some(start) = state.mark_draft_start.take() {
+                            let (a, b) = if start <= t_click {
+                                (start, t_click)
+                            } else {
+                                (t_click, start)
+                            };
+                            if b > a + 0.1 {
+                                state.marked_range = Some((a, b));
+                            }
+                        } else {
+                            state.marked_range = None;
+                            state.mark_draft_start = Some(t_click);
+                        }
+                    }
+                }
+            });
+
+            // Draggable vertical resize splitter handle right underneath the plot
+            let handle_w = ui.available_width();
+            let (handle_rect, handle_resp) =
+                ui.allocate_exact_size(egui::vec2(handle_w, 8.0), egui::Sense::drag());
+            if handle_resp.hovered() || handle_resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            if handle_resp.dragged() {
+                state.plot_height = (state.plot_height + handle_resp.drag_delta().y).clamp(200.0, 920.0);
+            }
+            let grip_col = if handle_resp.hovered() || handle_resp.dragged() {
+                tokens.accent_datasets
+            } else {
+                tokens.border_strong
+            };
+            let cx = handle_rect.center().x;
+            let cy = handle_rect.center().y;
+            ui.painter().line_segment(
+                [egui::pos2(cx - 28.0, cy), egui::pos2(cx + 28.0, cy)],
+                Stroke::new(2.0, grip_col),
+            );
+        });
+
+        ui.add_space(8.0);
+
+        // --- 2. COLLAPSIBLE BOTTOM BOX: Data Modifications (Plotted) & Slices ---
+        tokens.card_block(ui, |ui| {
+            let valid_intervals = ds.valid_time_intervals();
+            let valid_sec: f64 = valid_intervals.iter().map(|(a, b)| b - a).sum();
+            let clean_str = if valid_sec >= 7200.0 {
+                format!("{:.1} hr ({} seg)", valid_sec / 3600.0, valid_intervals.len())
+            } else {
+                format!("{:.1} min ({} seg)", valid_sec / 60.0, valid_intervals.len())
+            };
+
+            let plotted_interp_count = ds
+                .interpolations
+                .iter()
+                .filter(|e| e.vector_names.iter().any(|n| state.plotted_vectors.contains(n)))
+                .count();
+
+            ui.horizontal_wrapped(|ui| {
+                let arrow = if state.show_modifications_panel { "▾" } else { "▸" };
+                if ui
+                    .button(
+                        RichText::new(format!("{} Data Modifications & Slices", arrow))
+                            .strong()
+                            .color(tokens.teal),
+                    )
+                    .clicked()
+                {
+                    state.show_modifications_panel = !state.show_modifications_panel;
+                }
+                tokens.kpi_pill(
+                    ui,
+                    "INTERP (PLOTTED)",
+                    &format!("{}/{}", plotted_interp_count, ds.interpolations.len()),
+                    tokens.teal,
+                );
+                tokens.kpi_pill(ui, "SLICES", &ds.slices.len().to_string(), tokens.warn);
+                tokens.kpi_pill(ui, "CLEAN DATA", &clean_str, tokens.ok);
+
+                if state.show_modifications_panel {
+                    ui.separator();
+                    if ui.small_button("+ Exclude Slice").clicked() {
+                        let dur = ds.duration_sec().max(10.0);
+                        let n = ds.slices.len() + 1;
+                        ds.slices.push(DataSlice {
+                            name: format!("Exclude_{}", n),
+                            start_sec: dur * 0.2,
+                            end_sec: dur * 0.3,
+                            kind: SliceKind::ExcludeBad,
+                            enabled: true,
+                        });
+                    }
+                    if ui.small_button("+ Include Window").clicked() {
+                        let dur = ds.duration_sec().max(10.0);
+                        let n = ds.slices.len() + 1;
+                        ds.slices.push(DataSlice {
+                            name: format!("Good_Window_{}", n),
+                            start_sec: 0.0,
+                            end_sec: dur,
+                            kind: SliceKind::IncludeOnly,
+                            enabled: true,
+                        });
+                    }
+                    if ds.interpolations.len() > plotted_interp_count {
+                        ui.checkbox(&mut state.show_all_modifications, "Show All Vectors");
+                    }
+                }
+            });
+
+            if !state.show_modifications_panel {
+                return;
+            }
+
+            let epoch0 = ds.start_epoch_sec;
+            let dur = ds.duration_sec().max(1.0);
+            let mut need_recompute = false;
+            let mut remove_interp_idx: Option<usize> = None;
+            let mut slice_rm: Option<usize> = None;
+
+            // Interpolations (filtered to plotted vectors by default!)
+            let visible_interps: Vec<usize> = ds
+                .interpolations
+                .iter()
+                .enumerate()
+                .filter(|(_, ed)| {
+                    state.show_all_modifications
+                        || ed.vector_names.iter().any(|n| state.plotted_vectors.contains(n))
+                })
+                .map(|(i, _)| i)
+                .collect();
+
+            if !visible_interps.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("INTERPOLATIONS (NON-DESTRUCTIVE)").size(10.0).strong().color(tokens.teal));
+                for i in visible_interps {
+                    let ed = &mut ds.interpolations[i];
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.checkbox(&mut ed.enabled, "").on_hover_text("Toggle interpolation on/off").changed() {
+                            need_recompute = true;
+                        }
+                        ui.add(egui::TextEdit::singleline(&mut ed.name).desired_width(140.0));
+                        ui.label(
+                            RichText::new(format!("[{}]", ed.vector_names.join(", ")))
+                                .small()
+                                .strong()
+                                .color(tokens.teal),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} → {} ({} pts)",
+                                format_axis_time(epoch0, ed.start_sec, true),
+                                format_axis_time(epoch0, ed.end_sec, true),
+                                ed.sample_count
+                            ))
+                            .small()
+                            .monospace()
+                            .color(tokens.text_secondary),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut ed.note)
+                                .hint_text("Reason / note...")
+                                .desired_width(135.0),
+                        );
+                        if ui
+                            .small_button("× Remove")
+                            .on_hover_text("Delete this interpolation and restore sacred raw data")
+                            .clicked()
+                        {
+                            remove_interp_idx = Some(i);
+                        }
+                    });
+                }
+            }
+
+            if let Some(rm) = remove_interp_idx {
+                let removed = ds.interpolations.remove(rm);
+                need_recompute = true;
+                state.status = format!("Removed '{}' — sacred raw data restored.", removed.name);
+            }
+            if need_recompute {
+                ds.recompute_effective_vectors();
+            }
+
+            // Plotted Calculated vector formulas (documented inline!)
+            let plotted_calcs: Vec<(String, String)> = ds
+                .vectors
+                .iter()
+                .filter(|v| {
+                    v.formula.is_some()
+                        && (state.show_all_modifications || state.plotted_vectors.contains(&v.name))
+                })
+                .filter_map(|v| v.formula.as_ref().map(|f| (v.name.clone(), f.clone())))
+                .collect();
+            if !plotted_calcs.is_empty() {
+                ui.add_space(5.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("CALCULATED:").size(10.0).strong().color(tokens.accent_master));
+                    for (name, f) in &plotted_calcs {
+                        tokens.kpi_pill(ui, name, f, tokens.accent_master);
+                    }
+                });
+            }
+
+            // Data Slices (Exclude Bad / Include Good)
+            if !ds.slices.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("DATA SLICES (EXCLUDE BAD / INCLUDE GOOD)").size(10.0).strong().color(tokens.warn));
+                for (i, sl) in ds.slices.iter_mut().enumerate() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut sl.enabled, "");
+                        ui.add(egui::TextEdit::singleline(&mut sl.name).desired_width(115.0));
+                        egui::ComboBox::from_id_salt(("slice_kind", ds_idx, i))
+                            .selected_text(sl.kind.label())
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut sl.kind, SliceKind::ExcludeBad, SliceKind::ExcludeBad.label());
+                                ui.selectable_value(&mut sl.kind, SliceKind::IncludeOnly, SliceKind::IncludeOnly.label());
+                            });
+                        ui.label(
+                            RichText::new(format!(
+                                "{} → {}",
+                                format_axis_time(epoch0, sl.start_sec, true),
+                                format_axis_time(epoch0, sl.end_sec, true)
+                            ))
+                            .small()
+                            .monospace()
+                            .color(tokens.text_secondary),
+                        );
+                        ui.label(RichText::new("Start (s):").small().color(tokens.text_muted));
+                        ui.add(egui::DragValue::new(&mut sl.start_sec).speed(20.0).range(0.0..=dur));
+                        ui.label(RichText::new("End (s):").small().color(tokens.text_muted));
+                        ui.add(egui::DragValue::new(&mut sl.end_sec).speed(20.0).range(0.0..=dur));
+                        if ui.small_button("×").clicked() {
+                            slice_rm = Some(i);
+                        }
+                    });
+                }
+            }
+            if let Some(rm) = slice_rm {
+                ds.slices.remove(rm);
+            }
+
+            if ds.interpolations.is_empty() && ds.slices.is_empty() && plotted_calcs.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("No interpolations or slices yet — toggle 'Mark Timeframe' above to mark bad periods or interpolate spikes.")
+                        .small()
+                        .color(tokens.text_muted),
+                );
+            }
+        });
+    });
+
+    // --- 3. MODAL POPUP: Create Calculated Vector (`a + b` variable binder!) ---
+    if state.show_calc_modal {
+        show_calculated_vector_modal(ui.ctx(), &mut project.datasets[ds_idx], state, tokens);
+    }
+}
+
+fn show_calculated_vector_modal(
+    ctx: &egui::Context,
+    ds: &mut StudioDataset,
+    state: &mut DatasetsTabState,
+    tokens: &ThemeTokens,
+) {
+    let mut open = state.show_calc_modal;
+    let mut done = false;
+    let editing_orig = state.calc_editing_original.clone();
+    let title = if editing_orig.is_some() {
+        "Edit Calculated Vector"
+    } else {
+        "Create Calculated Vector"
+    };
+
+    egui::Window::new(title)
+        .id(egui::Id::new("calculated_vector_modal"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .min_width(540.0)
+        .max_width(540.0)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.set_width(520.0);
+            tokens.section_micro_label(ui, "Output Vector", tokens.teal);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("Name:");
+                ui.add(egui::TextEdit::singleline(&mut state.calc_name).desired_width(180.0));
+                ui.label("Units:");
+                ui.add(egui::TextEdit::singleline(&mut state.calc_units).desired_width(80.0));
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                tokens.section_micro_label(ui, "Formula (use simple variables like a, b, c)", tokens.accent_master);
+                tokens.toggle_button(ui, &mut state.show_func_help, "Functions", tokens.info);
+            });
+            ui.add_space(4.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut state.calc_expr)
+                    .font(egui::TextStyle::Monospace)
+                    .hint_text("e.g. a - b,  (a + b) / c,  ema(a, b)")
+                    .desired_width(510.0),
+            );
+
+            if state.show_func_help {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for f in REGISTERED_FUNCTIONS {
+                        if ui.small_button(f.signature).on_hover_text(f.description).clicked() {
+                            // Insert clean a/b template
+                            let tmpl = f
+                                .template
+                                .replace("[Tag]", "a")
+                                .replace("[A]", "a")
+                                .replace("[B]", "b");
+                            state.calc_expr = tmpl;
+                        }
+                    }
+                });
+            }
+
+            // Auto-detect variables (`a`, `b`, ...) from formula and show Vector/Constant bindings!
+            let vars = extract_formula_variables(&state.calc_expr);
+            let default_vec = ds
+                .vectors
+                .iter()
+                .find(|v| editing_orig.as_deref() != Some(v.name.as_str()))
+                .map(|v| v.name.clone())
+                .unwrap_or_default();
+
+            if !vars.is_empty() {
+                ui.add_space(10.0);
+                tokens.section_micro_label(ui, "Variable Bindings (Bind to Vector or Constant)", tokens.accent_datasets);
+                ui.add_space(4.0);
+
+                egui::Grid::new("calc_var_bindings_grid")
+                    .num_columns(4)
+                    .spacing([10.0, 5.0])
+                    .show(ui, |ui| {
+                        for (idx, var_name) in vars.iter().enumerate() {
+                            let entry = state.calc_bindings.entry(var_name.clone()).or_insert_with(|| {
+                                let pick = ds
+                                    .vectors
+                                    .iter()
+                                    .filter(|v| editing_orig.as_deref() != Some(v.name.as_str()))
+                                    .nth(idx)
+                                    .map(|v| v.name.clone())
+                                    .unwrap_or_else(|| default_vec.clone());
+                                VarBindingKind::Vector(pick)
+                            });
+
+                            ui.label(
+                                RichText::new(format!("{} =", var_name))
+                                    .monospace()
+                                    .strong()
+                                    .color(tokens.warn),
+                            );
+
+                            let is_vec = matches!(entry, VarBindingKind::Vector(_));
+                            ui.horizontal(|ui| {
+                                if ui.selectable_label(is_vec, "Vector").clicked() && !is_vec {
+                                    *entry = VarBindingKind::Vector(default_vec.clone());
+                                }
+                                if ui.selectable_label(!is_vec, "Constant").clicked() && is_vec {
+                                    *entry = VarBindingKind::Constant(1.0);
+                                }
+                            });
+
+                            match entry {
+                                VarBindingKind::Vector(ref mut chosen) => {
+                                    egui::ComboBox::from_id_salt(("calc_bind_vec", var_name))
+                                        .width(240.0)
+                                        .selected_text(chosen.as_str())
+                                        .show_ui(ui, |ui| {
+                                            for v in &ds.vectors {
+                                                if editing_orig.as_deref() == Some(v.name.as_str()) {
+                                                    continue;
+                                                }
+                                                let lbl = if v.description.is_empty() {
+                                                    v.name.clone()
+                                                } else {
+                                                    format!("{} — {}", v.name, v.description)
+                                                };
+                                                ui.selectable_value(chosen, v.name.clone(), lbl);
+                                            }
+                                        });
+                                }
+                                VarBindingKind::Constant(ref mut val) => {
+                                    ui.add(egui::DragValue::new(val).speed(0.1));
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+            }
+
+            // Build resolved expression and show live preview!
+            let pairs: Vec<(String, String)> = vars
+                .iter()
+                .filter_map(|v| {
+                    state.calc_bindings.get(v).map(|b| match b {
+                        VarBindingKind::Vector(name) => (v.clone(), format!("[{}]", name)),
+                        VarBindingKind::Constant(c) => (v.clone(), format!("{}", c)),
+                    })
+                })
+                .collect();
+            let resolved = substitute_formula_bindings(&state.calc_expr, &pairs);
+
+            ui.add_space(10.0);
+            tokens.subcard_frame().show(ui, |ui| {
+                ui.set_width(500.0);
+                ui.label(RichText::new("RESOLVED FORMULA").size(10.0).strong().color(tokens.text_muted));
+                ui.label(RichText::new(&resolved).monospace().color(tokens.teal));
+
+                let mut map = HashMap::with_capacity(ds.vectors.len());
+                for v in &ds.vectors {
+                    if editing_orig.as_deref() == Some(v.name.as_str()) {
+                        continue;
+                    }
+                    map.insert(v.name.clone(), v.values.clone());
+                }
+                match evaluate_formula(&resolved, &map, ds.row_count()) {
+                    Ok(vals) => {
+                        let st = compute_stats(&vals);
+                        ui.label(
+                            RichText::new(format!(
+                                "Preview OK · Min={:.3}  Max={:.3}  Mean={:.3}",
+                                st.min, st.max, st.mean
+                            ))
+                            .small()
+                            .color(tokens.ok),
+                        );
+                    }
+                    Err(e) => {
+                        ui.label(RichText::new(format!("Formula check: {}", e)).small().color(tokens.danger));
+                    }
+                }
+            });
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let action_lbl = if editing_orig.is_some() {
+                    "Save Changes"
+                } else {
+                    "Create Calculated Vector"
+                };
+                if tokens.accent_button(ui, action_lbl, tokens.teal).clicked() {
+                    if let Some(orig) = editing_orig.as_deref() {
+                        match ds.update_formula_vector(orig, &state.calc_name, &state.calc_units, &resolved) {
+                            Ok(st) => {
+                                let clean = state.calc_name.trim().to_string();
+                                if clean != orig && state.plotted_vectors.remove(orig) {
+                                    state.plotted_vectors.insert(clean.clone());
+                                }
+                                state.status = format!(
+                                    "Updated '{}' (mean={:.3}, std={:.3})",
+                                    clean, st.mean, st.std
+                                );
+                                done = true;
+                            }
+                            Err(e) => {
+                                state.status = format!("Formula error: {}", e);
+                            }
+                        }
+                    } else {
+                        match ds.add_formula_vector(&state.calc_name, &state.calc_units, &resolved) {
+                            Ok(st) => {
+                                let clean = state.calc_name.trim().to_string();
+                                state.plotted_vectors.insert(clean.clone());
+                                state.status = format!(
+                                    "Created '{}' in 'Calculated' folder (mean={:.3}, std={:.3})",
+                                    clean, st.mean, st.std
+                                );
+                                done = true;
+                            }
+                            Err(e) => {
+                                state.status = format!("Formula error: {}", e);
+                            }
+                        }
+                    }
+                }
+                if ui.button("Cancel").clicked() {
+                    done = true;
+                }
+            });
+        });
+
+    state.show_calc_modal = open && !done;
+    if !state.show_calc_modal {
+        state.calc_editing_original = None;
+    }
+}
+
+fn format_axis_time(epoch0: Option<f64>, t_sec: f64, include_seconds: bool) -> String {
+    let dummy = StudioDataset {
+        name: String::new(),
+        source: String::new(),
+        start_epoch_sec: epoch0,
+        timestamps_sec: Vec::new(),
+        vectors: Vec::new(),
+        slices: Vec::new(),
+        interpolations: Vec::new(),
+        vector_lists: Vec::new(),
+        next_edit_id: 0,
+    };
+    dummy.format_time(t_sec, include_seconds)
+}
+
+/// Viewport-aware min/max bucket decimation:
+///   • When zoomed out on 20k–500k rows: keeps 60 FPS without hiding spikes.
+///   • When zoomed in on X: decimates ONLY `[x0, x1]`, automatically revealing every single raw sample!
+fn decimate_window_min_max(
+    ts: &[f64],
+    ys: &[f64],
+    vis_x: Option<(f64, f64)>,
+    max_points: usize,
+) -> Vec<[f64; 2]> {
+    let n = ts.len().min(ys.len());
+    if n == 0 {
+        return Vec::new();
+    }
+
+    let (idx_start, idx_end) = if let Some((x0, x1)) = vis_x {
+        if x1 > x0 {
+            let s = ts.partition_point(|&t| t < x0).saturating_sub(1);
+            let e = (ts.partition_point(|&t| t <= x1) + 1).min(n);
+            (s, e.max(s))
+        } else {
+            (0, n)
+        }
+    } else {
+        (0, n)
+    };
+
+    let slice_len = idx_end - idx_start;
+    if slice_len <= max_points || max_points < 4 {
+        return (idx_start..idx_end).map(|i| [ts[i], ys[i]]).collect();
+    }
+
+    let buckets = (max_points / 2).max(2);
+    let mut out = Vec::with_capacity(buckets * 2);
+    for b in 0..buckets {
+        let start = idx_start + (b * slice_len) / buckets;
+        let end = (idx_start + ((b + 1) * slice_len) / buckets).min(idx_end);
+        if start >= end {
+            continue;
+        }
+        let mut min_i = start;
+        let mut max_i = start;
+        for i in (start + 1)..end {
+            if ys[i] < ys[min_i] {
+                min_i = i;
+            }
+            if ys[i] > ys[max_i] {
+                max_i = i;
+            }
+        }
+        if min_i <= max_i {
+            out.push([ts[min_i], ys[min_i]]);
+            if max_i != min_i {
+                out.push([ts[max_i], ys[max_i]]);
+            }
+        } else {
+            out.push([ts[max_i], ys[max_i]]);
+            out.push([ts[min_i], ys[min_i]]);
+        }
+    }
+    out
+}

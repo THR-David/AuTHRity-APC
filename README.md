@@ -8,10 +8,11 @@ AuTHRity is an industrial Advanced Process Control (APC) platform for deploying 
 
 This system provides a practical path from model to closed-loop execution:
 
-- **Controller execution**: `apc_engine` runs the DMC loop each scan, reads CV/MV/DV states from OPC UA, solves constrained moves, and writes setpoints when operating mode and MV mode conditions are valid.
+- **Offline modeling & identification**: `model_studio` is a native Rust (`egui`) DMCplus-style engineering workbench for Aspen `.clc` / CSV / QuestDB step-test preparation, non-destructive vector conditioning, Multi-TTSS Subspace + FIR identification (with exact steady-state gain Clarabel QP constraints), Master Model assembly, and in-process closed-loop DMC simulation.
+- **Controller execution**: `apc_engine` runs a Two-Stage Ranked LP/QP + Dynamic QP DMC loop each scan over OPC UA, reads live CV/MV/DV states and limits, solves constrained moves, and writes setpoints under pure native DCS Remote Cascade (RCAS).
 - **Operational supervision**: `controller_host` handles deployment/versioned model storage and starts/stops controller instances as managed processes.
 - **Education and system testing**: `virtual_plant` simulates representative unit behavior (Debutanizer/CSTR) for learning APC workflows and testing the AuTHRity stack behavior end-to-end.
-- **Operator and engineer workflow**: `hmi` provides real-time visibility, tuning, model management, and deployment actions through a Rust backend + React frontend.
+- **Operator and engineer workflow**: `hmi` provides real-time visibility, tuning, RBAC, historian trends, and deployment actions through a Rust backend + React frontend.
 - **Interoperability**: `opcua_server` exposes/hosts process nodes so the stack can integrate with DCS/PLC environments using standard OPC UA patterns.
 
 The design separates concerns across services so control logic, supervision, simulation, and UI can evolve independently while sharing a consistent tag model.
@@ -81,22 +82,27 @@ Live screenshots from local runs:
 
 ## What Is Here
 
+- `model_studio`: Native Rust DMCplus-style modeling workbench (`.clc`/CSV/QuestDB, Multi-TTSS Subspace & FIR sysid, Master Model, closed-loop DMC simulator, `.amsp` projects). Guide: [model_studio/README.md](model_studio/README.md) · Resume index: [model_studio/ARCHITECTURE_INDEX.md](model_studio/ARCHITECTURE_INDEX.md)
 - `opcua_server`: OPC UA server with YAML node hot-reload API.
 - `virtual_plant`: Debutanizer + CSTR simulator writing OPC UA tags.
-- `apc_engine`: DMC/MPC worker that reads PV/targets and writes MV setpoints. APC concept overview: [apc_engine/APC_ENGINE_OVERVIEW.md](apc_engine/APC_ENGINE_OVERVIEW.md)
+- `apc_engine`: Two-Stage Ranked DMC/MPC worker that reads PV/targets and writes MV setpoints over native RCAS. APC concept overview: [apc_engine/APC_ENGINE_OVERVIEW.md](apc_engine/APC_ENGINE_OVERVIEW.md)
 - `controller_host`: Supervisor API that deploys model JSON and starts `apc_engine`.
-- `hmi`: Rust backend + React frontend over WebSocket, including a built-in DMC model builder.
+- `hmi`: Rust backend + React frontend over WebSocket for real-time operator/engineer monitoring, tuning, and deployment.
 
-See [SYSTEM_OVERVIEW.md](SYSTEM_OVERVIEW.md) for data flow details.
+See [SYSTEM_OVERVIEW.md](SYSTEM_OVERVIEW.md) for data flow details and [roadmap/ROADMAP.md](roadmap/ROADMAP.md) for active priorities.
 
-## HMI Model Builder
+## Model Studio (Offline Modeling Workbench)
 
-- Build DMC models in-browser: define CV/MV/DV tags, weights, limits, and tuning.
-- Choose model type: parametric (FOPDT) or step response (legacy import or generated from historian data).
-- Import compatible third-party DMC model data for migration and reuse.
-- Step Response Tool pulls historian trends, auto-detects steps, computes coefficients, and exports JSON for import.
-- Visualize step response matrices, export controller JSON + OPC UA nodes YAML, or deploy directly to live services.
-- Load existing controller models into the builder for review or edits.
+Run the standalone native workbench:
+
+```bash
+cargo run --release --manifest-path model_studio/Cargo.toml
+```
+
+- Import Aspen DMC Collect (`.clc`), CSV/TXT, or QuestDB historian datasets with sacred non-destructive raw data.
+- Organize vectors into custom folders in the sidebar, mark bad slices, interpolate spikes (with audit log & raw underlay), and create calculated vectors with an `a + b` variable binder.
+- Run empty-by-default Identification Cases over **Dependents ($Y$)** and **Independents ($U$)** with optional exact steady-state gain constraints (`Clarabel` QP), comparing Multi-TTSS **Subspace** and **FIR** step-response overlays.
+- Promote winning curves into the Master Model (`→ MV` / `→ DV`), verify in the in-process Closed-Loop DMC Simulator, save crash-safe `.amsp` projects, and export `UnifiedModel` `.json` + pure-RCAS OPC UA `.yaml`.
 
 ## Quick Start (Local Dev)
 
@@ -193,7 +199,10 @@ cargo test
 
 ## Docs
 
+- [AGENTS.md](AGENTS.md) — Workspace & AI-agent context guide
+- [model_studio/README.md](model_studio/README.md) & [model_studio/ARCHITECTURE_INDEX.md](model_studio/ARCHITECTURE_INDEX.md)
 - [SYSTEM_OVERVIEW.md](SYSTEM_OVERVIEW.md)
+- [roadmap/ROADMAP.md](roadmap/ROADMAP.md)
 - [CONFIGURATION_GUIDE.md](CONFIGURATION_GUIDE.md)
 - [apc_engine/APC_ENGINE_OVERVIEW.md](apc_engine/APC_ENGINE_OVERVIEW.md)
 - [apc_engine/DCS_ADAPTER_GUIDE.md](apc_engine/DCS_ADAPTER_GUIDE.md)

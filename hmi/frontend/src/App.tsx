@@ -3,7 +3,6 @@ import { ProcessTable } from './components/ProcessTable';
 import { Sidebar } from './components/Sidebar';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { TabNavigation } from './components/TabNavigation'; 
-import { ModelGenerator } from './components/ModelGenerator';
 import { PredictionGraph } from './components/PredictionGraph';
 import { NextRunDisplay } from './components/NextRunDisplay';
 import { TrendsTab } from './components/TrendsTab';
@@ -186,7 +185,7 @@ function App() {
   // 1. CONFIG LOAD (YAML Structure Inference)
   useEffect(() => {
         if (!authenticated) return;
-    if (activeModel === "Generator" || activeModel === "Plant Overview") {
+    if (activeModel === "Plant Overview") {
         setSystemPrefix("");
         setConfigLoaded(true);
         return;
@@ -361,7 +360,7 @@ function App() {
     useEffect(() => {
         if (!authenticated) return;
 
-        const isControllerView = activeModel !== "Generator" && activeModel !== "Plant Overview" && activeModel !== "Settings";
+        const isControllerView = activeModel !== "Plant Overview" && activeModel !== "Settings";
         if (!isControllerView) {
             setControllerRunning(null);
             setControllerSummary(null);
@@ -600,7 +599,7 @@ function App() {
         );
     }
 
-    if (!configLoaded && activeModel !== "Generator" && activeModel !== "Plant Overview") return <div className="h-screen bg-slate-900 flex items-center justify-center text-slate-500">Loading Configuration...</div>;
+    if (!configLoaded && activeModel !== "Plant Overview") return <div className="h-screen bg-slate-900 flex items-center justify-center text-slate-500">Loading Configuration...</div>;
 
   return (
     <div className="flex h-screen bg-slate-950 font-mono text-slate-200 overflow-hidden">
@@ -608,7 +607,6 @@ function App() {
             <Sidebar
                 activeModel={activeModel}
                 onSelect={setActiveModel}
-                allowGenerator={canEngineer}
                 allowSettings={canEngineer}
                 username={username}
                 role={role}
@@ -619,9 +617,7 @@ function App() {
       <div className="flex-1 flex flex-col h-screen overflow-hidden">
         
         {/* --- VIEW SWITCHER --- */}
-        {activeModel === "Generator" ? (
-            canEngineer ? <ModelGenerator /> : <div className="h-full flex items-center justify-center text-slate-500">Forbidden</div>
-        ) : activeModel === "Settings" ? (
+        {activeModel === "Settings" ? (
             canEngineer ? <SettingsView isAdmin={canAdmin} /> : <div className="h-full flex items-center justify-center text-slate-500">Forbidden</div>
         ) : activeModel === "Plant Overview" ? (
             <PlantOverview wsRef={ws} onSelectModel={setActiveModel} />
