@@ -31,6 +31,8 @@ pub struct SteadyStateInput<'a> {
     pub mv_high: &'a [f64],
     /// Per-MV availability (true = RCAS active, false = frozen at Δu_ss = 0)
     pub mv_available: &'a [bool],
+    /// Optional per-MV steady-state travel limit (0.0 = unlimited within [mv_low, mv_high])
+    pub mv_max_ss_move: &'a [f64],
     /// Linear economic LP cost per MV ($/unit: <0 maximize, >0 minimize)
     pub mv_lp_costs: &'a [f64],
     /// Small quadratic regularization per MV for unique steady-state solution
@@ -43,8 +45,10 @@ pub struct SteadyStateInput<'a> {
     pub cv_low: &'a [f64],
     /// Effective steady-state CV upper bounds
     pub cv_high: &'a [f64],
-    /// CV priority ranks (1 = highest priority, higher number = lower priority)
-    pub cv_ranks: &'a [u32],
+    /// CV High-limit priority ranks (1 = highest priority, higher number = lower priority)
+    pub cv_ranks_high: &'a [u32],
+    /// CV Low-limit priority ranks (1 = highest priority, higher number = lower priority)
+    pub cv_ranks_low: &'a [u32],
     /// Equal Concern Error Upper per CV (engineering units, > 0)
     pub cv_ece_high: &'a [f64],
     /// Equal Concern Error Lower per CV (engineering units, > 0)
@@ -141,8 +145,17 @@ pub fn solve_steady_state(input: &SteadyStateInput) -> SteadyStateResult {
     for j in 0..num_mv {
         let avail = input.mv_available.get(j).copied().unwrap_or(true);
         if avail {
-            b[row_mv_ub + j] = input.mv_high[j] - input.u_curr[j];
-            b[row_mv_lb + j] = input.u_curr[j] - input.mv_low[j];
+            let ss_cap = input.mv_max_ss_move.get(j).copied().unwrap_or(0.0);
+            let ub = input.mv_high[j] - input.u_curr[j];
+            let lb = input.u_curr[j] - input.mv_low[j];
+            if ss_cap > 1e-9 {
+                // Clamp steady-state travel symmetrically when inside limits (never make current position infeasible!)
+                b[row_mv_ub + j] = if ub > 0.0 { ub.min(ss_cap) } else { ub };
+                b[row_mv_lb + j] = if lb > 0.0 { lb.min(ss_cap) } else { lb };
+            } else {
+                b[row_mv_ub + j] = ub;
+                b[row_mv_lb + j] = lb;
+            }
         } else {
             b[row_mv_ub + j] = 0.0;
             b[row_mv_lb + j] = 0.0;
@@ -157,10 +170,11 @@ pub fn solve_steady_state(input: &SteadyStateInput) -> SteadyStateResult {
         b[row_eps_lo_lock + i] = SLACK_UNLOCKED_BOUND;
     }
 
-    // Collect distinct CV ranks sorted ascending (1 = highest priority)
+    // Collect distinct CV ranks across BOTH High and Low limits, sorted ascending (1 = highest priority)
     let ranks: Vec<u32> = input
-        .cv_ranks
+        .cv_ranks_high
         .iter()
+        .chain(input.cv_ranks_low.iter())
         .copied()
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -173,7 +187,7 @@ pub fn solve_steady_state(input: &SteadyStateInput) -> SteadyStateResult {
     let mut best_slack_lo = vec![0.0; num_cv];
     let mut any_solved = false;
 
-    // --- Pass 1..K: Lexicographic CV Rank Feasibility ---
+    // --- Pass 1..K: Lexicographic Split High/Low CV Rank Feasibility ---
     for &rank in &ranks {
         let mut p_diag = vec![0.0; n_vars];
         let mut q = vec![0.0; n_vars];
@@ -183,15 +197,15 @@ pub fn solve_steady_state(input: &SteadyStateInput) -> SteadyStateResult {
             p_diag[j] = 1e-8;
         }
 
-        // Penalize ONLY CVs in the current rank using asymmetric engineering-unit ECE
+        // Penalize ONLY limits belonging to the current rank using asymmetric engineering-unit ECE
         for i in 0..num_cv {
-            if input.cv_ranks[i] == rank {
+            if input.cv_ranks_high[i] == rank {
                 let ece_hi = input.cv_ece_high[i].max(1e-9);
-                let ece_lo = input.cv_ece_low[i].max(1e-9);
-                // Quadratic (1/ECE^2) enforces Equal Concern sharing on unavoidable conflicts;
-                // small linear L1 (1e-2/ECE) snaps feasible slacks cleanly to 0.
                 p_diag[eps_hi_offset + i] = 2.0 / (ece_hi * ece_hi);
                 q[eps_hi_offset + i] = 1e-2 / ece_hi;
+            }
+            if input.cv_ranks_low[i] == rank {
+                let ece_lo = input.cv_ece_low[i].max(1e-9);
                 p_diag[eps_lo_offset + i] = 2.0 / (ece_lo * ece_lo);
                 q[eps_lo_offset + i] = 1e-2 / ece_lo;
             }
@@ -209,24 +223,28 @@ pub fn solve_steady_state(input: &SteadyStateInput) -> SteadyStateResult {
             best_slack_hi = x[eps_hi_offset..eps_lo_offset].to_vec();
             best_slack_lo = x[eps_lo_offset..n_vars].to_vec();
 
-            // Lock all CVs in this rank to their optimal minimum violation
+            // Lock each high/low limit in this rank to its optimal minimum violation
             for i in 0..num_cv {
-                if input.cv_ranks[i] == rank {
+                if input.cv_ranks_high[i] == rank {
                     locked_hi[i] = best_slack_hi[i].max(0.0) + SLACK_LOCK_TOL;
+                }
+                if input.cv_ranks_low[i] == rank {
                     locked_lo[i] = best_slack_lo[i].max(0.0) + SLACK_LOCK_TOL;
                 }
             }
 
-            // Fast path: if all lower-priority CVs are ALSO zero-violation at this point,
+            // Fast path: if all lower-priority limits are ALSO zero-violation at this point,
             // lock them at 0 and jump straight to the economic LP pass.
             let remaining_all_feasible = (0..num_cv).all(|i| {
-                input.cv_ranks[i] <= rank
-                    || (best_slack_hi[i] <= FEASIBILITY_ZERO_TOL && best_slack_lo[i] <= FEASIBILITY_ZERO_TOL)
+                (input.cv_ranks_high[i] <= rank || best_slack_hi[i] <= FEASIBILITY_ZERO_TOL)
+                    && (input.cv_ranks_low[i] <= rank || best_slack_lo[i] <= FEASIBILITY_ZERO_TOL)
             });
             if remaining_all_feasible {
                 for i in 0..num_cv {
-                    if input.cv_ranks[i] > rank {
+                    if input.cv_ranks_high[i] > rank {
                         locked_hi[i] = SLACK_LOCK_TOL;
+                    }
+                    if input.cv_ranks_low[i] > rank {
                         locked_lo[i] = SLACK_LOCK_TOL;
                     }
                 }

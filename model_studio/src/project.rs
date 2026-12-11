@@ -503,6 +503,7 @@ impl StudioDataset {
     }
 
     /// Linearly resample a named vector onto `[t_start, t_end]` at uniform step `dt`.
+    #[allow(dead_code)]
     pub fn resample_vector(&self, vec_name: &str, t_start: f64, t_end: f64, dt: f64) -> Option<(Vec<f64>, Vec<f64>)> {
         let v = self.find_vector(vec_name)?;
         if self.timestamps_sec.is_empty() || dt <= 0.0 || t_end <= t_start {
@@ -533,6 +534,62 @@ impl StudioDataset {
                     let frac = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
                     y0 + frac * (y1 - y0)
                 }
+            };
+            grid_t.push(t);
+            grid_y.push(val);
+            t += dt;
+        }
+        Some((grid_t, grid_y))
+    }
+
+    /// Anti-aliased resampling onto `[t_start, t_end]` at uniform step `dt`:
+    ///   • When downsampling (`dt > 1.4 * median_dt`): averages all raw samples inside `[t - dt/2, t + dt/2]`
+    ///     so high-frequency plant noise never aliases into long-TTSS identification!
+    ///   • When upsampling / matching native cadence: falls back to exact linear interpolation.
+    pub fn resample_vector_anti_aliased(
+        &self,
+        vec_name: &str,
+        t_start: f64,
+        t_end: f64,
+        dt: f64,
+    ) -> Option<(Vec<f64>, Vec<f64>)> {
+        let raw_dt = self.median_dt();
+        if dt <= raw_dt * 1.4 {
+            return self.resample_vector(vec_name, t_start, t_end, dt);
+        }
+        let v = self.find_vector(vec_name)?;
+        if self.timestamps_sec.is_empty() || dt <= 0.0 || t_end <= t_start {
+            return None;
+        }
+        let ts = &self.timestamps_sec;
+        let ys = &v.values;
+        let half = 0.5 * dt;
+        let mut grid_t = Vec::new();
+        let mut grid_y = Vec::new();
+        let mut lo_cur = ts.partition_point(|&x| x < t_start - half);
+        let mut t = t_start;
+        while t <= t_end + 1e-9 {
+            let win_lo = t - half;
+            let win_hi = t + half;
+            while lo_cur < ts.len() && ts[lo_cur] < win_lo {
+                lo_cur += 1;
+            }
+            let mut hi_cur = lo_cur;
+            let mut sum = 0.0;
+            let mut cnt = 0usize;
+            while hi_cur < ts.len() && ts[hi_cur] <= win_hi {
+                let y = ys[hi_cur];
+                if y.is_finite() {
+                    sum += y;
+                    cnt += 1;
+                }
+                hi_cur += 1;
+            }
+            let val = if cnt > 0 {
+                sum / (cnt as f64)
+            } else {
+                let idx = lo_cur.min(ys.len() - 1);
+                ys[idx]
             };
             grid_t.push(t);
             grid_y.push(val);
@@ -630,27 +687,154 @@ pub struct IdentifiedInputCurve {
     pub input_idx: usize,
     pub input_name: String,
     pub constraint: GainConstraint,
+    /// Steady-state gain (EU/EU) for self-regulating CVs, or steady-state ramp rate (EU/min per unit MV) for integrating CVs.
     pub steady_state_gain: f64,
+    #[serde(default)]
+    pub is_integrating: bool,
     pub step_curve: Vec<f64>,
     pub fopdt_params: Option<(f64, f64, f64)>, // Optional FOPDT approximation (K, tau, dead_time)
 }
 
-/// One candidate model inside a DMCplus Identification Bank (e.g., Subspace 90m [Unc], FIR 90m [Con]).
+/// One candidate model inside a DMCplus Identification Bank (e.g., Subspace 360m [Unc], FIR 180m [Con]).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CandidateModelResult {
     pub label: String,
     pub family: ModelFamily,
     pub ttss_min: f64,
+    /// Actual identification time step in seconds (`ttss_min * 60 / horizon_steps`)
+    #[serde(default)]
+    pub dt_sec: f64,
+    #[serde(default)]
+    pub is_integrating: bool,
     pub horizon_steps: usize,
     pub constrained: bool,
     pub state_order: Option<usize>,
     pub r2: f64,
     pub rmse: f64,
     pub n_samples: usize,
+    /// Optional start epoch of the primary dataset (for real Date/Time X-axis on Predict)
+    #[serde(default)]
+    pub start_epoch_sec: Option<f64>,
+    /// Sample lengths of each contiguous clean segment (breaks Predict lines cleanly across excluded slices)
+    #[serde(default)]
+    pub segment_lengths: Vec<usize>,
     pub times: Vec<f64>,
     pub measured: Vec<f64>,
     pub predicted: Vec<f64>,
     pub curves: Vec<IdentifiedInputCurve>,
+}
+
+/// One DMC3-style Subspace Parameter Trial row (defines exact TTSS & resolution independently of Master `Ts`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubspaceTrial {
+    pub ttss_min: f64,
+    pub coeffs: usize,     // Horizon steps covering full TTSS (dt_trial = ttss_min * 60 / coeffs)
+    pub oversample: usize, // Oversample ratio metadata (e.g. 2..4)
+    pub max_order: usize,  // Maximum Hankel SVD order (Auto selects <= max_order)
+    pub enabled: bool,
+}
+
+impl SubspaceTrial {
+    pub fn dt_sec(&self) -> f64 {
+        (self.ttss_min.max(0.5) * 60.0) / (self.coeffs.clamp(8, 240) as f64)
+    }
+}
+
+/// One DMC3-style FIR Parameter Trial row (defines exact TTSS, number of coefficients, and smoothing λ).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FirTrial {
+    pub ttss_min: f64,
+    pub coeffs: usize,  // Number of FIR coefficients (dt_trial = ttss_min * 60 / coeffs)
+    pub smoothing: f64, // Regularization λ
+    pub enabled: bool,
+}
+
+impl FirTrial {
+    pub fn dt_sec(&self) -> f64 {
+        (self.ttss_min.max(0.5) * 60.0) / (self.coeffs.clamp(8, 240) as f64)
+    }
+}
+
+pub const TRIAL_TEMPLATES: &[&str] = &[
+    "15 to 60",
+    "30 to 90",
+    "45 to 180",
+    "90 to 360",
+    "75 to 600",
+];
+
+pub fn build_trial_template(name: &str) -> (Vec<SubspaceTrial>, Vec<FirTrial>) {
+    match name {
+        "15 to 60" => (
+            vec![
+                SubspaceTrial { ttss_min: 30.0, coeffs: 60, oversample: 2, max_order: 8, enabled: true },
+                SubspaceTrial { ttss_min: 45.0, coeffs: 90, oversample: 2, max_order: 8, enabled: true },
+                SubspaceTrial { ttss_min: 60.0, coeffs: 60, oversample: 3, max_order: 10, enabled: true },
+            ],
+            vec![
+                FirTrial { ttss_min: 15.0, coeffs: 30, smoothing: 3.0, enabled: true },
+                FirTrial { ttss_min: 30.0, coeffs: 60, smoothing: 4.0, enabled: true },
+                FirTrial { ttss_min: 45.0, coeffs: 90, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 60.0, coeffs: 60, smoothing: 5.0, enabled: true },
+            ],
+        ),
+        "30 to 90" => (
+            vec![
+                SubspaceTrial { ttss_min: 60.0, coeffs: 60, oversample: 3, max_order: 10, enabled: true },
+                SubspaceTrial { ttss_min: 90.0, coeffs: 90, oversample: 3, max_order: 10, enabled: true },
+            ],
+            vec![
+                FirTrial { ttss_min: 30.0, coeffs: 60, smoothing: 4.0, enabled: true },
+                FirTrial { ttss_min: 45.0, coeffs: 90, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 60.0, coeffs: 60, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 90.0, coeffs: 90, smoothing: 5.0, enabled: true },
+            ],
+        ),
+        "90 to 360" => (
+            vec![
+                SubspaceTrial { ttss_min: 240.0, coeffs: 80, oversample: 3, max_order: 12, enabled: true },
+                SubspaceTrial { ttss_min: 300.0, coeffs: 100, oversample: 4, max_order: 12, enabled: true },
+                SubspaceTrial { ttss_min: 360.0, coeffs: 120, oversample: 4, max_order: 12, enabled: true },
+            ],
+            vec![
+                FirTrial { ttss_min: 90.0, coeffs: 90, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 120.0, coeffs: 120, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 180.0, coeffs: 90, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 240.0, coeffs: 120, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 300.0, coeffs: 60, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 360.0, coeffs: 120, smoothing: 5.0, enabled: true },
+            ],
+        ),
+        "75 to 600" => (
+            vec![
+                SubspaceTrial { ttss_min: 300.0, coeffs: 100, oversample: 4, max_order: 12, enabled: true },
+                SubspaceTrial { ttss_min: 450.0, coeffs: 90, oversample: 4, max_order: 12, enabled: true },
+                SubspaceTrial { ttss_min: 600.0, coeffs: 120, oversample: 4, max_order: 12, enabled: true },
+            ],
+            vec![
+                FirTrial { ttss_min: 75.0, coeffs: 75, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 150.0, coeffs: 75, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 300.0, coeffs: 100, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 450.0, coeffs: 90, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 600.0, coeffs: 120, smoothing: 5.0, enabled: true },
+            ],
+        ),
+        // Default: "45 to 180"
+        _ => (
+            vec![
+                SubspaceTrial { ttss_min: 90.0, coeffs: 90, oversample: 3, max_order: 10, enabled: true },
+                SubspaceTrial { ttss_min: 120.0, coeffs: 120, oversample: 3, max_order: 10, enabled: true },
+                SubspaceTrial { ttss_min: 180.0, coeffs: 90, oversample: 4, max_order: 10, enabled: true },
+            ],
+            vec![
+                FirTrial { ttss_min: 45.0, coeffs: 90, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 60.0, coeffs: 60, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 90.0, coeffs: 90, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 120.0, coeffs: 120, smoothing: 5.0, enabled: true },
+                FirTrial { ttss_min: 180.0, coeffs: 90, smoothing: 5.0, enabled: true },
+            ],
+        ),
+    }
 }
 
 /// All candidate models identified for a single CV in an Identification Case.
@@ -675,44 +859,6 @@ pub fn parse_ttss_list(text: &str) -> Vec<f64> {
     vals
 }
 
-pub fn format_ttss_list(vals: &[f64]) -> String {
-    vals.iter()
-        .map(|&v| {
-            if (v - v.round()).abs() < 1e-3 {
-                format!("{:.0}", v.round())
-            } else {
-                format!("{:.1}", v)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// Suggest 3 clean TTSS horizons (minutes) bracketed around the Master Model's current TSS.
-pub fn default_ttss_brackets(master_tss_min: f64) -> Vec<f64> {
-    let base = master_tss_min.max(1.0);
-    let round_nice = |v: f64| -> f64 {
-        if v >= 20.0 {
-            (v / 5.0).round().max(1.0) * 5.0
-        } else if v >= 4.0 {
-            v.round().max(1.0)
-        } else {
-            (v * 2.0).round().max(1.0) / 2.0
-        }
-    };
-    let mut out = vec![
-        round_nice(base * 0.65),
-        round_nice(base),
-        round_nice(base * 1.5),
-    ];
-    out.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    out.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
-    if out.len() < 3 {
-        out = vec![base * 0.6, base, base * 1.5];
-    }
-    out
-}
-
 /// A DMCplus-style Identification Case under the Controller section.
 /// During identification, variables are simply **Dependents (Y)** and **Independents (U)**
 /// picked freely from the Case's Dataset(s) — MV / DV / CV controller roles are only assigned
@@ -720,7 +866,13 @@ pub fn default_ttss_brackets(master_tss_min: f64) -> Vec<f64> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IdCase {
     pub name: String,
+    /// Optional Case Folder name (e.g. "Product Qualities", "Mass Balance") for organizing large controllers.
+    #[serde(default)]
+    pub folder: String,
     pub dataset_indices: Vec<usize>, // Which project datasets feed this Case
+    /// Optional Case-local sample time in seconds (`None` = inherit Master Model `sample_time`).
+    #[serde(default)]
+    pub sample_time_sec: Option<f64>,
     /// Case-local Dependent (output / Y) vector names chosen from the dataset(s)
     #[serde(default, alias = "case_cvs")]
     pub dependents: Vec<String>,
@@ -731,6 +883,12 @@ pub struct IdCase {
     pub active_dependents: Vec<bool>,
     #[serde(default, alias = "active_mvs")]
     pub active_independents: Vec<bool>,
+    /// Per-dependent stability flag: `false` = Stable (self-regulating), `true` = Ramp (integrating).
+    #[serde(default)]
+    pub dependent_is_ramp: Vec<bool>,
+    /// Optional nonlinear transform per Dependent name (applied before linear Subspace/FIR identification).
+    #[serde(default)]
+    pub dependent_transforms: HashMap<String, crate::model::VariableTransform>,
     /// Optional steady-state gain constraints `[dep_idx][ind_idx]`:
     /// blank `""` = Free, `"0"` = Zero/Exclude, `"1.25"` / `"-0.4"` = Fixed Steady-State Gain, `+`/`-` = Sign.
     #[serde(default)]
@@ -739,13 +897,21 @@ pub struct IdCase {
     #[serde(default)]
     pub tag_to_vector: HashMap<String, String>,
 
-    // DMCplus Multi-TTSS Model Bank settings
+    // DMC3 / DMCplus Multi-TTSS Parameter Trials
     pub run_subspace: bool,
-    pub subspace_ttss_text: String, // e.g. "45, 90, 120" (minutes)
-    pub subspace_order: Option<usize>, // None = Auto via Hankel SVD knee; Some(n) = fixed state order
+    #[serde(default)]
+    pub trial_template: String,
+    #[serde(default)]
+    pub subspace_trials: Vec<SubspaceTrial>,
+    #[serde(default)]
+    pub fir_trials: Vec<FirTrial>,
+    #[serde(default)]
+    pub subspace_ttss_text: String, // Legacy text fallback for pre-v2.1 projects
+    pub subspace_order: Option<usize>, // None = Auto via Hankel SVD knee; Some(n) = fixed state order override
     pub run_fir: bool,
-    pub fir_ttss_text: String, // e.g. "45, 90, 120" (minutes)
-    pub fir_smoothness: f64,   // Regularization λ for MISO FIR second-difference smoothness
+    #[serde(default)]
+    pub fir_ttss_text: String, // Legacy text fallback for pre-v2.1 projects
+    pub fir_smoothness: f64,   // Default λ when adding a new FIR trial
     pub run_unconstrained: bool,
     pub run_constrained: bool,
 
@@ -758,27 +924,47 @@ pub struct IdCase {
 impl IdCase {
     /// Create a brand-new **empty** Identification Case (no pre-populated variables or constraints).
     pub fn new(name: String, _master: &StudioModel, dataset_count: usize) -> Self {
-        let default_ttss = "45, 90, 120".to_string();
+        let tmpl = "45 to 180";
+        let (sub_trials, fir_trials) = build_trial_template(tmpl);
         Self {
             name,
+            folder: String::new(),
             dataset_indices: if dataset_count > 0 { vec![0] } else { Vec::new() },
+            sample_time_sec: None,
             dependents: Vec::new(),
             independents: Vec::new(),
             active_dependents: Vec::new(),
             active_independents: Vec::new(),
+            dependent_is_ramp: Vec::new(),
+            dependent_transforms: HashMap::new(),
             gain_constraints: Vec::new(),
             tag_to_vector: HashMap::new(),
             run_subspace: true,
-            subspace_ttss_text: default_ttss.clone(),
+            trial_template: tmpl.to_string(),
+            subspace_trials: sub_trials,
+            fir_trials,
+            subspace_ttss_text: String::new(),
             subspace_order: None,
             run_fir: true,
-            fir_ttss_text: default_ttss,
-            fir_smoothness: 1.0,
+            fir_ttss_text: String::new(),
+            fir_smoothness: 5.0,
             run_unconstrained: true,
             run_constrained: true,
             results: Vec::new(),
-            last_status: "Select dataset(s), pick Dependents & Independents, then click Identify Case Bank.".to_string(),
+            last_status: "Select dataset(s), pick Independents & Dependents, then click Identify Case.".to_string(),
         }
+    }
+
+    pub fn apply_trial_template(&mut self, name: &str) {
+        let (sub, fir) = build_trial_template(name);
+        self.trial_template = name.to_string();
+        self.subspace_trials = sub;
+        self.fir_trials = fir;
+    }
+
+    #[allow(dead_code)]
+    pub fn effective_sample_time(&self, master: &StudioModel) -> f64 {
+        self.sample_time_sec.unwrap_or(master.sample_time).max(0.1)
     }
 
     pub fn sync_dimensions(&mut self, dataset_count: usize) {
@@ -786,10 +972,39 @@ impl IdCase {
         let n_ind = self.independents.len();
         self.active_dependents.resize(n_dep, true);
         self.active_independents.resize(n_ind, true);
+        self.dependent_is_ramp.resize(n_dep, false);
 
         self.gain_constraints.resize(n_dep, vec![String::new(); n_ind]);
         for row in &mut self.gain_constraints {
             row.resize(n_ind, String::new());
+        }
+
+        // Seamless migration for older saved projects that stored only `subspace_ttss_text` / `fir_ttss_text`
+        if self.subspace_trials.is_empty() && self.fir_trials.is_empty() {
+            let sub_vals = parse_ttss_list(&self.subspace_ttss_text);
+            let fir_vals = parse_ttss_list(&self.fir_ttss_text);
+            if !sub_vals.is_empty() || !fir_vals.is_empty() {
+                for t in sub_vals {
+                    self.subspace_trials.push(SubspaceTrial {
+                        ttss_min: t,
+                        coeffs: 90,
+                        oversample: 3,
+                        max_order: 10,
+                        enabled: true,
+                    });
+                }
+                for t in fir_vals {
+                    self.fir_trials.push(FirTrial {
+                        ttss_min: t,
+                        coeffs: 90,
+                        smoothing: self.fir_smoothness.max(1.0),
+                        enabled: true,
+                    });
+                }
+                self.trial_template = "Custom".to_string();
+            } else {
+                self.apply_trial_template("45 to 180");
+            }
         }
 
         self.dataset_indices.retain(|&idx| idx < dataset_count);
@@ -803,6 +1018,7 @@ impl IdCase {
             self.dependents.push(name);
             let n_ind = self.independents.len();
             self.active_dependents.push(true);
+            self.dependent_is_ramp.push(false);
             self.gain_constraints.push(vec![String::new(); n_ind]);
         }
     }
@@ -822,6 +1038,9 @@ impl IdCase {
             self.dependents.remove(idx);
             if idx < self.active_dependents.len() {
                 self.active_dependents.remove(idx);
+            }
+            if idx < self.dependent_is_ramp.len() {
+                self.dependent_is_ramp.remove(idx);
             }
             if idx < self.gain_constraints.len() {
                 self.gain_constraints.remove(idx);
@@ -846,6 +1065,7 @@ impl IdCase {
     pub fn clear_dependents(&mut self) {
         self.dependents.clear();
         self.active_dependents.clear();
+        self.dependent_is_ramp.clear();
         self.gain_constraints.clear();
         self.results.clear();
     }
@@ -929,6 +1149,9 @@ pub struct StudioProject {
     pub datasets: Vec<StudioDataset>,
     pub master: StudioModel,
     pub cases: Vec<IdCase>,
+    /// Named folders for organizing Identification Cases (e.g. "Product Qualities", "Mass Balance")
+    #[serde(default)]
+    pub case_folders: Vec<String>,
     /// Provenance strings for Master Model cells: `[cv][mv]` and `[cv][dv]`
     pub mv_provenance: Vec<Vec<String>>,
     pub dv_provenance: Vec<Vec<String>>,
@@ -944,6 +1167,7 @@ impl Default for StudioProject {
             datasets: Vec::new(),
             master,
             cases: Vec::new(),
+            case_folders: Vec::new(),
             mv_provenance: Vec::new(),
             dv_provenance: Vec::new(),
         };
@@ -954,10 +1178,15 @@ impl Default for StudioProject {
 }
 
 impl StudioProject {
-    /// Create a completely fresh project (used by File -> New Project).
+    /// Create a completely fresh project (used on startup & File -> New Project).
+    /// Uses standard industrial column timing (Ts = 60s, P = 180 -> 180 min TTSS) and an empty Master Model.
     pub fn new_blank() -> Self {
         let mut proj = Self::default();
         proj.project_name = "Untitled_DMC_Project".to_string();
+        proj.master.kind = ModelKind::StepResponse;
+        proj.master.sample_time = 60.0;
+        proj.master.prediction_horizon = 180;
+        proj.master.control_horizon = 30;
         proj.master.cvs.clear();
         proj.master.mvs.clear();
         proj.master.dvs.clear();
@@ -988,6 +1217,9 @@ impl StudioProject {
         let ds_count = self.datasets.len();
         for case in &mut self.cases {
             case.sync_dimensions(ds_count);
+            if !case.folder.is_empty() && !self.case_folders.contains(&case.folder) {
+                self.case_folders.push(case.folder.clone());
+            }
         }
     }
 
@@ -1009,6 +1241,8 @@ impl StudioProject {
             cv.target = st.mean;
             cv.ece_high = (st.std * 0.5).max(0.1);
             cv.ece_low = (st.std * 0.5).max(0.1);
+            cv.dyn_ece_high = cv.ece_high;
+            cv.dyn_ece_low = cv.ece_low;
         }
         self.master.cvs.push(cv);
         self.sync_all();
@@ -1031,6 +1265,7 @@ impl StudioProject {
             mv.low_low = st.min - st.std;
             mv.high_high = st.max + st.std;
             mv.max_move = (st.std * 0.25).max(0.5);
+            mv.typical_move = (st.std * 0.5).max(1.0);
         }
         self.master.mvs.push(mv);
         self.sync_all();
@@ -1050,6 +1285,7 @@ impl StudioProject {
             let st = crate::vector_ops::compute_stats(&vec.values);
             dv.low = st.min;
             dv.high = st.max;
+            dv.typical_move = (st.std * 0.5).max(1.0);
         }
         self.master.dvs.push(dv);
         self.sync_all();
@@ -1057,7 +1293,9 @@ impl StudioProject {
     }
 
     /// Promote an identified curve from a Case candidate into the Master Model by variable name.
-    /// Automatically creates any new CV / MV / DV in `master` if it does not exist yet!
+    /// Automatically time-resamples from `(curve_dt_sec, curve.step_curve.len())` onto Master Model's `(Ts, P)`,
+    /// and creates any new CV / MV / DV in `master` if it does not exist yet!
+    /// Respects cell lock: returns `false` without overwriting if the target Master cell is locked.
     /// `as_dv`: `Some(true)` forces DV, `Some(false)` forces MV, `None` preserves existing Master role (or defaults to MV).
     pub fn promote_curve_to_master_by_name(
         &mut self,
@@ -1066,8 +1304,9 @@ impl StudioProject {
         r2: f64,
         cv_name: &str,
         curve: &IdentifiedInputCurve,
+        curve_dt_sec: f64,
         as_dv: Option<bool>,
-    ) {
+    ) -> bool {
         let master_cv_idx = self.ensure_master_cv(cv_name);
         let is_dv = match as_dv {
             Some(v) => v,
@@ -1079,16 +1318,34 @@ impl StudioProject {
             self.ensure_master_mv(&curve.input_name)
         };
 
-        let p = self.master.prediction_horizon;
-        let mut adapted = curve.step_curve.clone();
-        if adapted.is_empty() {
-            adapted.resize(p, 0.0);
-        } else if adapted.len() < p {
-            let tail = *adapted.last().unwrap_or(&0.0);
-            adapted.resize(p, tail);
-        } else if adapted.len() > p {
-            adapted.truncate(p);
+        // Respect Master cell lock so accidental "Promote All" never overwrites a locked/tuned curve!
+        let is_locked = if is_dv {
+            self.master.dv_cell_meta[master_cv_idx][master_in_idx].locked
+        } else {
+            self.master.mv_cell_meta[master_cv_idx][master_in_idx].locked
+        };
+        if is_locked {
+            return false;
         }
+
+        let p = self.master.prediction_horizon;
+        let master_ts = self.master.sample_time.max(0.1);
+        let src_dt = if curve_dt_sec > 0.05 { curve_dt_sec } else { master_ts };
+        if curve.is_integrating {
+            self.master.cvs[master_cv_idx].is_integrating = true;
+        }
+        if let Some(xf) = self
+            .cases
+            .iter()
+            .find(|c| c.name == case_name)
+            .and_then(|c| c.dependent_transforms.get(cv_name))
+            .filter(|xf| xf.is_active())
+            .cloned()
+        {
+            self.master.cvs[master_cv_idx].transform = xf;
+        }
+        let is_int = self.master.cvs[master_cv_idx].is_integrating;
+        let adapted = crate::model::resample_step_curve(&curve.step_curve, src_dt, master_ts, p, is_int);
 
         let prov = format!("{} | {} | R²={:.3}", case_name, candidate_label, r2);
 
@@ -1098,7 +1355,9 @@ impl StudioProject {
         }
 
         if is_dv {
-            self.master.dv_coefficients[master_cv_idx][master_in_idx] = adapted;
+            self.master.dv_coefficients[master_cv_idx][master_in_idx] = adapted.clone();
+            self.master.dv_cell_meta[master_cv_idx][master_in_idx].base_curve = adapted;
+            self.master.dv_cell_meta[master_cv_idx][master_in_idx].ops.clear();
             self.dv_provenance[master_cv_idx][master_in_idx] = prov;
             if let Some((k, tau, theta)) = curve.fopdt_params {
                 self.master.gain_dv[master_cv_idx][master_in_idx] = k;
@@ -1106,7 +1365,9 @@ impl StudioProject {
                 self.master.dead_time_dv[master_cv_idx][master_in_idx] = theta;
             }
         } else {
-            self.master.step_coefficients[master_cv_idx][master_in_idx] = adapted;
+            self.master.step_coefficients[master_cv_idx][master_in_idx] = adapted.clone();
+            self.master.mv_cell_meta[master_cv_idx][master_in_idx].base_curve = adapted;
+            self.master.mv_cell_meta[master_cv_idx][master_in_idx].ops.clear();
             self.mv_provenance[master_cv_idx][master_in_idx] = prov;
             if let Some((k, tau, theta)) = curve.fopdt_params {
                 self.master.gain[master_cv_idx][master_in_idx] = k;
@@ -1114,6 +1375,7 @@ impl StudioProject {
                 self.master.dead_time[master_cv_idx][master_in_idx] = theta;
             }
         }
+        true
     }
 
     /// Crash-safe atomic save (`write temp file -> rename`) using compact JSON so

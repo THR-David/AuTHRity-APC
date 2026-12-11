@@ -13,8 +13,9 @@
 
 use crate::model::{fopdt_curve, StudioModel};
 use crate::project::{
-    parse_ttss_list, CandidateModelResult, CaseCvBankResult, DataSlice, DataVector, GainConstraint,
-    IdCase, IdentifiedInputCurve, ModelFamily, SliceKind, StudioDataset, VectorRole,
+    parse_ttss_list, CandidateModelResult, CaseCvBankResult, DataSlice, DataVector, FirTrial,
+    GainConstraint, IdCase, IdentifiedInputCurve, ModelFamily, SliceKind, StudioDataset,
+    SubspaceTrial, VectorRole,
 };
 use anyhow::{anyhow, Context, Result};
 use chrono::DateTime;
@@ -699,6 +700,20 @@ pub fn run_identification_case(
     master: &StudioModel,
     datasets: &[StudioDataset],
 ) -> Result<Vec<CaseCvBankResult>> {
+    run_identification_case_with_progress(case, master, datasets, |_, _, _| {})
+}
+
+/// Same as `run_identification_case`, reporting `(completed_steps, total_steps, label)` as each trial finishes
+/// so the UI can show a smooth non-blocking progress bar & spinner.
+pub fn run_identification_case_with_progress<F>(
+    case: &IdCase,
+    master: &StudioModel,
+    datasets: &[StudioDataset],
+    mut on_progress: F,
+) -> Result<Vec<CaseCvBankResult>>
+where
+    F: FnMut(usize, usize, String),
+{
     if case.dataset_indices.is_empty() {
         return Err(anyhow!("Select at least one Dataset for this Case"));
     }
@@ -709,24 +724,87 @@ pub fn run_identification_case(
         return Err(anyhow!("Enable at least Unconstrained or Constrained identification"));
     }
 
-    let sub_ttss = if case.run_subspace {
-        parse_ttss_list(&case.subspace_ttss_text)
+    // Gather enabled Subspace & FIR Parameter Trials (falling back to legacy text lists if empty)
+    let fallback_dt = case.effective_sample_time(master);
+    let sub_trials: Vec<SubspaceTrial> = if case.run_subspace {
+        let active: Vec<SubspaceTrial> = case
+            .subspace_trials
+            .iter()
+            .filter(|t| t.enabled && t.ttss_min > 0.05)
+            .cloned()
+            .collect();
+        if !active.is_empty() {
+            active
+        } else {
+            parse_ttss_list(&case.subspace_ttss_text)
+                .into_iter()
+                .map(|ttss_min| {
+                    let coeffs = ((ttss_min * 60.0) / fallback_dt).round().clamp(8.0, 120.0) as usize;
+                    SubspaceTrial {
+                        ttss_min,
+                        coeffs,
+                        oversample: 3,
+                        max_order: 10,
+                        enabled: true,
+                    }
+                })
+                .collect()
+        }
     } else {
         Vec::new()
     };
-    let fir_ttss = if case.run_fir {
-        parse_ttss_list(&case.fir_ttss_text)
+    let fir_trials: Vec<FirTrial> = if case.run_fir {
+        let active: Vec<FirTrial> = case
+            .fir_trials
+            .iter()
+            .filter(|t| t.enabled && t.ttss_min > 0.05)
+            .cloned()
+            .collect();
+        if !active.is_empty() {
+            active
+        } else {
+            parse_ttss_list(&case.fir_ttss_text)
+                .into_iter()
+                .map(|ttss_min| {
+                    let coeffs = ((ttss_min * 60.0) / fallback_dt).round().clamp(8.0, 120.0) as usize;
+                    FirTrial {
+                        ttss_min,
+                        coeffs,
+                        smoothing: case.fir_smoothness.max(0.01),
+                        enabled: true,
+                    }
+                })
+                .collect()
+        }
     } else {
         Vec::new()
     };
-    if sub_ttss.is_empty() && fir_ttss.is_empty() {
+    if sub_trials.is_empty() && fir_trials.is_empty() {
         return Err(anyhow!(
-            "Enter at least one valid TTSS horizon in minutes (e.g. '45, 90, 120')"
+            "Enable at least one Subspace or FIR trial in the Parameter Trials tab."
         ));
     }
 
-    let dt = master.sample_time.max(0.1);
+    let primary_epoch = case
+        .dataset_indices
+        .first()
+        .and_then(|&di| datasets.get(di))
+        .and_then(|ds| ds.start_epoch_sec);
     let mut bank_results = Vec::new();
+
+    let active_dep_count = case
+        .dependents
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| case.active_dependents.get(*i).copied().unwrap_or(false))
+        .count()
+        .max(1);
+    let unc_mult = usize::from(case.run_unconstrained);
+    let con_mult = usize::from(case.run_constrained);
+    let est_per_dep = (sub_trials.len() + fir_trials.len()) * (unc_mult + con_mult).max(1);
+    let total_steps = (active_dep_count * est_per_dep).max(1);
+    let mut done_steps = 0usize;
+    on_progress(0, total_steps, "Resampling anti-aliased segments...".to_string());
 
     for (dep_i, dep_name) in case.dependents.iter().enumerate() {
         if !case.active_dependents.get(dep_i).copied().unwrap_or(false) {
@@ -748,7 +826,7 @@ pub fn run_identification_case(
                 .unwrap_or("");
             let con = GainConstraint::parse(raw_con).ok_or_else(|| {
                 anyhow!(
-                    "Invalid gain constraint '{}' for ({} ← {}). Use blank, 0, a number (e.g. 1.25), +, or -.",
+                    "Invalid gain constraint '{}' for ({} <- {}). Use blank, 0, a number (e.g. 1.25), +, or -.",
                     raw_con,
                     dep_name,
                     ind_name
@@ -767,6 +845,19 @@ pub fn run_identification_case(
             continue;
         }
 
+        let is_integrating = case.dependent_is_ramp.get(dep_i).copied().unwrap_or(false);
+        let dep_transform = case
+            .dependent_transforms
+            .get(dep_name)
+            .cloned()
+            .or_else(|| {
+                master
+                    .cvs
+                    .iter()
+                    .find(|c| c.name == *dep_name)
+                    .map(|c| c.transform.clone())
+            })
+            .unwrap_or_default();
         let has_any_constraint = active_inputs.iter().any(|inp| inp.constraint.is_constrained());
         let dep_vec_name = case.resolve_vector_name(dep_name);
         let input_vec_names: Vec<&str> = active_inputs
@@ -774,90 +865,183 @@ pub fn run_identification_case(
             .map(|inp| case.resolve_vector_name(&inp.name))
             .collect();
 
-        let segments = extract_miso_segments(
-            datasets,
-            &case.dataset_indices,
-            dep_vec_name,
-            &input_vec_names,
-            dt,
-        )?;
+        // Cache anti-aliased segments per unique trial dt_ms (transformed + rate-differenced for Integrating/Ramp CVs)
+        // and differenced normal equations per (dt_ms, n_steps)!
+        let mut fit_seg_cache: HashMap<u64, Vec<MisoSegment>> = HashMap::new();
+        let mut eq_cache: HashMap<(u64, usize), NormalEquations> = HashMap::new();
 
-        // Cache normal equations per horizon step count N so Subspace & FIR at the same TTSS share X^T X!
-        let mut eq_cache: HashMap<usize, NormalEquations> = HashMap::new();
-        for &ttss_min in sub_ttss.iter().chain(fir_ttss.iter()) {
-            let n_steps = ((ttss_min * 60.0) / dt).round().clamp(4.0, 240.0) as usize;
-            if !eq_cache.contains_key(&n_steps) {
-                let eq = build_differenced_normal_equations(&segments, active_inputs.len(), n_steps)?;
-                eq_cache.insert(n_steps, eq);
+        let all_grids: Vec<(f64, usize)> = sub_trials
+            .iter()
+            .map(|t| (t.dt_sec(), t.coeffs.clamp(8, 240)))
+            .chain(fir_trials.iter().map(|t| (t.dt_sec(), t.coeffs.clamp(8, 240))))
+            .collect();
+
+        for (dt_trial, n_steps) in all_grids {
+            let dt_key = (dt_trial * 1000.0).round() as u64;
+            if !fit_seg_cache.contains_key(&dt_key) {
+                if let Ok(mut segs) = extract_miso_segments(
+                    datasets,
+                    &case.dataset_indices,
+                    dep_vec_name,
+                    &input_vec_names,
+                    dt_trial,
+                ) {
+                    if dep_transform.is_active() {
+                        for seg in &mut segs {
+                            for y in &mut seg.y {
+                                *y = dep_transform.forward(*y);
+                            }
+                        }
+                    }
+                    if is_integrating {
+                        let rate_segs = build_rate_segments(&segs, dt_trial);
+                        if !rate_segs.is_empty() {
+                            fit_seg_cache.insert(dt_key, rate_segs);
+                        }
+                    } else {
+                        fit_seg_cache.insert(dt_key, segs);
+                    }
+                }
+            }
+            if !eq_cache.contains_key(&(dt_key, n_steps)) {
+                if let Some(segs) = fit_seg_cache.get(&dt_key) {
+                    if let Ok(eq) = build_differenced_normal_equations(segs, active_inputs.len(), n_steps) {
+                        eq_cache.insert((dt_key, n_steps), eq);
+                    }
+                }
             }
         }
 
         let mut candidates: Vec<CandidateModelResult> = Vec::new();
 
-        // --- 1. SUBSPACE BANK (Unconstrained + Constrained for each Subspace TTSS) ---
-        for &ttss_min in &sub_ttss {
-            let n_steps = ((ttss_min * 60.0) / dt).round().clamp(4.0, 240.0) as usize;
-            let eq = &eq_cache[&n_steps];
+        // Helper: if Dependent is Integrating, integrate rate step curves (EU/min) -> ramp step curves (EU).
+        // Keep `measured` / `predicted` / `r2` on the drift-free Rate dY/dt (EU/min) signal (matching DMC3!).
+        let finalize_candidate = |mut cand: CandidateModelResult, dt_trial: f64| -> CandidateModelResult {
+            if !is_integrating {
+                return cand;
+            }
+            let dt_min = (dt_trial / 60.0).max(1e-6);
+            for curve in &mut cand.curves {
+                let rate_ss = curve.step_curve.last().copied().unwrap_or(0.0);
+                let mut acc = 0.0;
+                for v in &mut curve.step_curve {
+                    acc += *v * dt_min;
+                    *v = acc;
+                }
+                curve.steady_state_gain = rate_ss; // Steady-state ramp rate in EU/min per unit input
+                curve.is_integrating = true;
+            }
+            cand.is_integrating = true;
+            cand.label = format!("{} [RAMP]", cand.label);
+            cand
+        };
+
+        // --- 1. SUBSPACE TRIALS (Unconstrained + Constrained) ---
+        for trial in &sub_trials {
+            let n_steps = trial.coeffs.clamp(8, 240);
+            let dt_trial = trial.dt_sec();
+            let dt_key = (dt_trial * 1000.0).round() as u64;
+            let (Some(segments), Some(eq)) = (fit_seg_cache.get(&dt_key), eq_cache.get(&(dt_key, n_steps))) else {
+                continue;
+            };
 
             if case.run_unconstrained {
+                on_progress(
+                    done_steps,
+                    total_steps,
+                    format!("{} — Subspace {:.0}m [Unc]", dep_name, trial.ttss_min),
+                );
                 if let Ok(cand) = identify_subspace_candidate(
                     &active_inputs,
-                    &segments,
+                    segments,
                     eq,
-                    ttss_min,
+                    trial.ttss_min,
+                    dt_trial,
                     n_steps,
+                    primary_epoch,
+                    trial.max_order,
                     case.subspace_order,
                     false,
                 ) {
-                    candidates.push(cand);
+                    candidates.push(finalize_candidate(cand, dt_trial));
                 }
+                done_steps += 1;
             }
             if case.run_constrained && has_any_constraint {
+                on_progress(
+                    done_steps,
+                    total_steps,
+                    format!("{} — Subspace {:.0}m [Con]", dep_name, trial.ttss_min),
+                );
                 if let Ok(cand) = identify_subspace_candidate(
                     &active_inputs,
-                    &segments,
+                    segments,
                     eq,
-                    ttss_min,
+                    trial.ttss_min,
+                    dt_trial,
                     n_steps,
+                    primary_epoch,
+                    trial.max_order,
                     case.subspace_order,
                     true,
                 ) {
-                    candidates.push(cand);
+                    candidates.push(finalize_candidate(cand, dt_trial));
                 }
+                done_steps += 1;
             }
         }
 
-        // --- 2. FIR BANK (Unconstrained + Constrained for each FIR TTSS) ---
-        let fir_lam = case.fir_smoothness.max(1e-4);
-        for &ttss_min in &fir_ttss {
-            let n_steps = ((ttss_min * 60.0) / dt).round().clamp(4.0, 240.0) as usize;
-            let eq = &eq_cache[&n_steps];
+        // --- 2. FIR TRIALS (Unconstrained + Constrained) ---
+        for trial in &fir_trials {
+            let n_steps = trial.coeffs.clamp(8, 240);
+            let dt_trial = trial.dt_sec();
+            let dt_key = (dt_trial * 1000.0).round() as u64;
+            let (Some(segments), Some(eq)) = (fit_seg_cache.get(&dt_key), eq_cache.get(&(dt_key, n_steps))) else {
+                continue;
+            };
+            let fir_lam = trial.smoothing.max(1e-4);
 
             if case.run_unconstrained {
+                on_progress(
+                    done_steps,
+                    total_steps,
+                    format!("{} — FIR {:.0}m [Unc]", dep_name, trial.ttss_min),
+                );
                 if let Ok(cand) = identify_fir_candidate(
                     &active_inputs,
-                    &segments,
+                    segments,
                     eq,
-                    ttss_min,
+                    trial.ttss_min,
+                    dt_trial,
                     n_steps,
+                    primary_epoch,
                     fir_lam,
                     false,
                 ) {
-                    candidates.push(cand);
+                    candidates.push(finalize_candidate(cand, dt_trial));
                 }
+                done_steps += 1;
             }
             if case.run_constrained && has_any_constraint {
+                on_progress(
+                    done_steps,
+                    total_steps,
+                    format!("{} — FIR {:.0}m [Con]", dep_name, trial.ttss_min),
+                );
                 if let Ok(cand) = identify_fir_candidate(
                     &active_inputs,
-                    &segments,
+                    segments,
                     eq,
-                    ttss_min,
+                    trial.ttss_min,
+                    dt_trial,
                     n_steps,
+                    primary_epoch,
                     fir_lam,
                     true,
                 ) {
-                    candidates.push(cand);
+                    candidates.push(finalize_candidate(cand, dt_trial));
                 }
+                done_steps += 1;
             }
         }
 
@@ -928,13 +1112,13 @@ fn extract_miso_segments(
             if t_end - t_start < 4.0 * dt {
                 continue;
             }
-            let Some((t_grid, y_grid)) = ds.resample_vector(cv_vec_name, t_start, t_end, dt) else {
+            let Some((t_grid, y_grid)) = ds.resample_vector_anti_aliased(cv_vec_name, t_start, t_end, dt) else {
                 continue;
             };
             let mut u_grids = Vec::with_capacity(input_vec_names.len());
             let mut ok = true;
             for &in_name in input_vec_names {
-                if let Some((_, ug)) = ds.resample_vector(in_name, t_start, t_end, dt) {
+                if let Some((_, ug)) = ds.resample_vector_anti_aliased(in_name, t_start, t_end, dt) {
                     if ug.len() == y_grid.len() {
                         u_grids.push(ug);
                     } else {
@@ -1034,7 +1218,7 @@ fn build_differenced_normal_equations(
     })
 }
 
-/// Add 2nd-difference step smoothness (1st-difference on impulse `h`) + tail settling + ridge.
+/// Add unit-invariant per-channel 2nd-difference step smoothness (1st-difference on impulse `h`) + tail settling + ridge.
 fn regularized_fir_hessian(
     eq: &NormalEquations,
     m: usize,
@@ -1042,11 +1226,15 @@ fn regularized_fir_hessian(
     smoothness_lambda: f64,
 ) -> DMatrix<f64> {
     let mut p = eq.xtx.clone();
-    let lam = smoothness_lambda * eq.scale * 0.05;
-    let ridge = 1e-6 * eq.scale;
 
     for j in 0..m {
         let base = j * n_steps;
+        // Per-channel diagonal energy makes smoothness & tail penalties 100% invariant to input engineering units!
+        let chan_trace: f64 = (0..n_steps).map(|l| eq.xtx[(base + l, base + l)]).sum();
+        let chan_scale = (chan_trace / (n_steps.max(1) as f64)).max(1e-6 * eq.scale);
+        let lam = smoothness_lambda * chan_scale * 0.05;
+        let ridge = 1e-5 * chan_scale;
+
         for l in 0..n_steps {
             p[(base + l, base + l)] += ridge;
         }
@@ -1058,8 +1246,12 @@ fn regularized_fir_hessian(
             p[(i0, i1)] -= lam;
             p[(i1, i0)] -= lam;
         }
-        let tail = base + n_steps - 1;
-        p[(tail, tail)] += 2.0 * lam;
+        // Tail settling: gently damp the final 10% of impulse weights toward zero so the step curve finishes flat
+        let tail_start = ((n_steps as f64) * 0.90).floor() as usize;
+        for l in tail_start..n_steps {
+            let frac = (l - tail_start + 1) as f64 / (n_steps - tail_start).max(1) as f64;
+            p[(base + l, base + l)] += 2.0 * frac * lam;
+        }
     }
     p
 }
@@ -1073,13 +1265,16 @@ fn fmt_ttss(ttss_min: f64) -> String {
     }
 }
 
-/// MISO Regularized Differenced FIR — Unconstrained (SVD) or Sign/Monotonicity-Constrained (Clarabel QP).
+/// MISO Regularized Differenced FIR — Unconstrained (SVD) or Gain/Sign-Constrained (Clarabel QP).
+#[allow(clippy::too_many_arguments)]
 fn identify_fir_candidate(
     inputs: &[ActiveInputSpec],
     segments: &[MisoSegment],
     eq: &NormalEquations,
     ttss_min: f64,
+    dt_sec: f64,
     n_steps: usize,
+    start_epoch_sec: Option<f64>,
     smoothness_lambda: f64,
     constrained: bool,
 ) -> Result<CandidateModelResult> {
@@ -1147,7 +1342,8 @@ fn identify_fir_candidate(
         step_curves.push(s);
     }
 
-    let (times, measured, predicted, r2, rmse) = simulate_step_curves_on_segments(segments, &step_curves);
+    let (times, measured, predicted, segment_lengths, r2, rmse) =
+        simulate_step_curves_on_segments(segments, &step_curves);
     let curves = inputs
         .iter()
         .enumerate()
@@ -1156,6 +1352,7 @@ fn identify_fir_candidate(
             input_name: inp.name.clone(),
             constraint: inp.constraint,
             steady_state_gain: step_curves[j].last().copied().unwrap_or(0.0),
+            is_integrating: false,
             step_curve: step_curves[j].clone(),
             fopdt_params: None,
         })
@@ -1163,15 +1360,19 @@ fn identify_fir_candidate(
 
     let tag = if constrained { "Con" } else { "Unc" };
     Ok(CandidateModelResult {
-        label: format!("FIR {} [{}]", fmt_ttss(ttss_min), tag),
+        label: format!("FIR {} ({}c) [{}]", fmt_ttss(ttss_min), n_steps, tag),
         family: ModelFamily::Fir,
         ttss_min,
+        dt_sec,
+        is_integrating: false,
         horizon_steps: n_steps,
         constrained,
         state_order: None,
         r2,
         rmse,
         n_samples: eq.n_obs,
+        start_epoch_sec,
+        segment_lengths,
         times,
         measured,
         predicted,
@@ -1180,23 +1381,27 @@ fn identify_fir_candidate(
 }
 
 /// Predictor-Based / Ho-Kalman Subspace Identification (Multi-Input Block-Hankel SVD):
-///   1. Estimate lightly smoothed multi-segment Markov parameters H_1..H_N (immune to slice gaps & closed-loop bias)
+///   1. Estimate smoothed multi-segment Markov parameters H_1..H_N on the anti-aliased trial cadence
 ///   2. Channel-normalize & construct Block-Hankel matrix -> SVD -> automatic state order selection `n`
-///   3. Extract Observability O_n -> state-space poles (A, C) with guaranteed BIBO stability (ρ(A) < 0.992)
-///   4. Refit input matrix B directly against plant normal equations (Unconstrained LS or Constrained Clarabel QP)
+///   3. Extract Observability O_n -> state-space poles (A, C) with surgical per-pole Real Schur BIBO stabilization
+///   4. Refit input matrix B directly against plant normal equations with gentle tail-settling regularization
+#[allow(clippy::too_many_arguments)]
 fn identify_subspace_candidate(
     inputs: &[ActiveInputSpec],
     segments: &[MisoSegment],
     eq: &NormalEquations,
     ttss_min: f64,
+    dt_sec: f64,
     n_steps: usize,
+    start_epoch_sec: Option<f64>,
+    trial_max_order: usize,
     manual_order: Option<usize>,
     constrained: bool,
 ) -> Result<CandidateModelResult> {
     let m = inputs.len();
 
-    // Stage 1: High-resolution lightly smoothed Markov parameters across all clean slices
-    let p_markov = regularized_fir_hessian(eq, m, n_steps, 0.25);
+    // Stage 1: Cleanly smoothed Markov parameters across all clean slices (avoids injecting high-freq noise into SVD!)
+    let p_markov = regularized_fir_hessian(eq, m, n_steps, 3.0);
     let h0 = p_markov
         .svd(true, true)
         .solve(&eq.xty, 1e-10)
@@ -1228,7 +1433,7 @@ fn identify_subspace_candidate(
     let svd = hankel.svd(true, false);
     let u_mat = svd.u.as_ref().ok_or_else(|| anyhow!("Subspace Hankel SVD failed"))?;
     let sv = &svd.singular_values;
-    let max_order = (r - 1).min(sv.len()).min(8).max(1);
+    let max_order = (r - 1).min(sv.len()).min(trial_max_order.clamp(2, 20)).max(1);
 
     // Automatic DMCplus-style state order selection from Hankel singular value drop-off
     let order = if let Some(ord) = manual_order {
@@ -1237,14 +1442,14 @@ fn identify_subspace_candidate(
         let total_e: f64 = sv.iter().map(|s| s * s).sum::<f64>().max(1e-18);
         let s0 = sv[0].max(1e-12);
         let min_auto = if m > 1 { 2.min(max_order) } else { 1 };
-        let cap_auto = max_order.min(6);
+        let cap_auto = max_order.min(8);
         let mut chosen = cap_auto;
         let mut acc_e = 0.0;
         for idx in 0..cap_auto {
             acc_e += sv[idx] * sv[idx];
             let n_cand = idx + 1;
             let next_ratio = if idx + 1 < sv.len() { sv[idx + 1] / s0 } else { 0.0 };
-            if n_cand >= min_auto && (acc_e / total_e >= 0.990 || next_ratio < 0.05) {
+            if n_cand >= min_auto && (acc_e / total_e >= 0.975 || next_ratio < 0.06) {
                 chosen = n_cand;
                 break;
             }
@@ -1278,12 +1483,9 @@ fn identify_subspace_candidate(
         }
     }
 
-    // Guarantee discrete-time BIBO stability: contract spectral radius if >= 0.992
-    let eigs = a_mat.complex_eigenvalues();
-    let rho = eigs.iter().map(|z| z.re.hypot(z.im)).fold(0.0_f64, f64::max);
-    if rho > 0.992 && rho.is_finite() {
-        a_mat *= 0.985 / rho;
-    }
+    // Surgical per-pole Real Schur BIBO stabilization:
+    // Pulls ONLY unstable / near-unit eigenvalues inside |λ| <= 0.985 without distorting fast/medium poles!
+    stabilize_real_schur(&mut a_mat, 0.990, 0.985);
 
     // Stage 3: Build impulse basis Phi ∈ R^{N × order} where row k = C * A^k
     // and cumulative step basis Psi ∈ R^{N × order} where row k = Σ_{l=0..=k} Phi_l
@@ -1302,11 +1504,12 @@ fn identify_subspace_candidate(
         cur = &cur * &a_mat;
     }
 
-    // Project plant normal equations onto the tiny (m * order)-dimensional subspace B-matrix!
-    // Block (j1, j2) of P_sub is Phi^T * (X^T X)_{j1, j2} * Phi
+    // Project BOTH:
+    //   (a) Differenced normal equations onto impulse basis `Phi` (locks in crisp initial dynamics & deadtime)
+    //   (b) Exact Output-Error (level-domain) free-run simulation onto step basis `Psi` (locks in exact DC gains & R²!)
     let dim_b = m * order;
-    let mut p_sub = DMatrix::<f64>::zeros(dim_b, dim_b);
-    let mut q_sub = DVector::<f64>::zeros(dim_b);
+    let mut p_diff = DMatrix::<f64>::zeros(dim_b, dim_b);
+    let mut q_diff = DVector::<f64>::zeros(dim_b);
     let phi_t = phi.transpose();
 
     for j1 in 0..m {
@@ -1314,7 +1517,7 @@ fn identify_subspace_candidate(
         let xty_block = eq.xty.rows(r1, n_steps);
         let q_block = &phi_t * xty_block;
         for a in 0..order {
-            q_sub[j1 * order + a] = q_block[a];
+            q_diff[j1 * order + a] = q_block[a];
         }
 
         for j2 in j1..m {
@@ -1324,19 +1527,118 @@ fn identify_subspace_candidate(
             for a in 0..order {
                 for b in 0..order {
                     let val = p_block[(a, b)];
-                    p_sub[(j1 * order + a, j2 * order + b)] = val;
+                    p_diff[(j1 * order + a, j2 * order + b)] = val;
                     if j1 != j2 {
-                        p_sub[(j2 * order + b, j1 * order + a)] = val;
+                        p_diff[(j2 * order + b, j1 * order + a)] = val;
                     }
                 }
             }
         }
     }
 
-    // Tiny ridge for guaranteed SPD conditioning
-    let sub_scale = (p_sub.trace() / (dim_b as f64)).max(1e-6);
-    for d in 0..dim_b {
-        p_sub[(d, d)] += 1e-6 * sub_scale;
+    // Build exact Output-Error normal equations (Z_c^T Z_c, Z_c^T y_c) matching free-run simulation bit-for-bit!
+    let mut p_oe = DMatrix::<f64>::zeros(dim_b, dim_b);
+    let mut q_oe = DVector::<f64>::zeros(dim_b);
+    let mut oe_samples = 0usize;
+    for seg in segments {
+        let len = seg.y.len();
+        if len < 4 {
+            continue;
+        }
+        let du: Vec<Vec<f64>> = (0..m)
+            .map(|j| (1..len).map(|k| seg.u[j][k] - seg.u[j][k - 1]).collect())
+            .collect();
+        let mut z_mat = vec![0.0; len * dim_b];
+        let mut z_mean = vec![0.0; dim_b];
+        let y_mean: f64 = seg.y.iter().sum::<f64>() / (len as f64);
+
+        for k in 1..len {
+            let row_off = k * dim_b;
+            for j in 0..m {
+                let col_off = j * order;
+                let recent_start = if k >= n_steps {
+                    let steady_u = seg.u[j][k - n_steps + 1] - seg.u[j][0];
+                    if steady_u.abs() > 1e-15 {
+                        for o in 0..order {
+                            z_mat[row_off + col_off + o] += psi[(n_steps - 1, o)] * steady_u;
+                        }
+                    }
+                    k - n_steps + 1
+                } else {
+                    0
+                };
+                for past in recent_start..k {
+                    let d = du[j][past];
+                    if d.abs() > 1e-15 {
+                        let s_idx = k - past - 1;
+                        for o in 0..order {
+                            z_mat[row_off + col_off + o] += psi[(s_idx, o)] * d;
+                        }
+                    }
+                }
+            }
+            for c in 0..dim_b {
+                z_mean[c] += z_mat[row_off + c];
+            }
+        }
+        for c in 0..dim_b {
+            z_mean[c] /= len as f64;
+        }
+        for k in 0..len {
+            let row_off = k * dim_b;
+            let yc = seg.y[k] - y_mean;
+            for a in 0..dim_b {
+                let za = z_mat[row_off + a] - z_mean[a];
+                if za.abs() < 1e-15 {
+                    continue;
+                }
+                q_oe[a] += za * yc;
+                for b in a..dim_b {
+                    let zb = z_mat[row_off + b] - z_mean[b];
+                    if zb.abs() > 1e-15 {
+                        p_oe[(a, b)] += za * zb;
+                    }
+                }
+            }
+            oe_samples += 1;
+        }
+    }
+    for a in 0..dim_b {
+        for b in (a + 1)..dim_b {
+            p_oe[(b, a)] = p_oe[(a, b)];
+        }
+    }
+
+    // Blend Output-Error (primary: exact steady-state gains & free-run R²) + Differenced (secondary: crisp transients)
+    let diff_scale = (p_diff.trace() / (dim_b as f64)).max(1e-12);
+    let oe_scale = (p_oe.trace() / (dim_b as f64)).max(1e-12);
+    let (mut p_sub, q_sub) = if oe_samples >= 4 && oe_scale > 1e-10 {
+        let w_diff = 0.15 * (oe_scale / diff_scale);
+        (&p_oe + &p_diff * w_diff, &q_oe + &q_diff * w_diff)
+    } else {
+        (p_diff, q_diff)
+    };
+
+    // Unit-invariant per-channel ridge + gentle tail-settling penalty over the final 15% of TTSS
+    let tail_start = ((n_steps as f64) * 0.85).floor() as usize;
+    let tail_len = n_steps.saturating_sub(tail_start).max(1);
+    let tail_phi = phi.rows(tail_start, tail_len);
+    let tail_gram = tail_phi.transpose() * tail_phi;
+    let tail_gram_scale = (tail_gram.trace() / (order as f64)).max(1e-12);
+    let global_sub_scale = (p_sub.trace() / (dim_b as f64)).max(1e-6);
+
+    for j in 0..m {
+        let base = j * order;
+        let chan_sub_trace: f64 = (0..order).map(|o| p_sub[(base + o, base + o)]).sum();
+        let chan_sub_scale = (chan_sub_trace / (order.max(1) as f64)).max(1e-6 * global_sub_scale);
+        let ridge_j = 1e-5 * chan_sub_scale;
+        let tail_wt_j = 0.04 * chan_sub_scale / tail_gram_scale;
+        for a in 0..order {
+            p_sub[(base + a, base + a)] += ridge_j;
+            for b in 0..order {
+                p_sub[(base + a, base + b)] += tail_wt_j * tail_gram[(a, b)];
+            }
+        }
     }
 
     let b_vec = if !constrained {
@@ -1412,7 +1714,8 @@ fn identify_subspace_candidate(
         step_curves.push(sj.iter().copied().collect());
     }
 
-    let (times, measured, predicted, r2, rmse) = simulate_step_curves_on_segments(segments, &step_curves);
+    let (times, measured, predicted, segment_lengths, r2, rmse) =
+        simulate_step_curves_on_segments(segments, &step_curves);
     let curves = inputs
         .iter()
         .enumerate()
@@ -1421,6 +1724,7 @@ fn identify_subspace_candidate(
             input_name: inp.name.clone(),
             constraint: inp.constraint,
             steady_state_gain: step_curves[j].last().copied().unwrap_or(0.0),
+            is_integrating: false,
             step_curve: step_curves[j].clone(),
             fopdt_params: None,
         })
@@ -1431,17 +1735,61 @@ fn identify_subspace_candidate(
         label: format!("Subspace {} (n={}) [{}]", fmt_ttss(ttss_min), order, tag),
         family: ModelFamily::Subspace,
         ttss_min,
+        dt_sec,
+        is_integrating: false,
         horizon_steps: n_steps,
         constrained,
         state_order: Some(order),
         r2,
         rmse,
         n_samples: eq.n_obs,
+        start_epoch_sec,
+        segment_lengths,
         times,
         measured,
         predicted,
         curves,
     })
+}
+
+/// Surgical per-pole Real Schur BIBO stabilization:
+/// Contracts ONLY individual 1×1 real or 2×2 complex-conjugate eigenvalues exceeding `max_rho`
+/// down to `target_rho`, leaving all fast/medium stable poles completely untouched!
+fn stabilize_real_schur(a_mat: &mut DMatrix<f64>, max_rho: f64, target_rho: f64) {
+    let n = a_mat.nrows();
+    if n == 0 {
+        return;
+    }
+    let eigs = a_mat.complex_eigenvalues();
+    let rho = eigs.iter().map(|z| z.re.hypot(z.im)).fold(0.0_f64, f64::max);
+    if !rho.is_finite() || rho <= max_rho {
+        return;
+    }
+    let schur = a_mat.clone().schur();
+    let (q, mut t) = schur.unpack();
+    let mut i = 0usize;
+    while i < n {
+        if i + 1 < n && t[(i + 1, i)].abs() > 1e-10 {
+            // 2×2 complex-conjugate block: |λ|² = det(block)
+            let det = t[(i, i)] * t[(i + 1, i + 1)] - t[(i, i + 1)] * t[(i + 1, i)];
+            let mag = det.max(0.0).sqrt();
+            if mag > max_rho && mag.is_finite() {
+                let s = target_rho / mag;
+                t[(i, i)] *= s;
+                t[(i, i + 1)] *= s;
+                t[(i + 1, i)] *= s;
+                t[(i + 1, i + 1)] *= s;
+            }
+            i += 2;
+        } else {
+            let lam = t[(i, i)];
+            if lam.abs() > max_rho && lam.is_finite() {
+                t[(i, i)] = lam.signum() * target_rho;
+            }
+            i += 1;
+        }
+    }
+    *a_mat = &q * &t * q.transpose();
 }
 
 /// Solve convex QP: `min 0.5 x^T P x - rhs^T x`
@@ -1603,17 +1951,37 @@ pub fn fit_fopdt_to_step_curve(step_curve: &[f64], dt: f64) -> (f64, f64, f64) {
     (best_k, best_tau, (best_d as f64) * dt)
 }
 
+/// Convert level segments `y[k]` into rate-of-change segments `v[k] = (y[k+1] - y[k]) / dt_min` (EU/min)
+/// for Integrating / Ramp CV identification.
+fn build_rate_segments(level_segs: &[MisoSegment], dt_sec: f64) -> Vec<MisoSegment> {
+    let dt_min = (dt_sec / 60.0).max(1e-6);
+    let mut out = Vec::new();
+    for seg in level_segs {
+        let len = seg.y.len();
+        if len < 8 {
+            continue;
+        }
+        let t: Vec<f64> = seg.t[1..].to_vec();
+        let y: Vec<f64> = (1..len).map(|k| (seg.y[k] - seg.y[k - 1]) / dt_min).collect();
+        let u: Vec<Vec<f64>> = seg.u.iter().map(|ch| ch[1..].to_vec()).collect();
+        out.push(MisoSegment { t, y, u });
+    }
+    out
+}
+
 /// Simulate identified multi-input step-response curves across all segments (free-run, zero feedback).
+/// Returns `(times, measured, predicted, segment_lengths, r2, rmse)` so Predict plots break cleanly across excluded slices.
 fn simulate_step_curves_on_segments(
     segments: &[MisoSegment],
     step_curves: &[Vec<f64>],
-) -> (Vec<f64>, Vec<f64>, Vec<f64>, f64, f64) {
+) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<usize>, f64, f64) {
     let m = step_curves.len();
     let p = step_curves.first().map(|c| c.len()).unwrap_or(1);
 
     let mut times = Vec::new();
     let mut measured = Vec::new();
     let mut predicted = Vec::new();
+    let mut segment_lengths = Vec::new();
 
     for seg in segments {
         let len = seg.y.len();
@@ -1653,10 +2021,11 @@ fn simulate_step_curves_on_segments(
             measured.push(seg.y[k]);
             predicted.push(y0 + y_dyn[k]);
         }
+        segment_lengths.push(len);
     }
 
     let (r2, rmse) = compute_fit_metrics(&measured, &predicted);
-    (times, measured, predicted, r2, rmse)
+    (times, measured, predicted, segment_lengths, r2, rmse)
 }
 
 fn compute_fit_metrics(measured: &[f64], simulated: &[f64]) -> (f64, f64) {

@@ -8,6 +8,7 @@
 //   • Modal Popup Window for "+ Calculated Vector..." with clean `a + b` variable binding
 //     (bind each variable to any Dataset Vector OR a numeric Constant)
 
+use crate::icons::{self, Icon};
 use crate::project::{DataSlice, SliceKind, StudioDataset, StudioProject};
 use crate::sysid::{
     list_questdb_tags, load_dataset_from_file, load_dataset_from_questdb,
@@ -28,6 +29,17 @@ use std::collections::{HashMap, HashSet};
 pub enum VarBindingKind {
     Vector(String),
     Constant(f64),
+}
+
+/// DMC3-style dataset trend layout modes:
+///   • `Distributed` — stacked synchronized subplots (one Y-axis per vector, shared X-axis)
+///   • `Overlay`     — single plot with each vector normalized 0..100% to compare phase & dead time
+///   • `Common`      — single shared physical Y-axis
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlotDisplayMode {
+    Distributed,
+    Overlay,
+    Common,
 }
 
 pub struct DatasetsTabState {
@@ -59,7 +71,8 @@ pub struct DatasetsTabState {
     pub qdb_sample_sec: u32,
     pub qdb_dataset_name: String,
 
-    // Trend viewport controls (X-zoom, Y-bounds, resizable height)
+    // Trend viewport controls (Plot mode, X-zoom, Y-bounds, resizable height)
+    pub plot_mode: PlotDisplayMode,
     pub plot_height: f32,
     pub unlock_x_zoom: bool,
     pub reset_x_next: bool,
@@ -104,6 +117,7 @@ impl Default for DatasetsTabState {
             qdb_minutes: 120,
             qdb_sample_sec: 10,
             qdb_dataset_name: "QuestDB_Pull".to_string(),
+            plot_mode: PlotDisplayMode::Distributed,
             plot_height: 440.0,
             unlock_x_zoom: false,
             reset_x_next: false,
@@ -442,29 +456,71 @@ pub fn show(
             ui.horizontal_wrapped(|ui| {
                 tokens.section_micro_label(ui, "Vector Trends & Slice Editor", tokens.accent_datasets);
 
+                // DMC3-style Plot Display Mode selector: Distributed | Overlay | Common
+                for (mode, icon, lbl, tip) in [
+                    (
+                        PlotDisplayMode::Distributed,
+                        Icon::PlotDistributed,
+                        "Distributed",
+                        "Stacked subplots — one Y-axis per vector sharing a synchronized Time (X) axis",
+                    ),
+                    (
+                        PlotDisplayMode::Overlay,
+                        Icon::PlotOverlay,
+                        "Overlay",
+                        "Single plot with each vector normalized 0–100% to visually compare dead time & correlation",
+                    ),
+                    (
+                        PlotDisplayMode::Common,
+                        Icon::PlotCommon,
+                        "Common",
+                        "Single plot with one shared physical Y-axis",
+                    ),
+                ] {
+                    let active = state.plot_mode == mode;
+                    let mut tmp = active;
+                    if tokens
+                        .icon_toggle_button(ui, &mut tmp, icon, lbl, tokens.accent_datasets)
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        state.plot_mode = mode;
+                    }
+                }
+
+                ui.separator();
+
+                let zoom_icon = if state.unlock_x_zoom {
+                    Icon::ZoomUnlock
+                } else {
+                    Icon::ZoomLock
+                };
                 tokens
-                    .toggle_button(ui, &mut state.unlock_x_zoom, "Unlock X-Zoom", tokens.info)
+                    .icon_toggle_button(ui, &mut state.unlock_x_zoom, zoom_icon, "Unlock X-Zoom", tokens.info)
                     .on_hover_text("Drag or Ctrl+scroll to zoom/pan the Time (X) axis while keeping Y locked");
                 if state.unlock_x_zoom && ui.small_button("Reset X").clicked() {
                     state.reset_x_next = true;
                     state.last_x_bounds = None;
                 }
 
-                ui.separator();
-
-                ui.checkbox(&mut state.auto_y, "Auto Y")
-                    .on_hover_text("Uncheck to lock or manually edit Y-axis Min / Max while zooming X");
-                if !state.auto_y {
-                    ui.label(RichText::new("Y Min:").small().color(tokens.text_secondary));
-                    ui.add(egui::DragValue::new(&mut state.y_min).speed((data_y_max - data_y_min).max(1.0) * 0.01));
-                    ui.label(RichText::new("Y Max:").small().color(tokens.text_secondary));
-                    ui.add(egui::DragValue::new(&mut state.y_max).speed((data_y_max - data_y_min).max(1.0) * 0.01));
+                if state.plot_mode == PlotDisplayMode::Common
+                    || (state.plot_mode == PlotDisplayMode::Distributed && state.plotted_vectors.len() <= 1)
+                {
+                    ui.separator();
+                    ui.checkbox(&mut state.auto_y, "Auto Y")
+                        .on_hover_text("Uncheck to lock or manually edit Y-axis Min / Max while zooming X");
+                    if !state.auto_y {
+                        ui.label(RichText::new("Y Min:").small().color(tokens.text_secondary));
+                        ui.add(egui::DragValue::new(&mut state.y_min).speed((data_y_max - data_y_min).max(1.0) * 0.01));
+                        ui.label(RichText::new("Y Max:").small().color(tokens.text_secondary));
+                        ui.add(egui::DragValue::new(&mut state.y_max).speed((data_y_max - data_y_min).max(1.0) * 0.01));
+                    }
                 }
 
                 ui.separator();
 
                 tokens
-                    .toggle_button(ui, &mut state.mark_mode, "Mark Timeframe", tokens.warn)
+                    .icon_toggle_button(ui, &mut state.mark_mode, Icon::MarkRange, "Mark Timeframe", tokens.warn)
                     .on_hover_text("Click twice on the plot to select a timeframe to Mark Bad, Interpolate, or Remove Interpolation");
 
                 if !ds.interpolations.is_empty() {
@@ -653,255 +709,329 @@ pub fn show(
             // Tight vector timeframe with a small 1.5% clickable gutter before Start (0) and after End (dur_sec)
             let edge_pad = (dur_sec * 0.015).max(1.0);
             let max_pan_pad = edge_pad * 4.0;
-            let shade_y_min = state.y_min;
-            let shade_y_max = state.y_max;
             let did_reset_x = state.reset_x_next;
-
-            let mut plot = Plot::new(("dataset_vector_plot", ds_idx))
-                .height(state.plot_height)
-                .set_margin_fraction(egui::vec2(0.0, 0.0))
-                .legend(Legend::default())
-                .x_axis_label(if epoch0.is_some() { "Date / Time" } else { "Elapsed Time (HH:MM:SS)" })
-                .x_axis_formatter(move |mark: GridMark, range: &std::ops::RangeInclusive<f64>| {
-                    let span = (range.end() - range.start()).abs();
-                    format_axis_time(epoch0, mark.value, span < 1800.0)
-                })
-                .label_formatter(move |name: &str, pt: &PlotPoint| {
-                    let t_str = format_axis_time(epoch0, pt.x, true);
-                    if name.is_empty() {
-                        format!("{}\ny = {:.4}", t_str, pt.y)
-                    } else {
-                        format!("{}\n{}\ny = {:.4}", name, t_str, pt.y)
-                    }
-                });
-
-            if state.unlock_x_zoom && !did_reset_x {
-                plot = plot
-                    .allow_drag([true, false])
-                    .allow_zoom([true, false])
-                    .allow_scroll(false)
-                    .allow_boxed_zoom(true);
-            } else {
-                plot = plot
-                    .allow_drag(false)
-                    .allow_zoom(false)
-                    .allow_scroll(false)
-                    .allow_boxed_zoom(false)
-                    .reset();
+            if !state.unlock_x_zoom || did_reset_x {
                 state.reset_x_next = false;
                 state.last_x_bounds = None;
             }
-
             let vis_x = if state.unlock_x_zoom {
                 state.last_x_bounds
             } else {
                 None
             };
 
-            plot.show(ui, |plot_ui| {
-                // 0. Dataset Start / End timeframe boundaries & subtle out-of-range gutters
-                let gutter_fill = if tokens.is_dark {
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 52)
-                } else {
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 22)
-                };
-                for (g0, g1) in [(-max_pan_pad, 0.0), (dur_sec, dur_sec + max_pan_pad)] {
-                    let poly = PlotPoints::from(vec![
-                        [g0, shade_y_min],
-                        [g1, shade_y_min],
-                        [g1, shade_y_max],
-                        [g0, shade_y_max],
-                    ]);
-                    plot_ui.polygon(Polygon::new(poly).fill_color(gutter_fill).stroke(Stroke::NONE));
-                }
-                plot_ui.vline(
-                    VLine::new(0.0)
-                        .color(tokens.border_strong)
-                        .style(LineStyle::dashed_dense())
-                        .width(1.4),
-                );
-                plot_ui.vline(
-                    VLine::new(dur_sec)
-                        .color(tokens.border_strong)
-                        .style(LineStyle::dashed_dense())
-                        .width(1.4),
-                );
-                let label_y = shade_y_max - (shade_y_max - shade_y_min) * 0.04;
-                plot_ui.text(
-                    PlotText::new(
-                        PlotPoint::new(0.0, label_y),
-                        RichText::new(" START").size(10.0).strong().color(tokens.text_muted),
-                    )
-                    .anchor(egui::Align2::LEFT_TOP),
-                );
-                plot_ui.text(
-                    PlotText::new(
-                        PlotPoint::new(dur_sec, label_y),
-                        RichText::new("END ").size(10.0).strong().color(tokens.text_muted),
-                    )
-                    .anchor(egui::Align2::RIGHT_TOP),
-                );
-                // 1. Exclude / Include slice regions
-                for sl in ds.slices.iter().filter(|s| s.enabled && s.end_sec > s.start_sec) {
-                    let (fill, border) = match sl.kind {
-                        SliceKind::ExcludeBad => (
-                            Color32::from_rgba_unmultiplied(
-                                tokens.danger.r(),
-                                tokens.danger.g(),
-                                tokens.danger.b(),
-                                44,
-                            ),
-                            tokens.danger,
-                        ),
-                        SliceKind::IncludeOnly => (
-                            Color32::from_rgba_unmultiplied(
-                                tokens.ok.r(),
-                                tokens.ok.g(),
-                                tokens.ok.b(),
-                                38,
-                            ),
-                            tokens.ok,
-                        ),
-                    };
-                    let poly = PlotPoints::from(vec![
-                        [sl.start_sec, shade_y_min],
-                        [sl.end_sec, shade_y_min],
-                        [sl.end_sec, shade_y_max],
-                        [sl.start_sec, shade_y_max],
-                    ]);
-                    plot_ui.polygon(
-                        Polygon::new(poly)
-                            .fill_color(fill)
-                            .stroke(Stroke::new(1.0, border)),
-                    );
-                }
+            // Collect plotted vector indices in dataset order
+            let plotted_indices: Vec<usize> = ds
+                .vectors
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| state.plotted_vectors.contains(&v.name))
+                .map(|(idx, _)| idx)
+                .collect();
 
-                // 2. Documented Interpolation highlight bands (omitted from legend — vectors only!)
-                for ed in ds.interpolations.iter().filter(|e| {
-                    e.enabled
-                        && e.end_sec > e.start_sec
-                        && (state.show_all_modifications
-                            || e.vector_names.iter().any(|n| state.plotted_vectors.contains(n)))
-                }) {
-                    let poly = PlotPoints::from(vec![
-                        [ed.start_sec, shade_y_min],
-                        [ed.end_sec, shade_y_min],
-                        [ed.end_sec, shade_y_max],
-                        [ed.start_sec, shade_y_max],
-                    ]);
-                    plot_ui.polygon(
-                        Polygon::new(poly)
-                            .fill_color(Color32::from_rgba_unmultiplied(
-                                tokens.teal.r(),
-                                tokens.teal.g(),
-                                tokens.teal.b(),
-                                48,
-                            ))
-                            .stroke(Stroke::new(1.4, tokens.teal))
-                            .style(LineStyle::dashed_dense()),
-                    );
-                }
+            if state.plot_mode == PlotDisplayMode::Distributed && plotted_indices.len() > 1 {
+                // --- DISTRIBUTED MODE: Stacked synchronized subplots (one Y-axis per vector) ---
+                let n_sub = plotted_indices.len();
+                let sub_h = (state.plot_height / (n_sub as f32)).clamp(140.0, 440.0);
+                let link_id = egui::Id::new(("ds_dist_x", ds_idx));
+                let mut new_x_bounds: Option<(f64, f64)> = None;
+                let mut clicked_x: Option<f64> = None;
 
-                // 3. Active Marked Timeframe band (omitted from legend — vectors only!)
-                if let Some((a, b)) = state.marked_range {
-                    let poly = PlotPoints::from(vec![
-                        [a, shade_y_min],
-                        [b, shade_y_min],
-                        [b, shade_y_max],
-                        [a, shade_y_max],
-                    ]);
-                    plot_ui.polygon(
-                        Polygon::new(poly)
-                            .fill_color(Color32::from_rgba_unmultiplied(
-                                tokens.warn.r(),
-                                tokens.warn.g(),
-                                tokens.warn.b(),
-                                56,
-                            ))
-                            .stroke(Stroke::new(1.5, tokens.warn)),
-                    );
-                }
-
-                if let Some(s) = state.mark_draft_start {
-                    plot_ui.vline(
-                        VLine::new(s)
-                            .color(tokens.warn)
-                            .style(LineStyle::dashed_dense()),
-                    );
-                }
-
-                // 4. Plotted vectors (+ optional dotted Raw Underlay when interpolated)
-                let mut color_i = 0usize;
-                for v in &ds.vectors {
-                    if !state.plotted_vectors.contains(&v.name) {
-                        continue;
-                    }
-                    let col = palette[color_i % palette.len()];
-                    color_i += 1;
-
-                    let has_active_interp = ds
-                        .interpolations
-                        .iter()
-                        .any(|e| e.enabled && e.vector_names.iter().any(|n| n == &v.name));
-
-                    if state.show_raw_underlay && has_active_interp && v.raw_values.len() == ds.timestamps_sec.len() {
-                        let raw_pts: PlotPoints =
-                            decimate_window_min_max(&ds.timestamps_sec, &v.raw_values, vis_x, 2200).into();
-                        plot_ui.line(
-                            Line::new(raw_pts)
-                                .color(col.gamma_multiply(0.45))
-                                .style(LineStyle::dotted_dense())
-                                .width(1.4)
-                                .name(format!("{} (raw)", v.name)),
-                        );
-                    }
-
-                    let pts: PlotPoints =
-                        decimate_window_min_max(&ds.timestamps_sec, &v.values, vis_x, 2600).into();
-                    plot_ui.line(Line::new(pts).color(col).width(2.0).name(&v.name));
-                }
-
-                // Frame X tightly to the vector timeframe [-edge_pad, dur_sec + edge_pad] (or clamp active X-zoom)
-                let cur_bounds = plot_ui.plot_bounds();
-                let (x0, x1) = if state.unlock_x_zoom && !did_reset_x {
-                    let min_x = cur_bounds.min()[0].max(-max_pan_pad);
-                    let max_x = cur_bounds.max()[0].min(dur_sec + max_pan_pad);
-                    if max_x > min_x + 1.0 {
-                        state.last_x_bounds = Some((min_x, max_x));
-                        (min_x, max_x)
+                for (sub_i, &v_idx) in plotted_indices.iter().enumerate() {
+                    let v = &ds.vectors[v_idx];
+                    let col = palette[sub_i % palette.len()];
+                    let st = compute_stats(&v.values);
+                    let (vy_min, vy_max) = if st.min.is_finite() && st.max.is_finite() && (st.max - st.min).abs() > 1e-6 {
+                        let pad = (st.max - st.min) * 0.07;
+                        (st.min - pad, st.max + pad)
                     } else {
-                        state.last_x_bounds = Some((-edge_pad, dur_sec + edge_pad));
-                        (-edge_pad, dur_sec + edge_pad)
-                    }
-                } else {
-                    state.last_x_bounds = None;
-                    (-edge_pad, dur_sec + edge_pad)
-                };
-                plot_ui.set_plot_bounds(PlotBounds::from_min_max(
-                    [x0, state.y_min],
-                    [x1, state.y_max],
-                ));
+                        let c = if st.mean.is_finite() { st.mean } else { 0.0 };
+                        (c - 1.0, c + 1.0)
+                    };
+                    let is_last = sub_i + 1 == n_sub;
 
-                // Click-to-mark timeframe endpoints when Mark Timeframe mode is active
-                if state.mark_mode && plot_ui.response().clicked() {
-                    if let Some(pos) = plot_ui.pointer_coordinate() {
-                        let t_click = pos.x.clamp(0.0, dur_sec);
-                        if let Some(start) = state.mark_draft_start.take() {
-                            let (a, b) = if start <= t_click {
-                                (start, t_click)
+                    // Compact header strip directly over each distributed subplot
+                    ui.horizontal(|ui| {
+                        let (dot_r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                        ui.painter().rect_filled(dot_r, 2.0, col);
+                        ui.label(RichText::new(&v.name).small().strong().color(tokens.text_primary));
+                        if !v.description.is_empty() {
+                            ui.label(RichText::new(&v.description).small().color(tokens.text_secondary));
+                        }
+                        if !v.units.is_empty() {
+                            ui.label(RichText::new(format!("[{}]", v.units)).small().color(tokens.text_muted));
+                        }
+                    });
+
+                    let mut plot = Plot::new(("dataset_dist_plot", ds_idx, v_idx))
+                        .height(sub_h)
+                        .set_margin_fraction(egui::vec2(0.0, 0.0))
+                        .link_axis(link_id, [true, false])
+                        .link_cursor(link_id, [true, false])
+                        .show_axes([is_last, true])
+                        .x_axis_formatter(move |mark: GridMark, range: &std::ops::RangeInclusive<f64>| {
+                            let span = (range.end() - range.start()).abs();
+                            format_axis_time(epoch0, mark.value, span < 1800.0)
+                        })
+                        .label_formatter({
+                            let vname = v.name.clone();
+                            let units = v.units.clone();
+                            move |_name: &str, pt: &PlotPoint| {
+                                let t_str = format_axis_time(epoch0, pt.x, true);
+                                if units.is_empty() {
+                                    format!("{}\n{}\ny = {:.4}", vname, t_str, pt.y)
+                                } else {
+                                    format!("{}\n{}\ny = {:.4} {}", vname, t_str, pt.y, units)
+                                }
+                            }
+                        });
+                    if is_last {
+                        plot = plot.x_axis_label(if epoch0.is_some() {
+                            "Date / Time"
+                        } else {
+                            "Elapsed Time (HH:MM:SS)"
+                        });
+                    }
+                    if state.unlock_x_zoom && !did_reset_x {
+                        plot = plot
+                            .allow_drag([true, false])
+                            .allow_zoom([true, false])
+                            .allow_scroll(false)
+                            .allow_boxed_zoom(true);
+                    } else {
+                        plot = plot
+                            .allow_drag(false)
+                            .allow_zoom(false)
+                            .allow_scroll(false)
+                            .allow_boxed_zoom(false)
+                            .reset();
+                    }
+
+                    plot.show(ui, |plot_ui| {
+                        draw_timeframe_overlays(
+                            plot_ui,
+                            ds,
+                            state,
+                            tokens,
+                            dur_sec,
+                            max_pan_pad,
+                            vy_min,
+                            vy_max,
+                            Some(&v.name),
+                        );
+
+                        let has_active_interp = ds
+                            .interpolations
+                            .iter()
+                            .any(|e| e.enabled && e.vector_names.iter().any(|n| n == &v.name));
+                        if state.show_raw_underlay && has_active_interp && v.raw_values.len() == ds.timestamps_sec.len() {
+                            let raw_pts: PlotPoints =
+                                decimate_window_min_max(&ds.timestamps_sec, &v.raw_values, vis_x, 2200).into();
+                            plot_ui.line(
+                                Line::new(raw_pts)
+                                    .color(col.gamma_multiply(0.45))
+                                    .style(LineStyle::dotted_dense())
+                                    .width(1.4),
+                            );
+                        }
+
+                        let pts: PlotPoints =
+                            decimate_window_min_max(&ds.timestamps_sec, &v.values, vis_x, 2600).into();
+                        plot_ui.line(Line::new(pts).color(col).width(2.0));
+
+                        let cur_bounds = plot_ui.plot_bounds();
+                        let (x0, x1) = if state.unlock_x_zoom && !did_reset_x {
+                            let min_x = cur_bounds.min()[0].max(-max_pan_pad);
+                            let max_x = cur_bounds.max()[0].min(dur_sec + max_pan_pad);
+                            if max_x > min_x + 1.0 {
+                                new_x_bounds = Some((min_x, max_x));
+                                (min_x, max_x)
                             } else {
-                                (t_click, start)
-                            };
-                            if b > a + 0.1 {
-                                state.marked_range = Some((a, b));
+                                new_x_bounds = Some((-edge_pad, dur_sec + edge_pad));
+                                (-edge_pad, dur_sec + edge_pad)
                             }
                         } else {
-                            state.marked_range = None;
-                            state.mark_draft_start = Some(t_click);
+                            (-edge_pad, dur_sec + edge_pad)
+                        };
+                        plot_ui.set_plot_bounds(PlotBounds::from_min_max([x0, vy_min], [x1, vy_max]));
+
+                        if state.mark_mode && plot_ui.response().clicked() {
+                            if let Some(pos) = plot_ui.pointer_coordinate() {
+                                clicked_x = Some(pos.x.clamp(0.0, dur_sec));
+                            }
                         }
+                    });
+
+                    if !is_last {
+                        ui.add_space(3.0);
                     }
                 }
-            });
+
+                if state.unlock_x_zoom {
+                    state.last_x_bounds = new_x_bounds;
+                }
+                if let Some(t_click) = clicked_x {
+                    handle_mark_click(state, t_click);
+                }
+            } else {
+                // --- OVERLAY (0..100% normalized) or COMMON (shared physical Y) ---
+                let is_overlay = state.plot_mode == PlotDisplayMode::Overlay;
+                let (shade_y_min, shade_y_max) = if is_overlay {
+                    (-4.0, 104.0)
+                } else {
+                    (state.y_min, state.y_max)
+                };
+
+                let mut plot = Plot::new(("dataset_vector_plot", ds_idx, is_overlay))
+                    .height(state.plot_height)
+                    .set_margin_fraction(egui::vec2(0.0, 0.0))
+                    .legend(Legend::default())
+                    .x_axis_label(if epoch0.is_some() { "Date / Time" } else { "Elapsed Time (HH:MM:SS)" })
+                    .x_axis_formatter(move |mark: GridMark, range: &std::ops::RangeInclusive<f64>| {
+                        let span = (range.end() - range.start()).abs();
+                        format_axis_time(epoch0, mark.value, span < 1800.0)
+                    })
+                    .label_formatter(move |name: &str, pt: &PlotPoint| {
+                        let t_str = format_axis_time(epoch0, pt.x, true);
+                        let y_lbl = if is_overlay {
+                            format!("{:.1}%", pt.y)
+                        } else {
+                            format!("{:.4}", pt.y)
+                        };
+                        if name.is_empty() {
+                            format!("{}\ny = {}", t_str, y_lbl)
+                        } else {
+                            format!("{}\n{}\ny = {}", name, t_str, y_lbl)
+                        }
+                    });
+                if is_overlay {
+                    plot = plot.y_axis_label("Normalized Range (%)");
+                }
+
+                if state.unlock_x_zoom && !did_reset_x {
+                    plot = plot
+                        .allow_drag([true, false])
+                        .allow_zoom([true, false])
+                        .allow_scroll(false)
+                        .allow_boxed_zoom(true);
+                } else {
+                    plot = plot
+                        .allow_drag(false)
+                        .allow_zoom(false)
+                        .allow_scroll(false)
+                        .allow_boxed_zoom(false)
+                        .reset();
+                }
+
+                plot.show(ui, |plot_ui| {
+                    draw_timeframe_overlays(
+                        plot_ui,
+                        ds,
+                        state,
+                        tokens,
+                        dur_sec,
+                        max_pan_pad,
+                        shade_y_min,
+                        shade_y_max,
+                        None,
+                    );
+
+                    // Plotted vectors (+ optional dotted Raw Underlay when interpolated)
+                    for (color_i, &v_idx) in plotted_indices.iter().enumerate() {
+                        let v = &ds.vectors[v_idx];
+                        let col = palette[color_i % palette.len()];
+
+                        let has_active_interp = ds
+                            .interpolations
+                            .iter()
+                            .any(|e| e.enabled && e.vector_names.iter().any(|n| n == &v.name));
+
+                        if is_overlay {
+                            let st = compute_stats(&v.values);
+                            let span = (st.max - st.min).abs();
+                            let norm_vals: Vec<f64> = if span > 1e-12 {
+                                v.values.iter().map(|&y| ((y - st.min) / span) * 100.0).collect()
+                            } else {
+                                vec![50.0; v.values.len()]
+                            };
+                            if state.show_raw_underlay
+                                && has_active_interp
+                                && v.raw_values.len() == ds.timestamps_sec.len()
+                            {
+                                let norm_raw: Vec<f64> = if span > 1e-12 {
+                                    v.raw_values.iter().map(|&y| ((y - st.min) / span) * 100.0).collect()
+                                } else {
+                                    vec![50.0; v.raw_values.len()]
+                                };
+                                let raw_pts: PlotPoints =
+                                    decimate_window_min_max(&ds.timestamps_sec, &norm_raw, vis_x, 2200).into();
+                                plot_ui.line(
+                                    Line::new(raw_pts)
+                                        .color(col.gamma_multiply(0.45))
+                                        .style(LineStyle::dotted_dense())
+                                        .width(1.4)
+                                        .name(format!("{} (raw)", v.name)),
+                                );
+                            }
+                            let pts: PlotPoints =
+                                decimate_window_min_max(&ds.timestamps_sec, &norm_vals, vis_x, 2600).into();
+                            let legend_lbl = if v.units.is_empty() {
+                                format!("{} [{:.2}..{:.2}]", v.name, st.min, st.max)
+                            } else {
+                                format!("{} [{:.2}..{:.2} {}]", v.name, st.min, st.max, v.units)
+                            };
+                            plot_ui.line(Line::new(pts).color(col).width(2.0).name(legend_lbl));
+                        } else {
+                            if state.show_raw_underlay
+                                && has_active_interp
+                                && v.raw_values.len() == ds.timestamps_sec.len()
+                            {
+                                let raw_pts: PlotPoints =
+                                    decimate_window_min_max(&ds.timestamps_sec, &v.raw_values, vis_x, 2200).into();
+                                plot_ui.line(
+                                    Line::new(raw_pts)
+                                        .color(col.gamma_multiply(0.45))
+                                        .style(LineStyle::dotted_dense())
+                                        .width(1.4)
+                                        .name(format!("{} (raw)", v.name)),
+                                );
+                            }
+
+                            let pts: PlotPoints =
+                                decimate_window_min_max(&ds.timestamps_sec, &v.values, vis_x, 2600).into();
+                            plot_ui.line(Line::new(pts).color(col).width(2.0).name(&v.name));
+                        }
+                    }
+
+                    // Frame X tightly to [-edge_pad, dur_sec + edge_pad] (or clamp active X-zoom)
+                    let cur_bounds = plot_ui.plot_bounds();
+                    let (x0, x1) = if state.unlock_x_zoom && !did_reset_x {
+                        let min_x = cur_bounds.min()[0].max(-max_pan_pad);
+                        let max_x = cur_bounds.max()[0].min(dur_sec + max_pan_pad);
+                        if max_x > min_x + 1.0 {
+                            state.last_x_bounds = Some((min_x, max_x));
+                            (min_x, max_x)
+                        } else {
+                            state.last_x_bounds = Some((-edge_pad, dur_sec + edge_pad));
+                            (-edge_pad, dur_sec + edge_pad)
+                        }
+                    } else {
+                        state.last_x_bounds = None;
+                        (-edge_pad, dur_sec + edge_pad)
+                    };
+                    plot_ui.set_plot_bounds(PlotBounds::from_min_max(
+                        [x0, shade_y_min],
+                        [x1, shade_y_max],
+                    ));
+
+                    // Click-to-mark timeframe endpoints when Mark Timeframe mode is active
+                    if state.mark_mode && plot_ui.response().clicked() {
+                        if let Some(pos) = plot_ui.pointer_coordinate() {
+                            handle_mark_click(state, pos.x.clamp(0.0, dur_sec));
+                        }
+                    }
+                });
+            }
 
             // Draggable vertical resize splitter handle right underneath the plot
             let handle_w = ui.available_width();
@@ -945,6 +1075,8 @@ pub fn show(
                 .count();
 
             ui.horizontal_wrapped(|ui| {
+                let (icon_r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                icons::paint(ui.painter(), icon_r, Icon::Layers, tokens.teal);
                 let arrow = if state.show_modifications_panel { "▾" } else { "▸" };
                 if ui
                     .button(
@@ -1377,6 +1509,169 @@ fn show_calculated_vector_modal(
     state.show_calc_modal = open && !done;
     if !state.show_calc_modal {
         state.calc_editing_original = None;
+    }
+}
+
+fn handle_mark_click(state: &mut DatasetsTabState, t_click: f64) {
+    if let Some(start) = state.mark_draft_start.take() {
+        let (a, b) = if start <= t_click {
+            (start, t_click)
+        } else {
+            (t_click, start)
+        };
+        if b > a + 0.1 {
+            state.marked_range = Some((a, b));
+        }
+    } else {
+        state.marked_range = None;
+        state.mark_draft_start = Some(t_click);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_timeframe_overlays(
+    plot_ui: &mut egui_plot::PlotUi,
+    ds: &StudioDataset,
+    state: &DatasetsTabState,
+    tokens: &ThemeTokens,
+    dur_sec: f64,
+    max_pan_pad: f64,
+    shade_y_min: f64,
+    shade_y_max: f64,
+    only_vector: Option<&str>,
+) {
+    // 0. Dataset Start / End timeframe boundaries & subtle out-of-range gutters
+    let gutter_fill = if tokens.is_dark {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 52)
+    } else {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 22)
+    };
+    for (g0, g1) in [(-max_pan_pad, 0.0), (dur_sec, dur_sec + max_pan_pad)] {
+        let poly = PlotPoints::from(vec![
+            [g0, shade_y_min],
+            [g1, shade_y_min],
+            [g1, shade_y_max],
+            [g0, shade_y_max],
+        ]);
+        plot_ui.polygon(Polygon::new(poly).fill_color(gutter_fill).stroke(Stroke::NONE));
+    }
+    plot_ui.vline(
+        VLine::new(0.0)
+            .color(tokens.border_strong)
+            .style(LineStyle::dashed_dense())
+            .width(1.4),
+    );
+    plot_ui.vline(
+        VLine::new(dur_sec)
+            .color(tokens.border_strong)
+            .style(LineStyle::dashed_dense())
+            .width(1.4),
+    );
+    // Bottom-aligned START / END labels so they never collide with the top-right legend
+    let label_y = shade_y_min + (shade_y_max - shade_y_min) * 0.04;
+    plot_ui.text(
+        PlotText::new(
+            PlotPoint::new(0.0, label_y),
+            RichText::new(" START").size(10.0).strong().color(tokens.text_muted),
+        )
+        .anchor(egui::Align2::LEFT_BOTTOM),
+    );
+    plot_ui.text(
+        PlotText::new(
+            PlotPoint::new(dur_sec, label_y),
+            RichText::new("END ").size(10.0).strong().color(tokens.text_muted),
+        )
+        .anchor(egui::Align2::RIGHT_BOTTOM),
+    );
+
+    // 1. Exclude / Include slice regions (omitted from legend — vectors only!)
+    for sl in ds.slices.iter().filter(|s| s.enabled && s.end_sec > s.start_sec) {
+        let (fill, border) = match sl.kind {
+            SliceKind::ExcludeBad => (
+                Color32::from_rgba_unmultiplied(
+                    tokens.danger.r(),
+                    tokens.danger.g(),
+                    tokens.danger.b(),
+                    44,
+                ),
+                tokens.danger,
+            ),
+            SliceKind::IncludeOnly => (
+                Color32::from_rgba_unmultiplied(
+                    tokens.ok.r(),
+                    tokens.ok.g(),
+                    tokens.ok.b(),
+                    38,
+                ),
+                tokens.ok,
+            ),
+        };
+        let poly = PlotPoints::from(vec![
+            [sl.start_sec, shade_y_min],
+            [sl.end_sec, shade_y_min],
+            [sl.end_sec, shade_y_max],
+            [sl.start_sec, shade_y_max],
+        ]);
+        plot_ui.polygon(Polygon::new(poly).fill_color(fill).stroke(Stroke::new(1.0, border)));
+    }
+
+    // 2. Documented Interpolation highlight bands (filtered to this subplot or plotted vectors)
+    for ed in ds.interpolations.iter().filter(|e| {
+        e.enabled
+            && e.end_sec > e.start_sec
+            && match only_vector {
+                Some(vn) => e.vector_names.iter().any(|n| n == vn),
+                None => {
+                    state.show_all_modifications
+                        || e.vector_names.iter().any(|n| state.plotted_vectors.contains(n))
+                }
+            }
+    }) {
+        let poly = PlotPoints::from(vec![
+            [ed.start_sec, shade_y_min],
+            [ed.end_sec, shade_y_min],
+            [ed.end_sec, shade_y_max],
+            [ed.start_sec, shade_y_max],
+        ]);
+        plot_ui.polygon(
+            Polygon::new(poly)
+                .fill_color(Color32::from_rgba_unmultiplied(
+                    tokens.teal.r(),
+                    tokens.teal.g(),
+                    tokens.teal.b(),
+                    48,
+                ))
+                .stroke(Stroke::new(1.4, tokens.teal))
+                .style(LineStyle::dashed_dense()),
+        );
+    }
+
+    // 3. Active Marked Timeframe band (omitted from legend — vectors only!)
+    if let Some((a, b)) = state.marked_range {
+        let poly = PlotPoints::from(vec![
+            [a, shade_y_min],
+            [b, shade_y_min],
+            [b, shade_y_max],
+            [a, shade_y_max],
+        ]);
+        plot_ui.polygon(
+            Polygon::new(poly)
+                .fill_color(Color32::from_rgba_unmultiplied(
+                    tokens.warn.r(),
+                    tokens.warn.g(),
+                    tokens.warn.b(),
+                    56,
+                ))
+                .stroke(Stroke::new(1.5, tokens.warn)),
+        );
+    }
+
+    if let Some(s) = state.mark_draft_start {
+        plot_ui.vline(
+            VLine::new(s)
+                .color(tokens.warn)
+                .style(LineStyle::dashed_dense()),
+        );
     }
 }
 

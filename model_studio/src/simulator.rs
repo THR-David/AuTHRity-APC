@@ -205,27 +205,44 @@ pub fn run_closed_loop_sim(model: &StudioModel, cfg: &SimConfig) -> SimResult {
             mv_deltas[j].push(du);
         }
 
-        // Apply executed MV move to plant
+        // Apply executed MV move to plant (honoring per-MV deadband `min_move`)
         let applied_du: Vec<f64> = (0..n_mv)
-            .map(|j| if mv_available[j] { res.next_move[j] } else { 0.0 })
+            .map(|j| {
+                if !mv_available[j] {
+                    0.0
+                } else {
+                    let raw = res.next_move[j];
+                    let db = model.mvs[j].min_move.max(0.0);
+                    if db > 0.0 && raw.abs() < db { 0.0 } else { raw }
+                }
+            })
             .collect();
         for j in 0..n_mv {
             current_mvs[j] += applied_du[j];
         }
         du_history.push(applied_du);
 
-        // Compute next plant CV state via exact step-response convolution (+ mismatch + disturbance + noise)
+        // Compute next plant CV state via exact step-response convolution (+ ramp tail + mismatch + disturbance + noise)
         let n_hist = du_history.len();
         for i in 0..n_cv {
+            let is_int = model.cvs[i].is_integrating;
             let mut y_next = y0[i];
             for (h_idx, past_du) in du_history.iter().enumerate() {
                 let age = n_hist - h_idx; // 1 for the move just made
                 if age > cfg.extra_dead_steps {
                     let eff_age = age - cfg.extra_dead_steps;
-                    let s_idx = (eff_age - 1).min(p - 1);
                     for j in 0..n_mv {
-                        let coeff = mv_curves[i][j][s_idx] * cfg.gain_mismatch_factor;
-                        y_next += coeff * past_du[j];
+                        let c = &mv_curves[i][j];
+                        let base_coeff = if eff_age <= p {
+                            c[eff_age - 1]
+                        } else if is_int && p >= 2 {
+                            // Integrating plant keeps ramping linearly along tail slope beyond horizon P!
+                            let slope = c[p - 1] - c[p - 2];
+                            c[p - 1] + ((eff_age - p) as f64) * slope
+                        } else {
+                            c[p - 1]
+                        };
+                        y_next += base_coeff * cfg.gain_mismatch_factor * past_du[j];
                     }
                 }
             }
@@ -252,7 +269,10 @@ pub fn run_closed_loop_sim(model: &StudioModel, cfg: &SimConfig) -> SimResult {
                 y_next += 2.0 * cfg.noise_std * u;
             }
 
-            current_pvs[i] = y_next;
+            // Intermittent analyzer: only refresh measured PV every 5 scans, holding last sample in between
+            if !model.cvs[i].is_intermittent || (k + 1) % 5 == 0 {
+                current_pvs[i] = y_next;
+            }
         }
     }
 

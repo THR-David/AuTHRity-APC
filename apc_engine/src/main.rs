@@ -860,7 +860,21 @@ async fn main() -> Result<()> {
                                 break;
                             }
                             
-                            // Check B: Physical range violation (sensor failure or new operating window)
+                            // Check B: Validity clamps & physical range violation (sensor failure or new operating window)
+                            if let Some(v_lo) = cv.validity_low {
+                                if pv < v_lo {
+                                    println!("🚨 CRITICAL: CV '{}' below validity low clamp ({:.2} < {:.2})", cv.name, pv, v_lo);
+                                    input_valid = false;
+                                    break;
+                                }
+                            }
+                            if let Some(v_hi) = cv.validity_high {
+                                if pv > v_hi {
+                                    println!("🚨 CRITICAL: CV '{}' above validity high clamp ({:.2} > {:.2})", cv.name, pv, v_hi);
+                                    input_valid = false;
+                                    break;
+                                }
+                            }
                             if pv > cv_high_high || pv < cv_low_low {
                                 println!("🚨 CRITICAL: CV '{}' outside operating range: {:.2}", cv.name, pv);
                                 println!("   Current limits: [{:.2}, {:.2}]", cv_low_low, cv_high_high);
@@ -884,6 +898,20 @@ async fn main() -> Result<()> {
                                     input_valid = false;
                                     break;
                                 }
+                                if let Some(v_lo) = mv_cfg.validity_low {
+                                    if mv < v_lo {
+                                        println!("🚨 CRITICAL: MV '{}' below validity low clamp ({:.2} < {:.2})", mv_cfg.name, mv, v_lo);
+                                        input_valid = false;
+                                        break;
+                                    }
+                                }
+                                if let Some(v_hi) = mv_cfg.validity_high {
+                                    if mv > v_hi {
+                                        println!("🚨 CRITICAL: MV '{}' above validity high clamp ({:.2} > {:.2})", mv_cfg.name, mv, v_hi);
+                                        input_valid = false;
+                                        break;
+                                    }
+                                }
                                 
                                 if mv > mv_high_high || mv < mv_low_low {
                                     println!("⚠️ WARNING: MV '{}' feedback outside limits: {:.2}", mv_cfg.name, mv);
@@ -905,6 +933,20 @@ async fn main() -> Result<()> {
                                     println!("🔥 CRITICAL: DV '{}' has invalid value: {} (NaN/Inf)", dv_cfg.name, dv);
                                     input_valid = false;
                                     break;
+                                }
+                                if let Some(v_lo) = dv_cfg.validity_low {
+                                    if dv < v_lo {
+                                        println!("🚨 CRITICAL: DV '{}' below validity low clamp ({:.2} < {:.2})", dv_cfg.name, dv, v_lo);
+                                        input_valid = false;
+                                        break;
+                                    }
+                                }
+                                if let Some(v_hi) = dv_cfg.validity_high {
+                                    if dv > v_hi {
+                                        println!("🚨 CRITICAL: DV '{}' above validity high clamp ({:.2} > {:.2})", dv_cfg.name, dv, v_hi);
+                                        input_valid = false;
+                                        break;
+                                    }
                                 }
                                 
                                 // DVs only have low/high limits (not low_low/high_high)
@@ -939,6 +981,20 @@ async fn main() -> Result<()> {
                         let mv_available: Vec<bool> = mv_modes.iter()
                             .map(|&m| (m as i32) == 3)
                             .collect();
+
+                        // Watchdog health check: enforce minimum good CVs & active RCAS MVs
+                        let good_mvs = mv_available.iter().filter(|&&ok| ok).count() as u32;
+                        let good_cvs = pvs.iter().filter(|v| v.is_finite()).count() as u32;
+                        let wd = &model.tuning.watchdog;
+                        if operating_mode == 2
+                            && (good_cvs < wd.min_good_cvs || good_mvs < wd.min_good_mvs)
+                        {
+                            println!(
+                                "🚨 WATCHDOG: Good CVs={}/{} or Active RCAS MVs={}/{} below threshold — switching to MONITOR.",
+                                good_cvs, wd.min_good_cvs, good_mvs, wd.min_good_mvs
+                            );
+                            let _ = opc_interface::write_single(&session, &node_op_mode, 1.0).await;
+                        }
 
                         // B. SOLVE
                         let solve_start = tokio::time::Instant::now();
@@ -995,8 +1051,9 @@ async fn main() -> Result<()> {
                             println!("   Consecutive failures: {}", consecutive_failures);
                             println!("   Action: Skipping all MV writes - last values preserved.");
                             
-                            // CRITICAL STOP: Too many failures - switch to IDLE
-                            if consecutive_failures >= MAX_FAILURES_BEFORE_IDLE {
+                            // CRITICAL STOP: Too many failures (honoring configured Watchdog max_solver_failures)
+                            let wd_idle_limit = model.tuning.watchdog.max_solver_failures.max(1).min(MAX_FAILURES_BEFORE_IDLE);
+                            if consecutive_failures >= wd_idle_limit {
                                 println!("🔴 CRITICAL: {} consecutive solver failures!", consecutive_failures);
                                 println!("   Auto-switching to IDLE mode (Mode 0).");
                                 println!("   Reason: Model or constraints likely invalid.");

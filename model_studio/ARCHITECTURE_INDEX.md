@@ -42,18 +42,19 @@ These design decisions come directly from real-world Aspen DMCplus / APC enginee
 
 | File | Primary Responsibility & Key Symbols |
 |---|---|
-| `src/main.rs` | Top-level `eframe::App` (`ModelStudioApp`), SolidCraft CAD shell: Desktop Menu Bar (`File`/`Edit`/`View`/`Tools`/`Help`), global shortcuts (`Ctrl+N/O/S/Shift+S/B`), Recent Projects & Theme persistence, Contextual Command Ribbon, Left Project Browser (Datasets, expandable `All Vectors`, custom & `Calculated` folders, right-click context menus with Copy/Paste/Rename/Delete, Cases tree), Main Viewport router, Bottom Status Bar, and integration tests. |
-| `src/theme.rs` | Token-driven SolidCraft design system (`ThemeTokens`) with 4 presets (`SolidDark`, `SolidLight`, `NordSlate`, `AmberPhosphor`), crisp system font loader (`install_crisp_fonts` with math-glyph fallback), `card_frame`/`card_block`, `subcard_frame`/`subcard_block`, `accent_button`, `toggle_button`, `tree_item`, `vector_tree_row`, `section_micro_label`, `kpi_pill`, `plot_palette`. |
+| `src/main.rs` | Top-level `eframe::App` (`ModelStudioApp`), SolidCraft CAD shell: Desktop Menu Bar (`File`/`Edit`/`View`/`Tools`/`Help`), global shortcuts (`Ctrl+N/O/S/Shift+S/B`), Recent Projects & Theme persistence, Contextual Command Ribbon (with Case sub-view switcher), Left Project Browser with **`Datasets` \| `Controller` mode switcher** (Datasets: expandable `All Vectors`, custom & `Calculated` folders, right-click `Edit / Properties...` on calculated vectors; Controller: `Master Model` → `Cases` with **Case Folders** → `Configuration` → `Simulation` → `Deployment`), Main Viewport router, Bottom Status Bar, and integration tests. |
+| `src/theme.rs` | Token-driven SolidCraft design system (`ThemeTokens`) with 4 presets (`SolidDark`, `SolidLight`, `NordSlate`, `AmberPhosphor`), crisp system font loader (`install_crisp_fonts` with math-glyph fallback), `card_frame`/`card_block`, `subcard_frame`/`subcard_block`, `accent_button`/`icon_accent_button`, `toggle_button`/`icon_toggle_button`, `icon_tab_button`, `icon_small_button`, `icon_tree_item`/`vector_tree_row`, `section_micro_label`, `kpi_pill`, `plot_palette`. |
+| `src/icons.rs` | SolidCraft CAD vector icon set (`Icon` enum + `icons::paint`): 26 pixel-aligned geometric vector icons drawn directly via `egui::Painter` in a 16×16 coordinate system (100% theme-reactive, HiDPI-sharp, zero external image assets). |
 | `src/project.rs` | Persistent workspace schema (`schema_version = 2`): `StudioProject`, `StudioDataset`, `DataVector` (`raw_values` + derived `values`), `InterpolationEdit`, `DataSlice` (`ExcludeBad`/`IncludeOnly`), `VectorList`, `IdCase` (`dependents`, `independents`, `gain_constraints`), `GainConstraint`, `CandidateModelResult`, `CaseCvBankResult`, `promote_curve_to_master_by_name`, atomic `.amsp` save (`*.amsp.tmp` → `rename`) & load, `AppPreferences` (`~/.config/authrity_model_studio/settings.json`). |
 | `src/sysid.rs` | Data loaders (`load_dataset_from_clc`, `load_dataset_from_file`, `load_dataset_from_csv`, `load_dataset_from_questdb`, `list_questdb_tags`, `generate_coupled_mimo_dataset`) and Multi-TTSS Identification Engine (`run_identification_case`, `build_differenced_normal_equations`, `identify_subspace_candidate`, `identify_fir_candidate`, `solve_dense_qp_triplets`, `simulate_step_curves_on_segments`, `fit_fopdt_to_step_curve`). |
 | `src/vector_ops.rs` | Extensible formula parser & evaluator (`evaluate_formula`, `REGISTERED_FUNCTIONS`, `compute_stats`) plus modal variable helpers (`extract_formula_variables`, `substitute_formula_bindings`). Supports `[Tag:Name]`, arithmetic, `ln`, `log10`, `exp`, `abs`, `sqrt`, `clamp`, `min`, `max`, `ema`, `ma`, `despike`, `delay`, `lead`, `diff`, `norm`. |
 | `src/model.rs` | `StudioModel`, `StudioCv`, `StudioMv`, `StudioDv`, `ModelKind` (`Parametric` / `StepResponse`), `fopdt_curve`, `materialize_fopdt_to_step_coefficients`, Gain/RGA/Condition-Number math, `to_json_pretty` (`UnifiedModel`), `to_opcua_yaml`. |
 | `src/simulator.rs` | In-process closed-loop DMC simulator wrapping `authrity_apc_engine::dmc::DmcController` (`run_closed_loop_sim`, `SimConfig`, `SimResult`). |
 | `src/ui/mod.rs` | Shared UI helpers — notably `configure_plot(plot, unlocked)` which locks step plots permanently and keeps time-series plots from hijacking page scroll. |
-| `src/ui/datasets_tab.rs` | Hero Vector Trends & Slice Editor plot (tight `[START, END]` framing with 1.5% clickable gutters, real Date/Time X-axis, X-only zoom, manual/auto Y, draggable resize splitter, viewport-aware `decimate_window_min_max`, `Mark Timeframe` actions), unified `Data Modifications & Slices` card, and `Create Calculated Vector` modal (`a + b` variable binder). |
-| `src/ui/cases_tab.rs` | Identification Cases workbench: Multi-TTSS bank config, Source Dataset picker, two side-by-side variable lists (`Dependents` & `Independents`) with folder loaders, collapsible `Gain Constraints` input matrix, Candidate Comparison Table, responsive 1–3 column overlaid step-response grid, time-series validation fit/residuals, and `→ MV` / `→ DV` / `Promote` actions. |
-| `src/ui/variables.rs` | Master Model CVs, MVs, and DVs tuning tables. |
-| `src/ui/matrix.rs` | Master step-response curve grid, single-cell edits (`Zero`, `Smooth with FOPDT`, `Scale`), Gain Matrix, $\kappa(G)$, and RGA diagnostics. |
+| `src/ui/datasets_tab.rs` | Hero Vector Trends & Slice Editor with **`Distributed` \| `Overlay` \| `Common`** plot modes (stacked synchronized subplots, 0–100% normalized overlay, or shared physical Y), tight `[START, END]` framing with bottom labels & 1.5% clickable gutters, real Date/Time X-axis, X-only zoom, draggable resize splitter, viewport-aware `decimate_window_min_max`, `Mark Timeframe` actions, vectors-only legend, collapsible `Data Modifications & Slices` card, and `Create / Edit Calculated Vector` modal (`a + b` variable binder). |
+| `src/ui/cases_tab.rs` | Sub-tabbed Identification Case workbench (**`Variables` \| `Constraints` \| `Models` \| `Predict`**): compact top Case strip with Folder picker & per-Case Sample Time (`dt`), DMC3-inspired Source Datasets + Independents & Dependents tables (with live `Min/Avg/Max/Std/Avg Move` excitation stats & `Stable`/`Ramp` stability toggles), dedicated `Constraints` steady-state gain matrix, `Models` Candidate Comparison Table + overlaid step-response grid (`→ MV` / `→ DV` / `Promote`), and full-canvas `Predict` validation fit + residuals. |
+| `src/ui/variables.rs` | Controller **Configuration** workspace: CV, MV, and DV limits, Ranks, ECE, LP Costs, and tuning tables. |
+| `src/ui/matrix.rs` | Upgraded **Master Model** matrix: Inputs (MVs + DVs) as rows × Outputs (CVs) as columns with inline `Typical Move` column, optional `Scale by Typical Move` vs Unit Step, shared symmetric ±Y scale per Output column, sparse blank cells for zero pairs, `RAMP` badges, click-to-edit Cell Inspector (`Zero`, `Smooth with FOPDT`, `Scale`), and collapsible Gain Matrix / $\kappa(G)$ / RGA diagnostics. |
 | `src/ui/sim_tab.rs` | Closed-Loop DMC Simulator controls, MV/CV trend plots, and stability/solver KPIs. |
 | `src/ui/deploy_tab.rs` | JSON / YAML preview, file export, and HTTP deployment to `controller_host` / `opcua_server`. |
 
@@ -78,16 +79,17 @@ Verified against real plant test file `resources/DC4 2011 Response Test.clc` (6.
 
 ## 4. Identification Math & Clarabel QP Details (`src/sysid.rs`)
 
-- **Clean Segments & Differenced Normal Equations**:
-  - `extract_miso_segments` applies all enabled `ExcludeBad` / `IncludeOnly` slices and resamples onto uniform `dt = master.sample_time`.
-  - `build_differenced_normal_equations` builds `(X^T X, X^T y)` on first-differenced data ($\Delta y_k = \sum_{j,l} h_{j,l} \Delta u_{j,k-l}$), skipping the first `n_steps` samples per segment (`start_k = n_steps`) to eliminate pre-segment initial-condition bias.
-  - `eq_cache` caches `NormalEquations` per unique horizon step count `n_steps` so Subspace and FIR at the same TTSS share `X^T X`.
+- **Per-Trial Cadence, Anti-Aliased Resampling & Differenced Normal Equations**:
+  - Every `SubspaceTrial` / `FirTrial` (`Parameter Trials` sub-tab, seeded from TTSS templates `15 to 60`, `30 to 90`, `45 to 180`, `90 to 360`, `75 to 600`) defines its own `ttss_min` and `coeffs`, computing its own trial cadence `dt_trial = (ttss_min * 60.0) / coeffs` (never clamped to Master `Ts`, avoiding horizon truncation on long TTSS runs!).
+  - `extract_miso_segments` applies all enabled `ExcludeBad` / `IncludeOnly` slices and resamples via `StudioDataset::resample_vector_anti_aliased` (boxcar bin-averaging over `[t - dt/2, t + dt/2]` when downsampling `dt > raw_dt * 1.4`, linear interpolation otherwise).
+  - `seg_cache` caches extracted segments by `dt_ms`, and `eq_cache` caches differenced `(X^T X, X^T y)` per `(dt_ms, n_steps)`.
+  - `build_differenced_normal_equations` skips the first `n_steps` samples per segment (`start_k = n_steps`) to eliminate pre-segment initial-condition bias.
 - **Subspace Identification (`identify_subspace_candidate`)**:
-  1. Stage 1: Lightly regularized Markov parameters $H_1 \dots H_N$ (`lambda = 0.25`).
-  2. Stage 2: Per-channel $L_2$-normalized Block-Hankel SVD → automatic order selection (`99%` energy or singular value drop `< 5%`, capped `1..=6`) or fixed `n = 1..=8` → Observability $O_n$ → $(A, C)$ with guaranteed BIBO stability ($\rho(A) < 0.992$).
-  3. Stage 3: Impulse basis $\Phi_k = C A^k$ and cumulative step basis $\Psi_k = \sum_{l=0}^k C A^l$; project `X^T X` onto the tiny $(m \cdot n)$-dimensional subspace $B$-refit problem.
+  1. Stage 1: Unit-invariant per-channel regularized Markov parameters $H_1 \dots H_N$ (`lambda = 3.0`).
+  2. Stage 2: Per-channel $L_2$-normalized Block-Hankel SVD → automatic order selection (`97.5%` energy or singular value drop `< 6%`, capped `1..=8`, or manual override up to `trial_max_order`) → Observability $O_n$ → $(A, C)$ with **surgical per-pole Real Schur BIBO stabilization** (`stabilize_real_schur`, contracting only individual 1×1/2×2 blocks with $|\lambda| > 0.990$ down to `0.985` without distorting fast/medium poles).
+  3. Stage 3: Impulse basis $\Phi_k = C A^k$ and cumulative step basis $\Psi_k = \sum_{l=0}^k C A^l$; hybrid **Exact Output-Error (level-domain free-run simulation) + Differenced** normal equations projected onto the tiny $(m \cdot n)$-dimensional subspace $B$-refit with unit-invariant per-channel ridge & gentle 15% tail-settling penalty.
 - **Regularized FIR (`identify_fir_candidate`)**:
-  - 1st-difference impulse smoothness penalty (`smoothness_lambda`) + tail settling penalty + tiny ridge.
+  - Unit-invariant per-channel 1st-difference impulse smoothness penalty (`smoothness_lambda`) + final-10% tail settling + tiny ridge.
 - **Exact Steady-State Gain & Sign Constraints (`solve_dense_qp_triplets`)**:
   - Uses Clarabel convex QP with stacked constraints:
     - **Equality rows (`ZeroConeT(n_eq)`)**:
@@ -95,7 +97,9 @@ Verified against real plant test file `resources/DC4 2011 Response Test.clc` (6.
       - Subspace `FixedGain(K)`: $\sum_{o=0}^{n-1} \Psi[N-1, o] \, b_{j,o} = K$
     - **Inequality rows (`NonnegativeConeT(n_ineq)`)**: optional `+` / `-` sign constraints.
   - `GainConstraint::Zero` removes the input from `active_inputs` before building `X^T X`.
-- **Validation Simulation**: Exact $O(N \cdot P)$ telescoping simulation computes `predicted`, $R^2$, and RMSE across all clean segments.
+- **Master Model Resampling (`src/model.rs`)**:
+  - Promoting any candidate curve time-resamples from `cand.dt_sec` onto Master `(Ts, P)` via `resample_step_curve`. Editing Master `TTSS (min)` or `Ts (s)` (`StudioModel::set_timing`) cleanly resamples/extends all Master curves in place (flat hold for self-regulating CVs, linear continuation for integrating CVs).
+- **Validation Simulation**: Exact $O(N \cdot P)$ telescoping simulation computes `predicted`, `segment_lengths` (so `Predict` plots break cleanly across excluded slices with real Date/Time X-axis), $R^2$, and RMSE across all clean segments.
 
 ---
 
@@ -132,8 +136,7 @@ Current `model_studio` tests (`src/main.rs`):
 
 ## 7. Current State & Natural Next Steps
 
-- **Completed**: Full SolidCraft CAD shell, Menu Bar & shortcuts, atomic `.amsp` project persistence, Aspen `.clc` loader, sidebar vector/folder browser with context menus, plot-first Datasets viewport with `START`/`END` gutters, non-destructive interpolation ledger, `Create Calculated Vector` modal, empty-by-default Cases with Dependents & Independents + optional exact Steady-State Gain Constraints, Multi-TTSS Subspace + FIR bank, Master Model, Simulator, and Deploy tabs.
-- **Ready Next When Resuming**:
-  1. End-to-end validation & curve comparison of `DC4 2011 Response Test.clc` identified models against Aspen DMCplus Model outputs (tuning subspace order / FIR smoothness / sample-time alignment as needed).
-  2. *(Optional)* Add `[profile.dev] opt-level = 1` + `[profile.dev.package."*"] opt-level = 2` to `model_studio/Cargo.toml` if near-release performance under plain `cargo run` is desired.
-  3. Any further workflow refinements discovered while building a full multi-variable DMC controller on real plant data.
+- **Completed**: Full SolidCraft CAD shell with procedural vector icon set (`icons.rs`), Menu Bar & shortcuts, atomic `.amsp` project persistence, Aspen `.clc` loader, Sidebar `Datasets | Controller` mode switcher, `Distributed | Overlay | Common` plot modes, `START`/`END` gutters, non-destructive interpolation ledger, `Create/Edit Calculated Vector` modal, Sub-Tabbed Case Editor (`Variables | Parameter Trials | Constraints | Models | Predict`) with DMC3-style TTSS trial templates, per-trial anti-aliased cadence, Real Schur + Output-Error Subspace + unit-invariant FIR, **Integrating / Ramp CV identification** (rate-differenced sysid + ramp integration + Stage-1 zero-slope balance in `apc_engine`), **Variable Nonlinear Transforms** (`PiecewiseLinear` + `Log` + Equal-% / Quick-Opening valve presets in both Cases & Master + `apc_engine`), editable Master Model `TTSS (min)` & `Ts (s)`, right-click **Master Curve Workbench** (`TimeShift`, `GainScale`, `TargetGain`, `FitFopdt`, `Smooth`, `FlattenTail`, `PureRamp`, `Lock`, `Copy/Paste`, `Reset`), upgraded Configuration (Split `Rank Hi/Lo`, `SS/Dyn ECE`, Intermittent analyzers, MV `SS Max`/`MinMove`/`PV-SP Tol`/`Validity`, Watchdog health), Simulator, and Deploy tabs.
+- **Verified Benchmarks & Tests**:
+  - `model_studio`: **6/6 release tests passed (0 warnings)** — including real `DC4 2011 Response Test.clc` `DP_DEBUT_PV` (`R² = 0.9216–0.9231` across Subspace `240m/300m/360m`) and real `LI_ACCUM_PV` integrating ramp mass-balance validation.
+  - `apc_engine`: **49/49 tests passed (0 warnings in lib/bin)** — including Split High/Low Ranks, `max_ss_move` & `min_move` deadband, Stage-1 integrating zero-slope balance, intermittent analyzer bias hold, and PWL/Log transforms.

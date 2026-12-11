@@ -11,6 +11,7 @@ use authrity_apc_engine::config::{
     MvConfig, MvLimits, MvNodes, MvOptimizationMode, OptimizationMode, Physics, Tuning,
     UnifiedModel, Variables,
 };
+pub use authrity_apc_engine::config::{VariableTransform, WatchdogConfig};
 use nalgebra::DMatrix;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -66,6 +67,80 @@ impl MvModeChoice {
     }
 }
 
+fn default_typical_move() -> f64 {
+    1.0
+}
+
+fn default_intermittent_timeout() -> f64 {
+    60.0
+}
+
+fn default_ramp_horizon() -> f64 {
+    60.0
+}
+
+fn default_one() -> f64 {
+    1.0
+}
+
+/// Non-destructive Master Model Curve Operation (stored in `MasterCellMeta.ops` & replayed deterministically).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum CurveOp {
+    /// Positive = delay (add deadtime), negative = advance (remove deadtime).
+    TimeShift { delta_sec: f64 },
+    /// Multiply entire curve by `factor` (e.g. 0.8 or 1.2 for RGA / collinearity de-tuning).
+    GainScale { factor: f64 },
+    /// Scale curve proportionally so final steady-state gain equals `target_k`.
+    TargetGain { target_k: f64 },
+    /// Replace curve with clean analytical FOPDT (K, tau, deadtime).
+    FitFopdt { k: f64, tau_sec: f64, theta_sec: f64 },
+    /// Zero-phase smoothing preserving S(0)=0 and endpoint steady-state gain.
+    Smooth { half_window: usize, passes: usize },
+    /// Smoothly blend the final `tail_fraction` (e.g. 0.20) to a rock-flat steady state.
+    FlattenTail { tail_fraction: f64 },
+    /// Replace curve with analytical integrating ramp-plus-lag (IFOPDT): rate in EU/min per unit MV.
+    PureRamp {
+        rate_per_min: f64,
+        dead_time_sec: f64,
+        response_time_sec: f64,
+    },
+}
+
+impl CurveOp {
+    pub fn short_label(&self) -> String {
+        match self {
+            CurveOp::TimeShift { delta_sec } => format!("Shift {:+.0}s", delta_sec),
+            CurveOp::GainScale { factor } => format!("Scale ×{:.3}", factor),
+            CurveOp::TargetGain { target_k } => format!("Set K={:+.4}", target_k),
+            CurveOp::FitFopdt { k, tau_sec, theta_sec } => {
+                format!("FOPDT K={:+.3} τ={:.0}s θ={:.0}s", k, tau_sec, theta_sec)
+            }
+            CurveOp::Smooth { half_window, passes } => format!("Smooth w={} ×{}", half_window, passes),
+            CurveOp::FlattenTail { tail_fraction } => format!("Flatten last {:.0}%", tail_fraction * 100.0),
+            CurveOp::PureRamp { rate_per_min, dead_time_sec, response_time_sec } => {
+                format!("Ramp {:+.4}/m θ={:.0}s τ={:.0}s", rate_per_min, dead_time_sec, response_time_sec)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CurveOpStep {
+    pub enabled: bool,
+    pub op: CurveOp,
+}
+
+/// Non-destructive per-cell metadata in the Master Model Matrix (Lock + Base Curve + Curve Operations Stack).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MasterCellMeta {
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub base_curve: Vec<f64>,
+    #[serde(default)]
+    pub ops: Vec<CurveOpStep>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudioCv {
     pub name: String,
@@ -73,13 +148,48 @@ pub struct StudioCv {
     pub units: String,
     pub weight: f64,
     pub alpha: f64,
+    /// High-limit priority rank (1 = highest priority; preserved as `rank` for backward compatibility).
     pub rank: u32,
+    /// Low-limit priority rank (1 = highest priority; 0 on legacy load syncs to `rank`).
+    #[serde(default)]
+    pub rank_low: u32,
+    /// Steady-State Equal Concern Error — High limit (engineering units).
     pub ece_high: f64,
+    /// Steady-State Equal Concern Error — Low limit (engineering units).
     pub ece_low: f64,
+    /// Dynamic Equal Concern Error — High limit (0.0 on legacy load syncs to `ece_high`).
+    #[serde(default)]
+    pub dyn_ece_high: f64,
+    /// Dynamic Equal Concern Error — Low limit (0.0 on legacy load syncs to `ece_low`).
+    #[serde(default)]
+    pub dyn_ece_low: f64,
     pub lp_cost: f64,
     pub bias_filter: f64,
     pub slack_weight: f64,
     pub is_integrating: bool,
+    /// Intermittent / lab analyzer mode (only update bias when PV changes; hold between updates).
+    #[serde(default)]
+    pub is_intermittent: bool,
+    /// Max minutes before a stale intermittent analyzer freezes bias updates.
+    #[serde(default = "default_intermittent_timeout")]
+    pub intermittent_timeout_min: f64,
+    /// Ramp horizon (minutes) for integrating CVs (e.g. drum levels).
+    #[serde(default = "default_ramp_horizon")]
+    pub ramp_horizon_min: f64,
+    /// Max allowable ramp imbalance (0 = auto / unconstrained).
+    #[serde(default)]
+    pub ramp_max_imbalance: f64,
+    /// Ramp rotation / gain scale factor (default 1.0).
+    #[serde(default = "default_one")]
+    pub ramp_rotation: f64,
+    /// Optional bad-value instrument range clamps.
+    #[serde(default)]
+    pub validity_low: Option<f64>,
+    #[serde(default)]
+    pub validity_high: Option<f64>,
+    /// Optional nonlinear transform (Piecewise Linear valve/composition linearization or Log).
+    #[serde(default)]
+    pub transform: VariableTransform,
     pub mode: CvModeChoice,
     pub low_low: f64,
     pub low: f64,
@@ -97,18 +207,53 @@ impl StudioCv {
             weight: 1.0,
             alpha: 0.7,
             rank: 1,
+            rank_low: 1,
             ece_high: 2.0,
             ece_low: 2.0,
+            dyn_ece_high: 2.0,
+            dyn_ece_low: 2.0,
             lp_cost: 0.0,
             bias_filter: 0.5,
             slack_weight: 1000.0,
             is_integrating: false,
+            is_intermittent: false,
+            intermittent_timeout_min: 60.0,
+            ramp_horizon_min: 60.0,
+            ramp_max_imbalance: 0.0,
+            ramp_rotation: 1.0,
+            validity_low: None,
+            validity_high: None,
+            transform: VariableTransform::None,
             mode: CvModeChoice::Target,
             low_low: 0.0,
             low: 10.0,
             target: 50.0,
             high: 90.0,
             high_high: 100.0,
+        }
+    }
+
+    pub fn sync_defaults(&mut self) {
+        if self.rank == 0 {
+            self.rank = 1;
+        }
+        if self.rank_low == 0 {
+            self.rank_low = self.rank;
+        }
+        if !self.dyn_ece_high.is_finite() || self.dyn_ece_high <= 0.0 {
+            self.dyn_ece_high = self.ece_high.max(1e-4);
+        }
+        if !self.dyn_ece_low.is_finite() || self.dyn_ece_low <= 0.0 {
+            self.dyn_ece_low = self.ece_low.max(1e-4);
+        }
+        if !self.intermittent_timeout_min.is_finite() || self.intermittent_timeout_min <= 0.0 {
+            self.intermittent_timeout_min = 60.0;
+        }
+        if !self.ramp_horizon_min.is_finite() || self.ramp_horizon_min <= 0.0 {
+            self.ramp_horizon_min = 60.0;
+        }
+        if !self.ramp_rotation.is_finite() || self.ramp_rotation <= 0.0 {
+            self.ramp_rotation = 1.0;
         }
     }
 }
@@ -120,6 +265,21 @@ pub struct StudioMv {
     pub units: String,
     pub weight_r: f64,
     pub max_move: f64,
+    /// Optional Steady-State move travel limit from current MV (0.0 = unlimited within [low, high]).
+    #[serde(default)]
+    pub max_ss_move: f64,
+    /// Minimum move resolution / deadband (0.0 = off; prevents tiny valve-dither moves).
+    #[serde(default)]
+    pub min_move: f64,
+    /// PV–SP windup / stuck-valve tracking tolerance (0.0 = off).
+    #[serde(default)]
+    pub mv_pv_tol: f64,
+    #[serde(default)]
+    pub validity_low: Option<f64>,
+    #[serde(default)]
+    pub validity_high: Option<f64>,
+    #[serde(default = "default_typical_move")]
+    pub typical_move: f64,
     pub lp_cost: f64,
     pub lp_quad_cost: f64,
     pub mode: MvModeChoice,
@@ -139,6 +299,12 @@ impl StudioMv {
             units: "%".to_string(),
             weight_r: 1.0,
             max_move: 5.0,
+            max_ss_move: 0.0,
+            min_move: 0.0,
+            mv_pv_tol: 0.0,
+            validity_low: None,
+            validity_high: None,
+            typical_move: 5.0,
             lp_cost: 0.0,
             lp_quad_cost: 1e-4,
             mode: MvModeChoice::Target,
@@ -157,6 +323,12 @@ pub struct StudioDv {
     pub name: String,
     pub description: String,
     pub units: String,
+    #[serde(default = "default_typical_move")]
+    pub typical_move: f64,
+    #[serde(default)]
+    pub validity_low: Option<f64>,
+    #[serde(default)]
+    pub validity_high: Option<f64>,
     pub low: f64,
     pub high: f64,
 }
@@ -167,6 +339,9 @@ impl StudioDv {
             name: format!("DV{}", index),
             description: String::new(),
             units: "m3/h".to_string(),
+            typical_move: 10.0,
+            validity_low: None,
+            validity_high: None,
             low: 0.0,
             high: 100.0,
         }
@@ -187,6 +362,8 @@ pub struct StudioModel {
     pub solver_tolerance: f64,
     pub max_iterations: usize,
     pub terminal_weight_factor: f64,
+    #[serde(default)]
+    pub watchdog: WatchdogConfig,
 
     // Variables
     pub cvs: Vec<StudioCv>,
@@ -204,6 +381,12 @@ pub struct StudioModel {
     // Explicit step-response curves [cv][mv][t] and [cv][dv][t]
     pub step_coefficients: Vec<Vec<Vec<f64>>>,
     pub dv_coefficients: Vec<Vec<Vec<f64>>>,
+
+    // Non-destructive Master Curve Operations & Lock metadata [cv][mv] and [cv][dv]
+    #[serde(default)]
+    pub mv_cell_meta: Vec<Vec<MasterCellMeta>>,
+    #[serde(default)]
+    pub dv_cell_meta: Vec<Vec<MasterCellMeta>>,
 }
 
 impl Default for StudioModel {
@@ -220,6 +403,7 @@ impl Default for StudioModel {
             solver_tolerance: 1e-5,
             max_iterations: 100,
             terminal_weight_factor: 1.0,
+            watchdog: WatchdogConfig::default(),
             cvs: vec![
                 StudioCv {
                     name: "Top_Comp".to_string(),
@@ -228,12 +412,23 @@ impl Default for StudioModel {
                     weight: 1.0,
                     alpha: 0.7,
                     rank: 1,
+                    rank_low: 1,
                     ece_high: 0.5,
                     ece_low: 1.0,
+                    dyn_ece_high: 0.5,
+                    dyn_ece_low: 1.0,
                     lp_cost: 0.0,
                     bias_filter: 0.5,
                     slack_weight: 1000.0,
                     is_integrating: false,
+                    is_intermittent: false,
+                    intermittent_timeout_min: 60.0,
+                    ramp_horizon_min: 60.0,
+                    ramp_max_imbalance: 0.0,
+                    ramp_rotation: 1.0,
+                    validity_low: None,
+                    validity_high: None,
+                    transform: VariableTransform::None,
                     mode: CvModeChoice::Zone,
                     low_low: 90.0,
                     low: 94.0,
@@ -248,12 +443,23 @@ impl Default for StudioModel {
                     weight: 1.0,
                     alpha: 0.7,
                     rank: 2,
+                    rank_low: 2,
                     ece_high: 1.5,
                     ece_low: 2.0,
+                    dyn_ece_high: 1.5,
+                    dyn_ece_low: 2.0,
                     lp_cost: 0.0,
                     bias_filter: 0.5,
                     slack_weight: 1000.0,
                     is_integrating: false,
+                    is_intermittent: false,
+                    intermittent_timeout_min: 60.0,
+                    ramp_horizon_min: 60.0,
+                    ramp_max_imbalance: 0.0,
+                    ramp_rotation: 1.0,
+                    validity_low: None,
+                    validity_high: None,
+                    transform: VariableTransform::None,
                     mode: CvModeChoice::Target,
                     low_low: 100.0,
                     low: 115.0,
@@ -269,6 +475,12 @@ impl Default for StudioModel {
                     units: "m3/h".to_string(),
                     weight_r: 0.5,
                     max_move: 3.0,
+                    max_ss_move: 0.0,
+                    min_move: 0.0,
+                    mv_pv_tol: 0.0,
+                    validity_low: None,
+                    validity_high: None,
+                    typical_move: 10.0,
                     lp_cost: 0.5,
                     lp_quad_cost: 1e-4,
                     mode: MvModeChoice::Target,
@@ -285,6 +497,12 @@ impl Default for StudioModel {
                     units: "t/h".to_string(),
                     weight_r: 0.5,
                     max_move: 2.0,
+                    max_ss_move: 0.0,
+                    min_move: 0.0,
+                    mv_pv_tol: 0.0,
+                    validity_low: None,
+                    validity_high: None,
+                    typical_move: 5.0,
                     lp_cost: 2.0,
                     lp_quad_cost: 1e-4,
                     mode: MvModeChoice::Target,
@@ -300,6 +518,9 @@ impl Default for StudioModel {
                 name: "Feed_Flow".to_string(),
                 description: "Column Feed Rate".to_string(),
                 units: "m3/h".to_string(),
+                typical_move: 10.0,
+                validity_low: None,
+                validity_high: None,
                 low: 80.0,
                 high: 200.0,
             }],
@@ -311,8 +532,11 @@ impl Default for StudioModel {
             dead_time_dv: vec![vec![20.0], vec![10.0]],
             step_coefficients: Vec::new(),
             dv_coefficients: Vec::new(),
+            mv_cell_meta: Vec::new(),
+            dv_cell_meta: Vec::new(),
         };
-        m.sync_dimensions();
+        m.materialize_fopdt_to_step_coefficients();
+        m.kind = ModelKind::StepResponse;
         m
     }
 }
@@ -339,8 +563,242 @@ impl StudioModel {
         resize_2d(&mut self.tau_dv, n_cv, n_dv, 60.0);
         resize_2d(&mut self.dead_time_dv, n_cv, n_dv, 0.0);
 
+        for cv in &mut self.cvs {
+            cv.sync_defaults();
+        }
         resize_3d(&mut self.step_coefficients, n_cv, n_mv, p);
         resize_3d(&mut self.dv_coefficients, n_cv, n_dv, p);
+
+        self.mv_cell_meta.resize(n_cv, vec![MasterCellMeta::default(); n_mv]);
+        for row in &mut self.mv_cell_meta {
+            row.resize(n_mv, MasterCellMeta::default());
+        }
+        self.dv_cell_meta.resize(n_cv, vec![MasterCellMeta::default(); n_dv]);
+        for row in &mut self.dv_cell_meta {
+            row.resize(n_dv, MasterCellMeta::default());
+        }
+    }
+
+    pub fn remove_cv_row(&mut self, idx: usize) {
+        if idx >= self.cvs.len() {
+            return;
+        }
+        self.cvs.remove(idx);
+        if idx < self.gain.len() { self.gain.remove(idx); }
+        if idx < self.tau.len() { self.tau.remove(idx); }
+        if idx < self.dead_time.len() { self.dead_time.remove(idx); }
+        if idx < self.gain_dv.len() { self.gain_dv.remove(idx); }
+        if idx < self.tau_dv.len() { self.tau_dv.remove(idx); }
+        if idx < self.dead_time_dv.len() { self.dead_time_dv.remove(idx); }
+        if idx < self.step_coefficients.len() { self.step_coefficients.remove(idx); }
+        if idx < self.dv_coefficients.len() { self.dv_coefficients.remove(idx); }
+        if idx < self.mv_cell_meta.len() { self.mv_cell_meta.remove(idx); }
+        if idx < self.dv_cell_meta.len() { self.dv_cell_meta.remove(idx); }
+        self.sync_dimensions();
+    }
+
+    pub fn remove_mv_col(&mut self, idx: usize) {
+        if idx >= self.mvs.len() {
+            return;
+        }
+        self.mvs.remove(idx);
+        for r in &mut self.gain { if idx < r.len() { r.remove(idx); } }
+        for r in &mut self.tau { if idx < r.len() { r.remove(idx); } }
+        for r in &mut self.dead_time { if idx < r.len() { r.remove(idx); } }
+        for r in &mut self.step_coefficients { if idx < r.len() { r.remove(idx); } }
+        for r in &mut self.mv_cell_meta { if idx < r.len() { r.remove(idx); } }
+        self.sync_dimensions();
+    }
+
+    pub fn remove_dv_col(&mut self, idx: usize) {
+        if idx >= self.dvs.len() {
+            return;
+        }
+        self.dvs.remove(idx);
+        for r in &mut self.gain_dv { if idx < r.len() { r.remove(idx); } }
+        for r in &mut self.tau_dv { if idx < r.len() { r.remove(idx); } }
+        for r in &mut self.dead_time_dv { if idx < r.len() { r.remove(idx); } }
+        for r in &mut self.dv_coefficients { if idx < r.len() { r.remove(idx); } }
+        for r in &mut self.dv_cell_meta { if idx < r.len() { r.remove(idx); } }
+        self.sync_dimensions();
+    }
+
+    /// Ensure `base_curve` is captured for `(cv_i, in_j, is_dv)` before applying non-destructive CurveOps.
+    pub fn ensure_cell_base_curve(&mut self, cv_i: usize, in_j: usize, is_dv: bool) {
+        self.sync_dimensions();
+        if self.kind == ModelKind::Parametric {
+            self.materialize_fopdt_to_step_coefficients();
+            self.kind = ModelKind::StepResponse;
+        }
+        let current = if is_dv {
+            self.dv_coefficients[cv_i][in_j].clone()
+        } else {
+            self.step_coefficients[cv_i][in_j].clone()
+        };
+        let meta = if is_dv {
+            &mut self.dv_cell_meta[cv_i][in_j]
+        } else {
+            &mut self.mv_cell_meta[cv_i][in_j]
+        };
+        if meta.base_curve.is_empty() {
+            meta.base_curve = current;
+        }
+    }
+
+    /// Deterministically replay `base_curve` + enabled `ops` into `step_coefficients` / `dv_coefficients`.
+    pub fn recompute_cell_curve(&mut self, cv_i: usize, in_j: usize, is_dv: bool) {
+        self.sync_dimensions();
+        if self.kind == ModelKind::Parametric {
+            self.materialize_fopdt_to_step_coefficients();
+            self.kind = ModelKind::StepResponse;
+        }
+        let ts = self.sample_time.max(0.1);
+        let p = self.prediction_horizon.max(2);
+        let is_int = self.cvs[cv_i].is_integrating;
+        let (base, ops) = if is_dv {
+            let m = &mut self.dv_cell_meta[cv_i][in_j];
+            if m.base_curve.is_empty() {
+                m.base_curve = self.dv_coefficients[cv_i][in_j].clone();
+            }
+            (m.base_curve.clone(), m.ops.clone())
+        } else {
+            let m = &mut self.mv_cell_meta[cv_i][in_j];
+            if m.base_curve.is_empty() {
+                m.base_curve = self.step_coefficients[cv_i][in_j].clone();
+            }
+            (m.base_curve.clone(), m.ops.clone())
+        };
+        let effective = apply_curve_ops(&base, &ops, ts, p, is_int);
+        let ss = effective.last().copied().unwrap_or(0.0);
+        if is_dv {
+            self.dv_coefficients[cv_i][in_j] = effective;
+            self.gain_dv[cv_i][in_j] = ss;
+        } else {
+            self.step_coefficients[cv_i][in_j] = effective;
+            self.gain[cv_i][in_j] = ss;
+        }
+    }
+
+    /// Discard all CurveOps on a cell and restore its exact pre-edit base curve.
+    pub fn reset_cell_to_base(&mut self, cv_i: usize, in_j: usize, is_dv: bool) {
+        self.sync_dimensions();
+        let base_opt = if is_dv {
+            let m = &mut self.dv_cell_meta[cv_i][in_j];
+            m.ops.clear();
+            (!m.base_curve.is_empty()).then(|| m.base_curve.clone())
+        } else {
+            let m = &mut self.mv_cell_meta[cv_i][in_j];
+            m.ops.clear();
+            (!m.base_curve.is_empty()).then(|| m.base_curve.clone())
+        };
+        if let Some(mut base) = base_opt {
+            let last = base.last().copied().unwrap_or(0.0);
+            base.resize(self.prediction_horizon, last);
+            if is_dv {
+                self.dv_coefficients[cv_i][in_j] = base;
+                self.gain_dv[cv_i][in_j] = last;
+            } else {
+                self.step_coefficients[cv_i][in_j] = base;
+                self.gain[cv_i][in_j] = last;
+            }
+        }
+    }
+
+    /// Zero out a cell cleanly (preserving lock state, clearing ops & base curve).
+    pub fn zero_cell(&mut self, cv_i: usize, in_j: usize, is_dv: bool) {
+        self.sync_dimensions();
+        if self.kind == ModelKind::Parametric {
+            self.materialize_fopdt_to_step_coefficients();
+            self.kind = ModelKind::StepResponse;
+        }
+        let zeros = vec![0.0; self.prediction_horizon];
+        if is_dv {
+            self.gain_dv[cv_i][in_j] = 0.0;
+            self.dv_coefficients[cv_i][in_j] = zeros.clone();
+            self.dv_cell_meta[cv_i][in_j].base_curve = zeros;
+            self.dv_cell_meta[cv_i][in_j].ops.clear();
+        } else {
+            self.gain[cv_i][in_j] = 0.0;
+            self.step_coefficients[cv_i][in_j] = zeros.clone();
+            self.mv_cell_meta[cv_i][in_j].base_curve = zeros;
+            self.mv_cell_meta[cv_i][in_j].ops.clear();
+        }
+    }
+
+    /// Update Master Model `sample_time` (seconds) and `TTSS` (minutes) together,
+    /// cleanly time-resampling all existing StepResponse curves onto the new `(Ts, P)` grid!
+    pub fn set_timing(&mut self, new_sample_time_sec: f64, new_ttss_min: f64) {
+        let old_ts = self.sample_time.max(0.1);
+        let new_ts = new_sample_time_sec.clamp(0.5, 600.0);
+        let new_p = ((new_ttss_min.max(0.5) * 60.0) / new_ts)
+            .round()
+            .clamp(5.0, 600.0) as usize;
+
+        if self.kind == ModelKind::StepResponse {
+            self.sync_dimensions();
+            for i in 0..self.cvs.len() {
+                let is_int = self.cvs[i].is_integrating;
+                for j in 0..self.mvs.len() {
+                    if !self.mv_cell_meta[i][j].base_curve.is_empty() {
+                        let resampled_base = resample_step_curve(
+                            &self.mv_cell_meta[i][j].base_curve,
+                            old_ts,
+                            new_ts,
+                            new_p,
+                            is_int,
+                        );
+                        self.mv_cell_meta[i][j].base_curve = resampled_base.clone();
+                        self.step_coefficients[i][j] = apply_curve_ops(
+                            &resampled_base,
+                            &self.mv_cell_meta[i][j].ops,
+                            new_ts,
+                            new_p,
+                            is_int,
+                        );
+                    } else {
+                        self.step_coefficients[i][j] = resample_step_curve(
+                            &self.step_coefficients[i][j],
+                            old_ts,
+                            new_ts,
+                            new_p,
+                            is_int,
+                        );
+                    }
+                }
+                for d in 0..self.dvs.len() {
+                    if !self.dv_cell_meta[i][d].base_curve.is_empty() {
+                        let resampled_base = resample_step_curve(
+                            &self.dv_cell_meta[i][d].base_curve,
+                            old_ts,
+                            new_ts,
+                            new_p,
+                            is_int,
+                        );
+                        self.dv_cell_meta[i][d].base_curve = resampled_base.clone();
+                        self.dv_coefficients[i][d] = apply_curve_ops(
+                            &resampled_base,
+                            &self.dv_cell_meta[i][d].ops,
+                            new_ts,
+                            new_p,
+                            is_int,
+                        );
+                    } else {
+                        self.dv_coefficients[i][d] = resample_step_curve(
+                            &self.dv_coefficients[i][d],
+                            old_ts,
+                            new_ts,
+                            new_p,
+                            is_int,
+                        );
+                    }
+                }
+            }
+        }
+
+        self.sample_time = new_ts;
+        self.prediction_horizon = new_p;
+        self.control_horizon = self.control_horizon.clamp(1, new_p);
+        self.sync_dimensions();
     }
 
     /// Populate explicit `step_coefficients` and `dv_coefficients` from current FOPDT parameters.
@@ -515,7 +973,10 @@ impl StudioModel {
                 ece_factor: cv.ece_high,
                 ece_high: Some(cv.ece_high),
                 ece_low: Some(cv.ece_low),
+                dyn_ece_high: Some(cv.dyn_ece_high),
+                dyn_ece_low: Some(cv.dyn_ece_low),
                 rank: cv.rank.max(1),
+                rank_low: Some(cv.rank_low.max(1)),
                 lp_cost: cv.lp_cost,
                 bias_filter: cv.bias_filter.clamp(0.01, 1.0),
                 optimization_mode: match cv.mode {
@@ -526,6 +987,14 @@ impl StudioModel {
                 },
                 slack_weight: cv.slack_weight,
                 is_integrating: cv.is_integrating,
+                is_intermittent: cv.is_intermittent,
+                intermittent_timeout_min: cv.intermittent_timeout_min,
+                ramp_horizon_min: cv.ramp_horizon_min,
+                ramp_max_imbalance: cv.ramp_max_imbalance,
+                ramp_rotation: cv.ramp_rotation,
+                validity_low: cv.validity_low,
+                validity_high: cv.validity_high,
+                transform: cv.transform.clone(),
                 limits: CvLimits {
                     low_low: cv.low_low,
                     low: cv.low,
@@ -556,6 +1025,11 @@ impl StudioModel {
                 units: mv.units.clone(),
                 weight_r: mv.weight_r,
                 max_move: mv.max_move,
+                max_ss_move: mv.max_ss_move,
+                min_move: mv.min_move,
+                mv_pv_tol: mv.mv_pv_tol,
+                validity_low: mv.validity_low,
+                validity_high: mv.validity_high,
                 optimization_mode: match mv.mode {
                     MvModeChoice::Target => MvOptimizationMode::Target {
                         value: mv.target.unwrap_or(0.0),
@@ -600,6 +1074,8 @@ impl StudioModel {
                 name: dv.name.clone(),
                 description: dv.description.clone(),
                 units: dv.units.clone(),
+                validity_low: dv.validity_low,
+                validity_high: dv.validity_high,
                 limits: DvLimits {
                     low: dv.low,
                     high: dv.high,
@@ -651,6 +1127,7 @@ impl StudioModel {
                 solver_tolerance: self.solver_tolerance,
                 max_iterations: self.max_iterations,
                 terminal_weight_factor: self.terminal_weight_factor,
+                watchdog: self.watchdog.clone(),
             },
             variables: Variables { cvs, mvs, dvs },
             physics,
@@ -675,13 +1152,24 @@ impl StudioModel {
                 units: cv.units.clone(),
                 weight: cv.weight,
                 alpha: cv.alpha,
-                rank: cv.rank.max(1),
+                rank: cv.effective_rank_high(),
+                rank_low: cv.effective_rank_low(),
                 ece_high: cv.effective_ece_high(),
                 ece_low: cv.effective_ece_low(),
+                dyn_ece_high: cv.effective_dyn_ece_high(),
+                dyn_ece_low: cv.effective_dyn_ece_low(),
                 lp_cost: cv.lp_cost,
                 bias_filter: cv.bias_filter,
                 slack_weight: cv.slack_weight,
                 is_integrating: cv.is_integrating,
+                is_intermittent: cv.is_intermittent,
+                intermittent_timeout_min: cv.intermittent_timeout_min,
+                ramp_horizon_min: cv.ramp_horizon_min,
+                ramp_max_imbalance: cv.ramp_max_imbalance,
+                ramp_rotation: cv.ramp_rotation,
+                validity_low: cv.validity_low,
+                validity_high: cv.validity_high,
+                transform: cv.transform.clone(),
                 mode: match cv.optimization_mode {
                     OptimizationMode::Target { .. } => CvModeChoice::Target,
                     OptimizationMode::Zone => CvModeChoice::Zone,
@@ -706,6 +1194,12 @@ impl StudioModel {
                 units: mv.units.clone(),
                 weight_r: mv.weight_r,
                 max_move: mv.max_move,
+                max_ss_move: mv.max_ss_move,
+                min_move: mv.min_move,
+                mv_pv_tol: mv.mv_pv_tol,
+                validity_low: mv.validity_low,
+                validity_high: mv.validity_high,
+                typical_move: (mv.max_move * 2.0).max(1.0),
                 lp_cost: mv.lp_cost,
                 lp_quad_cost: mv.lp_quad_cost,
                 mode: match mv.optimization_mode {
@@ -730,6 +1224,9 @@ impl StudioModel {
                 name: dv.name.clone(),
                 description: dv.description.clone(),
                 units: dv.units.clone(),
+                typical_move: ((dv.limits.high - dv.limits.low) * 0.1).max(1.0),
+                validity_low: dv.validity_low,
+                validity_high: dv.validity_high,
                 low: dv.limits.low,
                 high: dv.limits.high,
             })
@@ -746,6 +1243,7 @@ impl StudioModel {
             solver_tolerance: u.tuning.solver_tolerance,
             max_iterations: u.tuning.max_iterations,
             terminal_weight_factor: u.tuning.terminal_weight_factor,
+            watchdog: u.tuning.watchdog,
             cvs,
             mvs,
             dvs,
@@ -757,8 +1255,15 @@ impl StudioModel {
             dead_time_dv: u.physics.dead_time_dv,
             step_coefficients: u.physics.step_coefficients,
             dv_coefficients: u.physics.dv_coefficients,
+            mv_cell_meta: Vec::new(),
+            dv_cell_meta: Vec::new(),
         };
         model.sync_dimensions();
+        // Always normalize to uniform StepResponse inside Model Studio (legacy parametric JSONs are materialized cleanly!)
+        if model.kind == ModelKind::Parametric {
+            model.materialize_fopdt_to_step_coefficients();
+            model.kind = ModelKind::StepResponse;
+        }
         model
     }
 
@@ -779,11 +1284,22 @@ impl StudioModel {
                     "ece_factor": cv.ece_factor,
                     "ece_high": cv.effective_ece_high(),
                     "ece_low": cv.effective_ece_low(),
-                    "rank": cv.rank,
+                    "dyn_ece_high": cv.effective_dyn_ece_high(),
+                    "dyn_ece_low": cv.effective_dyn_ece_low(),
+                    "rank": cv.effective_rank_high(),
+                    "rank_low": cv.effective_rank_low(),
                     "lp_cost": cv.lp_cost,
                     "bias_filter": cv.bias_filter,
                     "slack_weight": cv.slack_weight,
                     "is_integrating": cv.is_integrating,
+                    "is_intermittent": cv.is_intermittent,
+                    "intermittent_timeout_min": cv.intermittent_timeout_min,
+                    "ramp_horizon_min": cv.ramp_horizon_min,
+                    "ramp_max_imbalance": cv.ramp_max_imbalance,
+                    "ramp_rotation": cv.ramp_rotation,
+                    "validity_low": cv.validity_low,
+                    "validity_high": cv.validity_high,
+                    "transform": cv.transform,
                     "optimization_mode": match &cv.optimization_mode {
                         OptimizationMode::Target { value } => json!({ "type": "Target", "value": value }),
                         OptimizationMode::Zone => json!({ "type": "Zone" }),
@@ -823,6 +1339,11 @@ impl StudioModel {
                     "units": mv.units,
                     "weight_r": mv.weight_r,
                     "max_move": mv.max_move,
+                    "max_ss_move": mv.max_ss_move,
+                    "min_move": mv.min_move,
+                    "mv_pv_tol": mv.mv_pv_tol,
+                    "validity_low": mv.validity_low,
+                    "validity_high": mv.validity_high,
                     "lp_cost": mv.lp_cost,
                     "lp_quad_cost": mv.lp_quad_cost,
                     "target_weight": mv.target_weight,
@@ -870,6 +1391,8 @@ impl StudioModel {
                     "name": dv.name,
                     "description": dv.description,
                     "units": dv.units,
+                    "validity_low": dv.validity_low,
+                    "validity_high": dv.validity_high,
                     "limits": { "low": dv.limits.low, "high": dv.limits.high },
                     "node_ids": {
                         "pv": dv.node_ids.pv,
@@ -895,7 +1418,8 @@ impl StudioModel {
                 "sample_time": u.tuning.sample_time,
                 "solver_tolerance": u.tuning.solver_tolerance,
                 "max_iterations": u.tuning.max_iterations,
-                "terminal_weight_factor": u.tuning.terminal_weight_factor
+                "terminal_weight_factor": u.tuning.terminal_weight_factor,
+                "watchdog": u.tuning.watchdog
             },
             "variables": {
                 "cvs": cvs_json,
@@ -1215,6 +1739,7 @@ impl StudioModel {
             solver_tolerance: 1e-5,
             max_iterations: 100,
             terminal_weight_factor: 1.0,
+            watchdog: WatchdogConfig::default(),
             cvs,
             mvs,
             dvs: Vec::new(),
@@ -1226,10 +1751,190 @@ impl StudioModel {
             dead_time_dv: Vec::new(),
             step_coefficients: curves,
             dv_coefficients: Vec::new(),
+            mv_cell_meta: Vec::new(),
+            dv_cell_meta: Vec::new(),
         };
         model.sync_dimensions();
         Ok(model)
     }
+}
+
+/// Analytical integrating ramp-plus-lag (IFOPDT) curve sampled at t = (step + 1) * sample_time.
+/// `rate_per_min` is steady-state ramp rate in EU/min per unit MV step.
+pub fn ramp_curve(
+    rate_per_min: f64,
+    tau_sec: f64,
+    theta_sec: f64,
+    sample_time: f64,
+    horizon: usize,
+) -> Vec<f64> {
+    let r = rate_per_min / 60.0; // EU/sec per unit MV
+    let tau = tau_sec.max(0.0);
+    let theta = theta_sec.max(0.0);
+    let mut out = Vec::with_capacity(horizon);
+    for step in 0..horizon {
+        let t = ((step + 1) as f64) * sample_time;
+        if t <= theta {
+            out.push(0.0);
+        } else {
+            let dt = t - theta;
+            if tau < 1e-6 {
+                out.push(r * dt);
+            } else {
+                out.push(r * (dt - tau * (1.0 - (-dt / tau).exp())));
+            }
+        }
+    }
+    out
+}
+
+/// Deterministically replay a non-destructive stack of `CurveOpStep`s onto `base_curve`.
+pub fn apply_curve_ops(
+    base_curve: &[f64],
+    ops: &[CurveOpStep],
+    ts: f64,
+    horizon: usize,
+    is_integrating: bool,
+) -> Vec<f64> {
+    let ts = ts.max(0.1);
+    let mut cur = if base_curve.len() == horizon {
+        base_curve.to_vec()
+    } else if base_curve.is_empty() {
+        vec![0.0; horizon]
+    } else {
+        let mut c = base_curve.to_vec();
+        let last = c.last().copied().unwrap_or(0.0);
+        let slope = if is_integrating && c.len() >= 2 {
+            c[c.len() - 1] - c[c.len() - 2]
+        } else {
+            0.0
+        };
+        while c.len() < horizon {
+            let next = c.last().copied().unwrap_or(last) + slope;
+            c.push(next);
+        }
+        c.truncate(horizon);
+        c
+    };
+
+    for step in ops {
+        if !step.enabled {
+            continue;
+        }
+        match step.op {
+            CurveOp::TimeShift { delta_sec } => {
+                let n = cur.len();
+                let tail = cur.last().copied().unwrap_or(0.0);
+                let tail_slope = if is_integrating && n >= 2 {
+                    cur[n - 1] - cur[n - 2]
+                } else {
+                    0.0
+                };
+                let mut shifted = Vec::with_capacity(n);
+                for k in 0..n {
+                    let t_src = ((k + 1) as f64) * ts - delta_sec;
+                    let pos = t_src / ts; // 0 -> S(0)=0, 1 -> cur[0], n -> cur[n-1]
+                    let v = if pos <= 0.0 {
+                        0.0
+                    } else if pos <= n as f64 {
+                        let lo = pos.floor() as usize;
+                        let hi = pos.ceil() as usize;
+                        let frac = pos - (lo as f64);
+                        let y0 = if lo == 0 { 0.0 } else { cur[(lo - 1).min(n - 1)] };
+                        let y1 = if hi == 0 { 0.0 } else { cur[(hi - 1).min(n - 1)] };
+                        y0 + frac * (y1 - y0)
+                    } else if is_integrating {
+                        tail + (pos - n as f64) * tail_slope
+                    } else {
+                        tail
+                    };
+                    shifted.push(v);
+                }
+                cur = shifted;
+            }
+            CurveOp::GainScale { factor } => {
+                for v in &mut cur {
+                    *v *= factor;
+                }
+            }
+            CurveOp::TargetGain { target_k } => {
+                if let Some(&last) = cur.last() {
+                    if last.abs() > 1e-12 {
+                        let f = target_k / last;
+                        for v in &mut cur {
+                            *v *= f;
+                        }
+                    }
+                }
+            }
+            CurveOp::FitFopdt { k, tau_sec, theta_sec } => {
+                cur = fopdt_curve(k, tau_sec, theta_sec, ts, horizon);
+            }
+            CurveOp::Smooth { half_window, passes } => {
+                let hw = half_window.clamp(1, 25);
+                let n = cur.len();
+                if n >= 3 {
+                    let orig_end = cur[n - 1];
+                    for _ in 0..passes.clamp(1, 10) {
+                        let prev = cur.clone();
+                        for k in 0..n {
+                            let mut num = 0.0;
+                            let mut den = 0.0;
+                            let lo = k as isize - hw as isize;
+                            let hi = k as isize + hw as isize;
+                            for j in lo..=hi {
+                                let dist = (j - k as isize).unsigned_abs();
+                                let w = (hw + 1 - dist) as f64;
+                                let val = if j < 0 {
+                                    0.0 // S(t <= 0) = 0 preserves sharp initial onset
+                                } else if (j as usize) >= n {
+                                    prev[n - 1]
+                                } else {
+                                    prev[j as usize]
+                                };
+                                num += w * val;
+                                den += w;
+                            }
+                            cur[k] = num / den.max(1e-12);
+                        }
+                    }
+                    // Preserve exact steady-state endpoint for self-regulating curves
+                    if !is_integrating && cur[n - 1].abs() > 1e-12 && orig_end.abs() > 1e-12 {
+                        let ratio = orig_end / cur[n - 1];
+                        if ratio.is_finite() && (ratio - 1.0).abs() < 0.35 {
+                            for v in &mut cur {
+                                *v *= ratio;
+                            }
+                        }
+                    }
+                }
+            }
+            CurveOp::FlattenTail { tail_fraction } => {
+                let n = cur.len();
+                if n >= 4 && !is_integrating {
+                    let frac = tail_fraction.clamp(0.05, 0.50);
+                    let start = ((n as f64) * (1.0 - frac)).floor() as usize;
+                    let start = start.min(n - 2);
+                    let count = (n - start).max(1);
+                    let target_ss: f64 = cur[start..n].iter().sum::<f64>() / (count as f64);
+                    for k in start..n {
+                        let u = (k - start + 1) as f64 / (count as f64);
+                        // Smooth cosine blend 0 -> 1 over the tail region
+                        let blend = 0.5 * (1.0 - (std::f64::consts::PI * u).cos());
+                        cur[k] = cur[k] * (1.0 - blend) + target_ss * blend;
+                    }
+                }
+            }
+            CurveOp::PureRamp {
+                rate_per_min,
+                dead_time_sec,
+                response_time_sec,
+            } => {
+                cur = ramp_curve(rate_per_min, response_time_sec, dead_time_sec, ts, horizon);
+            }
+        }
+    }
+    cur
 }
 
 /// FOPDT curve sampled at t = (step + 1) * sample_time (matches `apc_engine/src/modelloader.rs`).
@@ -1249,6 +1954,53 @@ pub fn fopdt_curve(k: f64, tau: f64, theta: f64, sample_time: f64, horizon: usiz
         }
     }
     curve
+}
+
+/// Time-accurate linear resampling of a step-response curve from `(old_dt, curve.len())`
+/// onto `(new_dt, new_p)` with `S(0) = 0`. Beyond the source horizon, holds flat at steady state
+/// for self-regulating CVs or continues linearly along the tail slope for integrating CVs.
+pub fn resample_step_curve(
+    curve: &[f64],
+    old_dt: f64,
+    new_dt: f64,
+    new_p: usize,
+    is_integrating: bool,
+) -> Vec<f64> {
+    if new_p == 0 {
+        return Vec::new();
+    }
+    if curve.is_empty() || old_dt <= 0.0 || new_dt <= 0.0 {
+        return vec![0.0; new_p];
+    }
+    let n = curve.len();
+    let tail = curve[n - 1];
+    let tail_slope_per_old_step = if is_integrating && n >= 2 {
+        curve[n - 1] - curve[n - 2]
+    } else {
+        0.0
+    };
+
+    let mut out = Vec::with_capacity(new_p);
+    for step in 0..new_p {
+        let t = ((step + 1) as f64) * new_dt;
+        let pos = t / old_dt; // 0.0 -> S(0)=0, 1.0 -> curve[0], n -> curve[n-1]
+        let val = if pos <= 0.0 {
+            0.0
+        } else if pos <= n as f64 {
+            let lo = pos.floor() as usize;
+            let hi = pos.ceil() as usize;
+            let frac = pos - (lo as f64);
+            let y0 = if lo == 0 { 0.0 } else { curve[(lo - 1).min(n - 1)] };
+            let y1 = if hi == 0 { 0.0 } else { curve[(hi - 1).min(n - 1)] };
+            y0 + frac * (y1 - y0)
+        } else if is_integrating {
+            tail + (pos - n as f64) * tail_slope_per_old_step
+        } else {
+            tail
+        };
+        out.push(val);
+    }
+    out
 }
 
 fn resize_2d(mat: &mut Vec<Vec<f64>>, rows: usize, cols: usize, default_val: f64) {

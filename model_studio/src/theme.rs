@@ -4,6 +4,7 @@
 // Every panel, surface, border, radius, button, and plot color resolves through `ThemeTokens`
 // so switching between Solid Dark, Solid Light, Nord Slate, and Amber Phosphor updates the entire app.
 
+use crate::icons::{self, Icon};
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin,
     RichText, Shadow, Stroke, TextStyle, Visuals,
@@ -443,6 +444,53 @@ impl ThemeTokens {
         ui.add(btn)
     }
 
+    /// Crisp CAD-style primary action button with a leading vector icon.
+    pub fn icon_accent_button(
+        &self,
+        ui: &mut egui::Ui,
+        icon: Icon,
+        label: &str,
+        accent: Color32,
+    ) -> egui::Response {
+        let galley = ui.painter().layout_no_wrap(
+            label.to_string(),
+            FontId::proportional(12.5),
+            self.text_on_accent,
+        );
+        let icon_sz = 13.0;
+        let gap = 5.0;
+        let pad_x = 9.0;
+        let h = 23.0;
+        let w = pad_x * 2.0 + icon_sz + gap + galley.size().x;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+        if ui.is_rect_visible(rect) {
+            let fill = if resp.hovered() {
+                accent.gamma_multiply(1.08)
+            } else {
+                accent
+            };
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(self.radius_sm), fill);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(self.radius_sm),
+                Stroke::new(1.0, accent),
+                egui::StrokeKind::Inside,
+            );
+            let icon_r = egui::Rect::from_center_size(
+                egui::pos2(rect.left() + pad_x + icon_sz * 0.5, rect.center().y),
+                egui::vec2(icon_sz, icon_sz),
+            );
+            icons::paint(ui.painter(), icon_r, icon, self.text_on_accent);
+            let text_pos = egui::pos2(
+                icon_r.right() + gap,
+                rect.center().y - galley.size().y * 0.5,
+            );
+            ui.painter().galley(text_pos, galley, self.text_on_accent);
+        }
+        resp
+    }
+
     /// Bordered CAD toolbar toggle button (avoids borderless floating text toggles).
     pub fn toggle_button(
         &self,
@@ -467,6 +515,142 @@ impl ThemeTokens {
         let resp = ui.add(btn);
         if resp.clicked() {
             *selected = !*selected;
+        }
+        resp
+    }
+
+    /// Bordered CAD toolbar toggle button with a crisp leading vector icon.
+    pub fn icon_toggle_button(
+        &self,
+        ui: &mut egui::Ui,
+        selected: &mut bool,
+        icon: Icon,
+        label: &str,
+        accent: Color32,
+    ) -> egui::Response {
+        let (fill, border, text_col, icon_col) = if *selected {
+            (
+                accent.gamma_multiply(if self.is_dark { 0.24 } else { 0.16 }),
+                accent,
+                if self.is_dark { self.text_primary } else { accent },
+                accent,
+            )
+        } else {
+            (self.card_header_bg, self.border_subtle, self.text_primary, self.text_secondary)
+        };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.to_string(), FontId::proportional(12.5), text_col);
+        let icon_sz = 13.5;
+        let gap = 5.0;
+        let pad_x = 8.0;
+        let h = 23.0;
+        let w = pad_x * 2.0 + icon_sz + gap + galley.size().x;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+        if resp.clicked() {
+            *selected = !*selected;
+        }
+        if ui.is_rect_visible(rect) {
+            let draw_fill = if resp.hovered() && !*selected {
+                self.hover_bg
+            } else {
+                fill
+            };
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(self.radius_sm), draw_fill);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(self.radius_sm),
+                Stroke::new(1.0, if resp.hovered() && !*selected { self.border_strong } else { border }),
+                egui::StrokeKind::Inside,
+            );
+            let icon_r = egui::Rect::from_center_size(
+                egui::pos2(rect.left() + pad_x + icon_sz * 0.5, rect.center().y),
+                egui::vec2(icon_sz, icon_sz),
+            );
+            icons::paint(ui.painter(), icon_r, icon, icon_col);
+            let text_pos = egui::pos2(
+                icon_r.right() + gap,
+                rect.center().y - galley.size().y * 0.5,
+            );
+            ui.painter().galley(text_pos, galley, text_col);
+        }
+        resp
+    }
+
+    /// Full-column centered CAD segmented tab button with leading vector icon (for sidebar switcher).
+    pub fn icon_tab_button(
+        &self,
+        ui: &mut egui::Ui,
+        selected: bool,
+        icon: Icon,
+        label: &str,
+        accent: Color32,
+    ) -> egui::Response {
+        let avail_w = ui.available_width().max(70.0);
+        let h = 26.0;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(avail_w, h), egui::Sense::click());
+        if ui.is_rect_visible(rect) {
+            let (fill, border, text_col, icon_col) = if selected {
+                (
+                    accent.gamma_multiply(if self.is_dark { 0.24 } else { 0.16 }),
+                    accent,
+                    if self.is_dark { self.text_primary } else { accent },
+                    accent,
+                )
+            } else {
+                (
+                    if resp.hovered() { self.hover_bg } else { self.card_header_bg },
+                    if resp.hovered() { self.border_strong } else { self.border_subtle },
+                    self.text_secondary,
+                    self.text_muted,
+                )
+            };
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(self.radius_sm), fill);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(self.radius_sm),
+                Stroke::new(1.0, border),
+                egui::StrokeKind::Inside,
+            );
+            let galley = ui
+                .painter()
+                .layout_no_wrap(label.to_string(), FontId::proportional(12.0), text_col);
+            let icon_sz = 13.0;
+            let gap = 5.0;
+            let content_w = icon_sz + gap + galley.size().x;
+            let start_x = rect.center().x - content_w * 0.5;
+            let icon_r = egui::Rect::from_center_size(
+                egui::pos2(start_x + icon_sz * 0.5, rect.center().y),
+                egui::vec2(icon_sz, icon_sz),
+            );
+            icons::paint(ui.painter(), icon_r, icon, icon_col);
+            let text_pos = egui::pos2(
+                icon_r.right() + gap,
+                rect.center().y - galley.size().y * 0.5,
+            );
+            ui.painter().galley(text_pos, galley, text_col);
+        }
+        resp
+    }
+
+    /// Compact 20×20 icon-only CAD button (e.g., Clone Case or quick Save).
+    pub fn icon_small_button(&self, ui: &mut egui::Ui, icon: Icon, color: Color32) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+        if ui.is_rect_visible(rect) {
+            let fill = if resp.hovered() { self.hover_bg } else { self.card_header_bg };
+            let border = if resp.hovered() { self.border_strong } else { self.border_subtle };
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(self.radius_sm), fill);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(self.radius_sm),
+                Stroke::new(1.0, border),
+                egui::StrokeKind::Inside,
+            );
+            let icon_r = egui::Rect::from_center_size(rect.center(), egui::vec2(12.5, 12.5));
+            icons::paint(ui.painter(), icon_r, icon, color);
         }
         resp
     }
@@ -513,9 +697,89 @@ impl ThemeTokens {
         resp
     }
 
+    /// Left-sidebar Project Tree row with a crisp vector icon and 2.5px left accent rail when selected.
+    /// Allocates a fixed 25px height and compact min-width so it never inflates a SidePanel.
+    pub fn icon_tree_item(
+        &self,
+        ui: &mut egui::Ui,
+        icon: Icon,
+        label: &str,
+        indent_px: f32,
+        selected: bool,
+        accent: Color32,
+    ) -> egui::Response {
+        let avail = ui.available_rect_before_wrap();
+        let row_h = 25.0;
+        let full_w = avail.width().max(40.0);
+        let full_rect = egui::Rect::from_min_size(avail.min, egui::vec2(full_w, row_h));
+
+        let min_w = full_w.min(60.0);
+        let (id, _) = ui.allocate_space(egui::vec2(min_w, row_h));
+        let resp = ui.interact(full_rect, id, egui::Sense::click());
+
+        if ui.is_rect_visible(full_rect) {
+            let fill = if selected {
+                self.active_bg
+            } else if resp.hovered() {
+                self.hover_bg
+            } else {
+                Color32::TRANSPARENT
+            };
+            if fill != Color32::TRANSPARENT {
+                ui.painter()
+                    .rect_filled(full_rect, CornerRadius::same(self.radius_sm), fill);
+            }
+
+            if selected {
+                let rail = egui::Rect::from_min_max(
+                    egui::pos2(full_rect.left(), full_rect.top() + 3.0),
+                    egui::pos2(full_rect.left() + 2.5, full_rect.bottom() - 3.0),
+                );
+                ui.painter().rect_filled(rail, 1.0, accent);
+            }
+
+            let icon_sz = 13.5;
+            let icon_left = full_rect.left() + 9.0 + indent_px;
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(icon_left + icon_sz * 0.5, full_rect.center().y),
+                egui::vec2(icon_sz, icon_sz),
+            );
+            let icon_col = if selected { accent } else { accent.gamma_multiply(0.82) };
+            icons::paint(ui.painter(), icon_rect, icon, icon_col);
+
+            let text_col = if selected {
+                self.text_primary
+            } else {
+                self.text_secondary
+            };
+            let text_left = icon_rect.right() + 6.0;
+            let text_rect = egui::Rect::from_min_max(
+                egui::pos2(text_left, full_rect.top()),
+                egui::pos2(
+                    (full_rect.right() - 6.0).max(text_left),
+                    full_rect.bottom(),
+                ),
+            );
+            let galley = ui.painter().layout_no_wrap(
+                label.to_string(),
+                FontId::proportional(12.5),
+                text_col,
+            );
+            let painter = ui.painter().with_clip_rect(text_rect);
+            let text_pos = egui::pos2(
+                text_rect.left(),
+                full_rect.center().y - galley.size().y * 0.5,
+            );
+            painter.galley(text_pos, galley, text_col);
+        }
+
+        resp
+    }
+
     /// Left-sidebar Project Tree row with a crisp 2.5px left accent rail when selected.
     /// Allocates a fixed 24px height and compact min-width so it never inflates a SidePanel
     /// horizontally or vertically, while painting and interacting across the full available width.
+    #[allow(dead_code)]
     pub fn tree_item(
         &self,
         ui: &mut egui::Ui,

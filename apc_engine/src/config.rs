@@ -1,5 +1,5 @@
 // src/config.rs
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::BufReader;
 use anyhow::{Context, Result};
@@ -39,6 +39,185 @@ fn default_model_type() -> String {
     "parametric".to_string()
 }
 
+fn default_watchdog_heartbeat() -> f64 {
+    10.0
+}
+
+fn default_watchdog_failures() -> u32 {
+    3
+}
+
+fn default_watchdog_min_good() -> u32 {
+    1
+}
+
+/// Controller Watchdog & Health limits (enforced by `apc_engine` runtime & OPC UA heartbeat).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchdogConfig {
+    /// OPC UA watchdog heartbeat period (seconds). DCS drops MVs out of RCAS if heartbeat stalls.
+    #[serde(default = "default_watchdog_heartbeat")]
+    #[allow(dead_code)]
+    pub heartbeat_sec: f64,
+    /// Consecutive QP/LP solver failures allowed before controller auto-sheds to OFF.
+    #[serde(default = "default_watchdog_failures")]
+    pub max_solver_failures: u32,
+    /// Consecutive missed scan cycles allowed before controller auto-sheds to OFF.
+    #[serde(default = "default_watchdog_failures")]
+    #[allow(dead_code)]
+    pub max_missed_cycles: u32,
+    /// Minimum good-quality CVs required to stay ON.
+    #[serde(default = "default_watchdog_min_good")]
+    pub min_good_cvs: u32,
+    /// Minimum active RCAS MVs required to stay ON.
+    #[serde(default = "default_watchdog_min_good")]
+    pub min_good_mvs: u32,
+}
+
+impl Default for WatchdogConfig {
+    fn default() -> Self {
+        Self {
+            heartbeat_sec: 10.0,
+            max_solver_failures: 3,
+            max_missed_cycles: 3,
+            min_good_cvs: 1,
+            min_good_mvs: 1,
+        }
+    }
+}
+
+/// Strictly monotonic, auto-invertible nonlinear variable transform (applied EU -> Xf before linear DMC,
+/// and inverted Xf -> EU for predictions & display).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum VariableTransform {
+    /// Identity (no nonlinear transform).
+    None,
+    /// Monotonic Piecewise Linear lookup table of `(raw_eu, transformed_xf)` breakpoints.
+    PiecewiseLinear { points: Vec<(f64, f64)> },
+    /// Logarithmic transform `xf = ln((eu + offset).max(1e-9))` (ideal for trace distillation impurities).
+    Log {
+        #[serde(default)]
+        offset: f64,
+    },
+}
+
+impl Default for VariableTransform {
+    fn default() -> Self {
+        VariableTransform::None
+    }
+}
+
+impl VariableTransform {
+    pub fn is_active(&self) -> bool {
+        match self {
+            VariableTransform::None => false,
+            VariableTransform::PiecewiseLinear { points } => points.len() >= 2,
+            VariableTransform::Log { .. } => true,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn short_label(&self) -> String {
+        match self {
+            VariableTransform::None => "None".to_string(),
+            VariableTransform::PiecewiseLinear { points } => format!("PWL ({}pt)", points.len()),
+            VariableTransform::Log { offset } => {
+                if offset.abs() < 1e-9 {
+                    "Log(y)".to_string()
+                } else {
+                    format!("Log(y+{:.2})", offset)
+                }
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn preset_equal_pct_valve(lo: f64, hi: f64) -> Self {
+        let (a, b) = if hi > lo + 1e-6 { (lo, hi) } else { (0.0, 100.0) };
+        let rangeability = 25.0_f64;
+        let ln_r = rangeability.ln();
+        let mut pts = Vec::with_capacity(9);
+        for i in 0..=8 {
+            let u = (i as f64) / 8.0;
+            let eu = a + u * (b - a);
+            let f = ((u * ln_r).exp() - 1.0) / (rangeability - 1.0);
+            let xf = a + f * (b - a);
+            pts.push((eu, xf));
+        }
+        VariableTransform::PiecewiseLinear { points: pts }
+    }
+
+    #[allow(dead_code)]
+    pub fn preset_quick_opening_valve(lo: f64, hi: f64) -> Self {
+        let (a, b) = if hi > lo + 1e-6 { (lo, hi) } else { (0.0, 100.0) };
+        let mut pts = Vec::with_capacity(9);
+        for i in 0..=8 {
+            let u = (i as f64) / 8.0;
+            let eu = a + u * (b - a);
+            let xf = a + u.sqrt() * (b - a);
+            pts.push((eu, xf));
+        }
+        VariableTransform::PiecewiseLinear { points: pts }
+    }
+
+    pub fn forward(&self, eu: f64) -> f64 {
+        match self {
+            VariableTransform::None => eu,
+            VariableTransform::Log { offset } => (eu + offset).max(1e-9).ln(),
+            VariableTransform::PiecewiseLinear { points } => pwl_eval(points, eu, false),
+        }
+    }
+
+    pub fn inverse(&self, xf: f64) -> f64 {
+        match self {
+            VariableTransform::None => xf,
+            VariableTransform::Log { offset } => xf.clamp(-40.0, 40.0).exp() - offset,
+            VariableTransform::PiecewiseLinear { points } => pwl_eval(points, xf, true),
+        }
+    }
+
+    pub fn local_slope(&self, eu: f64) -> f64 {
+        let eps = (eu.abs() * 1e-4).max(1e-4);
+        let d = (self.forward(eu + eps) - self.forward(eu - eps)) / (2.0 * eps);
+        if d.is_finite() && d.abs() > 1e-9 { d.abs() } else { 1.0 }
+    }
+}
+
+fn pwl_eval(points: &[(f64, f64)], x: f64, invert: bool) -> f64 {
+    if points.len() < 2 {
+        return x;
+    }
+    let mut pairs: Vec<(f64, f64)> = if invert {
+        points.iter().map(|&(a, b)| (b, a)).collect()
+    } else {
+        points.to_vec()
+    };
+    pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let n = pairs.len();
+    if x <= pairs[0].0 {
+        let dx = pairs[1].0 - pairs[0].0;
+        let slope = if dx.abs() > 1e-12 { (pairs[1].1 - pairs[0].1) / dx } else { 1.0 };
+        return pairs[0].1 + slope * (x - pairs[0].0);
+    }
+    if x >= pairs[n - 1].0 {
+        let dx = pairs[n - 1].0 - pairs[n - 2].0;
+        let slope = if dx.abs() > 1e-12 { (pairs[n - 1].1 - pairs[n - 2].1) / dx } else { 1.0 };
+        return pairs[n - 1].1 + slope * (x - pairs[n - 1].0);
+    }
+    for i in 0..(n - 1) {
+        let (x0, y0) = pairs[i];
+        let (x1, y1) = pairs[i + 1];
+        if x >= x0 && x <= x1 {
+            let dx = x1 - x0;
+            if dx.abs() < 1e-12 {
+                return y0;
+            }
+            return y0 + ((x - x0) / dx) * (y1 - y0);
+        }
+    }
+    x
+}
+
 #[derive(Debug, Deserialize, Clone)]
 pub struct Tuning {
     pub prediction_horizon: usize,
@@ -48,6 +227,8 @@ pub struct Tuning {
     pub max_iterations: usize,
     #[serde(default = "default_terminal_weight")]
     pub terminal_weight_factor: f64, // Multiply last step weight (default 1.0 = classic DMC)
+    #[serde(default)]
+    pub watchdog: WatchdogConfig,
 }
 
 fn default_terminal_weight() -> f64 {
@@ -98,11 +279,17 @@ pub struct CvConfig {
     #[serde(default = "default_ece_factor")] // Default to 1.0 if missing (legacy fallback)
     pub ece_factor: f64, // Equal Concern Error in engineering units (fallback for high/low)
     #[serde(default)]
-    pub ece_high: Option<f64>, // Equal Concern Error Upper (engineering units; defaults to ece_factor)
+    pub ece_high: Option<f64>, // Steady-State Equal Concern Error Upper (engineering units; defaults to ece_factor)
     #[serde(default)]
-    pub ece_low: Option<f64>, // Equal Concern Error Lower (engineering units; defaults to ece_factor)
+    pub ece_low: Option<f64>, // Steady-State Equal Concern Error Lower (engineering units; defaults to ece_factor)
+    #[serde(default)]
+    pub dyn_ece_high: Option<f64>, // Dynamic Equal Concern Error Upper (defaults to ece_high)
+    #[serde(default)]
+    pub dyn_ece_low: Option<f64>, // Dynamic Equal Concern Error Lower (defaults to ece_low)
     #[serde(default = "default_cv_rank")]
-    pub rank: u32, // CV priority rank (1 = highest priority, higher number = lower priority)
+    pub rank: u32, // CV High-limit priority rank (1 = highest priority, higher number = lower priority)
+    #[serde(default)]
+    pub rank_low: Option<u32>, // CV Low-limit priority rank (defaults to `rank`)
     #[serde(default)]
     pub lp_cost: f64, // Steady-state LP linear cost ($/unit: negative = maximize, positive = minimize)
     #[serde(default = "default_bias_filter")]
@@ -112,22 +299,73 @@ pub struct CvConfig {
     #[serde(default = "default_slack_weight")] // Penalty for soft constraint violations
     pub slack_weight: f64,
     #[serde(default)] // Feature 2: Integrating variable flag
-    pub is_integrating: bool, // If true, use dual-integrator disturbance observer
+    pub is_integrating: bool, // If true, use dual-integrator disturbance observer & Stage-1 zero-slope balance
+    #[serde(default)]
+    pub is_intermittent: bool, // Lab/GC analyzer: only update bias on fresh PV change; hold constant in between
+    #[serde(default = "default_intermittent_timeout")]
+    pub intermittent_timeout_min: f64,
+    #[serde(default = "default_ramp_horizon")]
+    #[allow(dead_code)]
+    pub ramp_horizon_min: f64,
+    #[serde(default)]
+    pub ramp_max_imbalance: f64,
+    #[serde(default = "default_one")]
+    pub ramp_rotation: f64,
+    #[serde(default)]
+    pub validity_low: Option<f64>,
+    #[serde(default)]
+    pub validity_high: Option<f64>,
+    #[serde(default)]
+    pub transform: VariableTransform,
     pub limits: CvLimits,
     pub node_ids: CvNodes,
 }
 
+fn default_intermittent_timeout() -> f64 {
+    60.0
+}
+
+fn default_ramp_horizon() -> f64 {
+    60.0
+}
+
+fn default_one() -> f64 {
+    1.0
+}
+
 impl CvConfig {
-    /// Effective Equal Concern Error for upper-limit violations (engineering units).
+    /// Effective Steady-State Equal Concern Error for upper-limit violations (engineering units).
     pub fn effective_ece_high(&self) -> f64 {
         let v = self.ece_high.unwrap_or(self.ece_factor);
         if v.is_finite() && v > 1e-9 { v } else { 1.0 }
     }
 
-    /// Effective Equal Concern Error for lower-limit violations (engineering units).
+    /// Effective Steady-State Equal Concern Error for lower-limit violations (engineering units).
     pub fn effective_ece_low(&self) -> f64 {
         let v = self.ece_low.unwrap_or(self.ece_factor);
         if v.is_finite() && v > 1e-9 { v } else { 1.0 }
+    }
+
+    /// Effective Dynamic Equal Concern Error for upper-limit violations (defaults to SS ECE high).
+    pub fn effective_dyn_ece_high(&self) -> f64 {
+        let v = self.dyn_ece_high.unwrap_or_else(|| self.effective_ece_high());
+        if v.is_finite() && v > 1e-9 { v } else { self.effective_ece_high() }
+    }
+
+    /// Effective Dynamic Equal Concern Error for lower-limit violations (defaults to SS ECE low).
+    pub fn effective_dyn_ece_low(&self) -> f64 {
+        let v = self.dyn_ece_low.unwrap_or_else(|| self.effective_ece_low());
+        if v.is_finite() && v > 1e-9 { v } else { self.effective_ece_low() }
+    }
+
+    /// Effective High-limit priority rank (1 = highest).
+    pub fn effective_rank_high(&self) -> u32 {
+        self.rank.max(1)
+    }
+
+    /// Effective Low-limit priority rank (defaults to High-limit rank).
+    pub fn effective_rank_low(&self) -> u32 {
+        self.rank_low.unwrap_or(self.rank).max(1)
     }
 }
 
@@ -194,6 +432,20 @@ pub struct MvConfig {
     pub units: String,
     pub weight_r: f64,
     pub max_move: f64,
+    /// Optional Steady-State move travel limit from current MV (0.0 = unlimited within [low, high]).
+    #[serde(default)]
+    pub max_ss_move: f64,
+    /// Minimum move resolution / deadband (0.0 = off; prevents tiny valve-dither moves).
+    #[serde(default)]
+    pub min_move: f64,
+    /// PV–SP windup / stuck-valve tracking tolerance (0.0 = off).
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub mv_pv_tol: f64,
+    #[serde(default)]
+    pub validity_low: Option<f64>,
+    #[serde(default)]
+    pub validity_high: Option<f64>,
     #[serde(default)]
     pub optimization_mode: MvOptimizationMode,
     #[serde(default)]
@@ -239,6 +491,10 @@ pub struct DvConfig {
     pub name: String,
     pub description: String,
     pub units: String,
+    #[serde(default)]
+    pub validity_low: Option<f64>,
+    #[serde(default)]
+    pub validity_high: Option<f64>,
     pub limits: DvLimits,
     pub node_ids: DvNodes,
 }
