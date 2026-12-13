@@ -13,6 +13,7 @@ use crate::project::{
 };
 use crate::sysid::run_identification_case_with_progress;
 use crate::theme::ThemeTokens;
+use crate::ui::{num_f64, num_usize};
 use crate::vector_ops::compute_stats;
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -50,6 +51,7 @@ impl CaseSubTab {
 }
 
 pub struct ActiveIdJob {
+    pub controller_idx: usize,
     pub case_idx: usize,
     pub progress: Arc<Mutex<(usize, usize, String)>>,
     pub rx: mpsc::Receiver<Result<Vec<CaseCvBankResult>, String>>,
@@ -77,6 +79,7 @@ pub struct CasesTabState {
     pub show_plot_legends: bool,
     pub shared_y_scale: bool,
     pub scale_by_typical_move: bool,
+    pub show_all_dependents_matrix: bool,
     pub unlock_fit_zoom: bool,
 }
 
@@ -99,10 +102,12 @@ impl CasesTabState {
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
         match job.rx.try_recv() {
             Ok(res) => {
+                let controller_idx = job.controller_idx;
                 let case_idx = job.case_idx;
                 self.active_job = None;
-                if case_idx < project.cases.len() {
-                    let case = &mut project.cases[case_idx];
+                if let Some(ctrl) = project.controllers.get_mut(controller_idx) {
+                if case_idx < ctrl.cases.len() {
+                    let case = &mut ctrl.cases[case_idx];
                     match res {
                         Ok(bank) => {
                             let total_cands: usize = bank.iter().map(|b| b.candidates.len()).sum();
@@ -118,18 +123,21 @@ impl CasesTabState {
                                 avg_best_r2
                             );
                             case.results = bank;
-                            self.selected_result_cv = 0;
-                            if matches!(
-                                self.sub_tab,
-                                CaseSubTab::Variables | CaseSubTab::Trials | CaseSubTab::Constraints
-                            ) {
-                                self.sub_tab = CaseSubTab::Models;
+                            if controller_idx == project.active_controller_idx() {
+                                self.selected_result_cv = 0;
+                                if matches!(
+                                    self.sub_tab,
+                                    CaseSubTab::Variables | CaseSubTab::Trials | CaseSubTab::Constraints
+                                ) {
+                                    self.sub_tab = CaseSubTab::Models;
+                                }
                             }
                         }
                         Err(e) => {
                             case.last_status = format!("Identification error: {}", e);
                         }
                     }
+                }
                 }
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -158,6 +166,7 @@ impl Default for CasesTabState {
             show_plot_legends: false,
             shared_y_scale: true,
             scale_by_typical_move: false,
+            show_all_dependents_matrix: true,
             unlock_fit_zoom: false,
         }
     }
@@ -179,7 +188,7 @@ pub fn show(
     state: &mut CasesTabState,
     tokens: &ThemeTokens,
 ) {
-    if project.cases.is_empty() {
+    if project.ctrl_mut().cases.is_empty() {
         tokens.card_frame().show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(40.0);
@@ -193,16 +202,16 @@ pub fn show(
         return;
     }
 
-    state.selected_case = state.selected_case.min(project.cases.len() - 1);
+    state.selected_case = state.selected_case.min(project.ctrl_mut().cases.len() - 1);
     let case_idx = state.selected_case;
 
     let trigger_run = std::mem::take(&mut state.pending_run);
     let promote_all = std::mem::take(&mut state.pending_promote_all);
-    let case_folders_snapshot = project.case_folders.clone();
+    let case_folders_snapshot = project.ctrl().case_folders.clone();
 
     // --- Top Clean Single-Row Case Strip ---
     tokens.subcard_block(ui, |ui| {
-        let case = &mut project.cases[case_idx];
+        let case = &mut project.ctrl_mut().cases[case_idx];
 
         ui.horizontal_wrapped(|ui| {
             tokens.section_micro_label(ui, "Case", tokens.accent_cases);
@@ -282,8 +291,8 @@ pub fn show(
     }
 
     if promote_all {
-        let case_name = project.cases[case_idx].name.clone();
-        let banks_clone = project.cases[case_idx].results.clone();
+        let case_name = project.ctrl_mut().cases[case_idx].name.clone();
+        let banks_clone = project.ctrl_mut().cases[case_idx].results.clone();
         let mut count = 0usize;
         let mut skipped_locked = 0usize;
         for bank in &banks_clone {
@@ -305,7 +314,7 @@ pub fn show(
                 }
             }
         }
-        project.cases[case_idx].last_status = if skipped_locked > 0 {
+        project.ctrl_mut().cases[case_idx].last_status = if skipped_locked > 0 {
             format!(
                 "Promoted {} curve(s) from '{}' -> Master Model ({} locked skipped).",
                 count, case_name, skipped_locked
@@ -351,11 +360,12 @@ fn start_case_identification_bg(
     state: &mut CasesTabState,
     ctx: egui::Context,
 ) {
-    let case_clone = project.cases[case_idx].clone();
-    let master_clone = project.master.clone();
+    let controller_idx = project.active_controller_idx();
+    let case_clone = project.ctrl().cases[case_idx].clone();
+    let master_clone = project.ctrl().master.clone();
     let datasets_clone = project.datasets.clone();
 
-    project.cases[case_idx].last_status = "Identifying model bank...".to_string();
+    project.ctrl_mut().cases[case_idx].last_status = "Identifying model bank...".to_string();
 
     let progress = Arc::new(Mutex::new((0usize, 1usize, "Starting identification...".to_string())));
     let progress_bg = Arc::clone(&progress);
@@ -379,6 +389,7 @@ fn start_case_identification_bg(
     });
 
     state.active_job = Some(ActiveIdJob {
+        controller_idx,
         case_idx,
         progress,
         rx,
@@ -400,7 +411,8 @@ fn show_variables_subtab(
     let mut avail_folders: Vec<(String, Vec<String>)> = Vec::new();
     {
         let mut seen = std::collections::HashSet::new();
-        for &di in &project.cases[case_idx].dataset_indices {
+        let ci = project.active_controller_idx();
+        for &di in &project.controllers[ci].cases[case_idx].dataset_indices {
             if let Some(ds) = project.datasets.get(di) {
                 for v in &ds.vectors {
                     if seen.insert(v.name.clone()) {
@@ -449,7 +461,8 @@ fn show_variables_subtab(
                         }
                         ui.end_row();
 
-                        let case = &mut project.cases[case_idx];
+                        let ci = project.active_controller_idx();
+                        let case = &mut project.controllers[ci].cases[case_idx];
                         for (d_i, ds) in project.datasets.iter().enumerate() {
                             let mut selected = case.dataset_indices.contains(&d_i);
                             if ui.checkbox(&mut selected, "").changed() {
@@ -489,7 +502,7 @@ fn show_variables_subtab(
 
         // --- 2. Independents (Inputs / U) Card ---
         tokens.card_block(ui, |ui| {
-            let case = &mut project.cases[case_idx];
+            let case = &mut project.ctrl_mut().cases[case_idx];
             let mut rm_ind: Option<usize> = None;
 
             ui.horizontal_wrapped(|ui| {
@@ -597,7 +610,7 @@ fn show_variables_subtab(
 
         // --- 3. Dependents (Outputs / Y) Card ---
         tokens.card_block(ui, |ui| {
-            let case = &mut project.cases[case_idx];
+            let case = &mut project.ctrl_mut().cases[case_idx];
             let mut rm_dep: Option<usize> = None;
 
             ui.horizontal_wrapped(|ui| {
@@ -772,7 +785,7 @@ fn show_variables_subtab(
                     tokens.info,
                 );
                 ui.add_space(4.0);
-                let case = &mut project.cases[case_idx];
+                let case = &mut project.ctrl_mut().cases[case_idx];
                 egui::Grid::new("tag_map_grid").num_columns(4).spacing([8.0, 4.0]).show(ui, |ui| {
                     for dep in &case.dependents.clone() {
                         ui.label(format!("Dep {}", dep));
@@ -801,7 +814,7 @@ fn show_trials_subtab(
     case_idx: usize,
     tokens: &ThemeTokens,
 ) {
-    let case = &mut project.cases[case_idx];
+    let case = &mut project.ctrl_mut().cases[case_idx];
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         // --- Template Selector Card ---
@@ -888,20 +901,22 @@ fn show_trials_subtab(
 
                         for (idx, tr) in case.subspace_trials.iter_mut().enumerate() {
                             ui.add_enabled(case.run_subspace, egui::Checkbox::new(&mut tr.enabled, ""));
-                            if ui
-                                .add_enabled(
-                                    case.run_subspace,
-                                    egui::DragValue::new(&mut tr.ttss_min).speed(5.0).range(1.0..=1440.0).suffix(" min"),
-                                )
+                            if num_f64(ui, &mut tr.ttss_min)
+                                .width(64.0)
+                                .range(1.0..=1440.0)
+                                .decimals(1)
+                                .suffix("min")
+                                .enabled(case.run_subspace)
+                                .show()
                                 .changed()
                             {
                                 case.trial_template = "Custom".to_string();
                             }
-                            if ui
-                                .add_enabled(
-                                    case.run_subspace,
-                                    egui::DragValue::new(&mut tr.coeffs).speed(5).range(12..=240),
-                                )
+                            if num_usize(ui, &mut tr.coeffs)
+                                .width(54.0)
+                                .range(12..=240)
+                                .enabled(case.run_subspace)
+                                .show()
                                 .changed()
                             {
                                 case.trial_template = "Custom".to_string();
@@ -913,14 +928,16 @@ fn show_trials_subtab(
                                 format!("{:.1} s", dt_s)
                             };
                             ui.label(RichText::new(dt_lbl).monospace().small().color(tokens.teal));
-                            ui.add_enabled(
-                                case.run_subspace,
-                                egui::DragValue::new(&mut tr.oversample).speed(1).range(1..=10),
-                            );
-                            ui.add_enabled(
-                                case.run_subspace,
-                                egui::DragValue::new(&mut tr.max_order).speed(1).range(2..=30),
-                            );
+                            num_usize(ui, &mut tr.oversample)
+                                .width(44.0)
+                                .range(1..=10)
+                                .enabled(case.run_subspace)
+                                .show();
+                            num_usize(ui, &mut tr.max_order)
+                                .width(44.0)
+                                .range(2..=30)
+                                .enabled(case.run_subspace)
+                                .show();
                             if ui.small_button("×").on_hover_text("Remove Subspace trial").clicked() {
                                 rm_sub = Some(idx);
                             }
@@ -973,20 +990,22 @@ fn show_trials_subtab(
 
                         for (idx, tr) in case.fir_trials.iter_mut().enumerate() {
                             ui.add_enabled(case.run_fir, egui::Checkbox::new(&mut tr.enabled, ""));
-                            if ui
-                                .add_enabled(
-                                    case.run_fir,
-                                    egui::DragValue::new(&mut tr.ttss_min).speed(5.0).range(1.0..=1440.0).suffix(" min"),
-                                )
+                            if num_f64(ui, &mut tr.ttss_min)
+                                .width(64.0)
+                                .range(1.0..=1440.0)
+                                .decimals(1)
+                                .suffix("min")
+                                .enabled(case.run_fir)
+                                .show()
                                 .changed()
                             {
                                 case.trial_template = "Custom".to_string();
                             }
-                            if ui
-                                .add_enabled(
-                                    case.run_fir,
-                                    egui::DragValue::new(&mut tr.coeffs).speed(5).range(12..=240),
-                                )
+                            if num_usize(ui, &mut tr.coeffs)
+                                .width(54.0)
+                                .range(12..=240)
+                                .enabled(case.run_fir)
+                                .show()
                                 .changed()
                             {
                                 case.trial_template = "Custom".to_string();
@@ -998,10 +1017,12 @@ fn show_trials_subtab(
                                 format!("{:.1} s", dt_s)
                             };
                             ui.label(RichText::new(dt_lbl).monospace().small().color(tokens.teal));
-                            ui.add_enabled(
-                                case.run_fir,
-                                egui::DragValue::new(&mut tr.smoothing).speed(0.2).range(0.01..=500.0),
-                            );
+                            num_f64(ui, &mut tr.smoothing)
+                                .width(58.0)
+                                .range(0.01..=500.0)
+                                .decimals(2)
+                                .enabled(case.run_fir)
+                                .show();
                             if ui.small_button("×").on_hover_text("Remove FIR trial").clicked() {
                                 rm_fir = Some(idx);
                             }
@@ -1028,7 +1049,7 @@ fn show_constraints_subtab(
 ) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         tokens.card_block(ui, |ui| {
-            let case = &mut project.cases[case_idx];
+            let case = &mut project.ctrl_mut().cases[case_idx];
             let active_con = case.active_constraint_count();
 
             ui.horizontal_wrapped(|ui| {
@@ -1134,7 +1155,7 @@ fn show_models_subtab(
     tokens: &ThemeTokens,
     run_requested: &mut bool,
 ) {
-    if project.cases[case_idx].results.is_empty() {
+    if project.ctrl_mut().cases[case_idx].results.is_empty() {
         tokens.card_block(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(36.0);
@@ -1155,20 +1176,20 @@ fn show_models_subtab(
         return;
     }
 
-    let results_len = project.cases[case_idx].results.len();
+    let results_len = project.ctrl_mut().cases[case_idx].results.len();
     state.selected_result_cv = state.selected_result_cv.min(results_len - 1);
     let sel_cv_slot = state.selected_result_cv;
 
-    let mut promote_selected_cv = false;
+    let mut promote_col_cv: Option<usize> = None;
     let mut sync_master_ttss: Option<f64> = None;
-    let mut single_cell_promote: Option<(usize, Option<bool>)> = None;
+    let mut single_cell_promote: Option<(usize, usize, Option<bool>)> = None;
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         tokens.card_block(ui, |ui| {
             // Dependent selector + overlay & scaling controls
             ui.horizontal_wrapped(|ui| {
                 tokens.section_micro_label(ui, "Dependent", tokens.ok);
-                for (r_i, b) in project.cases[case_idx].results.iter().enumerate() {
+                for (r_i, b) in project.ctrl_mut().cases[case_idx].results.iter().enumerate() {
                     let best_r2 = b.candidates.get(b.selected_candidate).map(|c| c.r2).unwrap_or(0.0);
                     let r2_col = r2_color(best_r2, tokens);
                     ui.selectable_value(
@@ -1176,6 +1197,11 @@ fn show_models_subtab(
                         r_i,
                         RichText::new(format!("{} (R²={:.3})", b.cv_name, best_r2)).color(r2_col),
                     );
+                }
+                if results_len > 1 {
+                    ui.separator();
+                    ui.checkbox(&mut state.show_all_dependents_matrix, "All Dependents Matrix")
+                        .on_hover_text("Display all Dependents as columns (Inputs as rows × Outputs as columns), matching Master Model");
                 }
                 ui.separator();
                 ui.label(RichText::new("OVERLAY:").size(10.0).strong().color(tokens.text_muted));
@@ -1186,18 +1212,18 @@ fn show_models_subtab(
                 ui.checkbox(&mut state.show_master_overlay, "Master");
                 ui.checkbox(&mut state.show_plot_legends, "Legends");
                 ui.separator();
-                ui.checkbox(&mut state.shared_y_scale, "Shared Y-Scale")
-                    .on_hover_text("Use one symmetric ±Y scale across all inputs so dominant gains stand out");
+                ui.checkbox(&mut state.shared_y_scale, "Shared Column Y-Scale")
+                    .on_hover_text("Use one symmetric ±Y scale down each Output column so dominant gains stand out (matches Master Model)");
                 ui.checkbox(&mut state.scale_by_typical_move, "Typical Move")
                     .on_hover_text("Scale curves by Master Model Typical Move (if configured) instead of unit step");
             });
 
             ui.add_space(6.0);
 
-            // Candidate Model Comparison Table
-            let bank = &mut project.cases[case_idx].results[sel_cv_slot];
+            // Candidate Model Comparison Table (for the currently focused Dependent)
+            let master_ttss_min = project.ctrl().master.tss_minutes();
+            let bank = &mut project.ctrl_mut().cases[case_idx].results[sel_cv_slot];
             bank.selected_candidate = bank.selected_candidate.min(bank.candidates.len().saturating_sub(1));
-            let active_cand_idx = bank.selected_candidate;
             let input_names: Vec<String> = bank
                 .candidates
                 .first()
@@ -1206,16 +1232,20 @@ fn show_models_subtab(
 
             tokens.subcard_frame().show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    tokens.section_micro_label(ui, "Candidate Model Comparison (Click to Highlight)", tokens.info);
+                    tokens.section_micro_label(
+                        ui,
+                        &format!("Candidate Model Comparison — {} (Click to Highlight)", bank.cv_name),
+                        tokens.info,
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some(sel) = bank.candidates.get(bank.selected_candidate) {
                             if tokens
                                 .icon_accent_button(ui, Icon::Promote, "Promote Dependent -> Master", tokens.accent_cases)
                                 .clicked()
                             {
-                                promote_selected_cv = true;
+                                promote_col_cv = Some(sel_cv_slot);
                             }
-                            if (sel.ttss_min - project.master.tss_minutes()).abs() > 1.0
+                            if (sel.ttss_min - master_ttss_min).abs() > 1.0
                                 && ui
                                     .button(format!("Set Master TTSS = {:.0}m", sel.ttss_min))
                                     .on_hover_text("Update Master Model TTSS to match this candidate's horizon")
@@ -1326,28 +1356,55 @@ fn show_models_subtab(
 
             ui.add_space(10.0);
 
-            // Overlaid Step-Response Grid (each candidate plotted on its own true `dt_sec` horizon!)
-            let bank_ro = &project.cases[case_idx].results[sel_cv_slot];
-            let sel_cand = &bank_ro.candidates[bank_ro.selected_candidate];
-            let master_ts = project.master.sample_time.max(0.1);
-            let master_mv_curves = project.master.active_mv_curves();
-            let master_dv_curves = project.master.active_dv_curves();
+            // Overlaid Step-Response Matrix (Inputs as Rows × Dependents as Columns — matching Master Model!)
+            let ctrl = project.ctrl();
+            let all_results = &ctrl.cases[case_idx].results;
+            let visible_cv_slots: Vec<usize> = if results_len > 1 && state.show_all_dependents_matrix {
+                (0..results_len).collect()
+            } else {
+                vec![sel_cv_slot]
+            };
+
+            let master_ts = ctrl.master.sample_time.max(0.1);
+            let master_mv_curves = ctrl.master.active_mv_curves();
+            let master_dv_curves = ctrl.master.active_dv_curves();
             let palette = tokens.plot_palette();
 
-            // Helper to fetch Typical Move multiplier per input name
-            let typ_mult = |in_name: &str| -> f64 {
-                if !state.scale_by_typical_move {
-                    return 1.0;
+            // Lookup input metadata (units, Master role, Typical Move)
+            let find_units = |tag: &str| -> String {
+                if let Some(m) = ctrl.master.mvs.iter().find(|m| m.name == tag) {
+                    if !m.units.is_empty() {
+                        return m.units.clone();
+                    }
                 }
-                project
-                    .master
+                if let Some(d) = ctrl.master.dvs.iter().find(|d| d.name == tag) {
+                    if !d.units.is_empty() {
+                        return d.units.clone();
+                    }
+                }
+                if let Some(c) = ctrl.master.cvs.iter().find(|c| c.name == tag) {
+                    if !c.units.is_empty() {
+                        return c.units.clone();
+                    }
+                }
+                for ds in &project.datasets {
+                    if let Some(v) = ds.vectors.iter().find(|v| v.name == tag) {
+                        if !v.units.is_empty() {
+                            return v.units.clone();
+                        }
+                    }
+                }
+                String::new()
+            };
+
+            let typ_val_for = |in_name: &str| -> f64 {
+                ctrl.master
                     .mvs
                     .iter()
                     .find(|m| m.name == in_name)
                     .map(|m| m.typical_move)
                     .or_else(|| {
-                        project
-                            .master
+                        ctrl.master
                             .dvs
                             .iter()
                             .find(|d| d.name == in_name)
@@ -1356,219 +1413,339 @@ fn show_models_subtab(
                     .unwrap_or(1.0)
             };
 
-            // Compute shared symmetric ±Y limit and global max TTSS across visible candidates
-            let mut global_y_peak = 0.0_f64;
-            let mut global_t_max = sel_cand.ttss_min.max(1.0);
-            for (c_idx, cand) in bank_ro.candidates.iter().enumerate() {
-                if c_idx != active_cand_idx && !candidate_visible(cand, state) {
-                    continue;
-                }
-                global_t_max = global_t_max.max(cand.ttss_min);
-                for curve in &cand.curves {
-                    let mult = typ_mult(&curve.input_name);
-                    for &v in &curve.step_curve {
-                        global_y_peak = global_y_peak.max((v * mult).abs());
+            // Precompute per-Dependent-column symmetric ±Y limit and max TTSS (exact match to Master Model!)
+            let mut col_y_lim: Vec<f64> = Vec::with_capacity(visible_cv_slots.len());
+            let mut col_t_max: Vec<f64> = Vec::with_capacity(visible_cv_slots.len());
+            for &cv_slot in &visible_cv_slots {
+                let b = &all_results[cv_slot];
+                let act_c = b.selected_candidate.min(b.candidates.len().saturating_sub(1));
+                let mut y_peak = 0.0_f64;
+                let mut t_max = b.candidates.get(act_c).map(|c| c.ttss_min).unwrap_or(1.0).max(1.0);
+                for (c_idx, cand) in b.candidates.iter().enumerate() {
+                    if c_idx != act_c && !candidate_visible(cand, state) {
+                        continue;
+                    }
+                    t_max = t_max.max(cand.ttss_min);
+                    for curve in &cand.curves {
+                        let mult = if state.scale_by_typical_move { typ_val_for(&curve.input_name) } else { 1.0 };
+                        for &v in &curve.step_curve {
+                            y_peak = y_peak.max((v * mult).abs());
+                        }
                     }
                 }
+                col_y_lim.push(if y_peak > 1e-9 { y_peak * 1.15 } else { 1.0 });
+                col_t_max.push(t_max);
             }
-            let shared_y_lim = if global_y_peak > 1e-9 { global_y_peak * 1.15 } else { 1.0 };
 
+            let focused_cand_lbl = all_results[sel_cv_slot]
+                .candidates
+                .get(all_results[sel_cv_slot].selected_candidate)
+                .map(|c| c.label.as_str())
+                .unwrap_or("—");
             tokens.section_micro_label(
                 ui,
                 &format!(
-                    "Overlaid Step Responses — Highlighted: {}  (Thick Solid = Selected · Dashed = Unconstrained · Dotted = Master)",
-                    sel_cand.label
+                    "Overlaid Step-Response Matrix (Inputs × Outputs) — Highlighted: {}  (Thick Solid = Selected · Dashed = Unconstrained · Dotted = Master)",
+                    focused_cand_lbl
                 ),
                 tokens.accent_master,
             );
             ui.add_space(5.0);
 
-            let n_inputs = sel_cand.curves.len();
+            let n_cols = visible_cv_slots.len();
             let avail_w = ui.available_width().max(320.0);
-            let cols = ((avail_w / 320.0).floor() as usize).clamp(1, 3).min(n_inputs.max(1));
-            let gap = 8.0;
-            let card_outer_w = ((avail_w - gap * ((cols.saturating_sub(1)) as f32)) / (cols as f32)).max(240.0);
-            let plot_w = (card_outer_w - 20.0).max(200.0);
+            let plot_w = if n_cols == 1 {
+                (avail_w - 235.0).clamp(320.0, 520.0)
+            } else if n_cols <= 3 {
+                ((avail_w - 235.0 - 16.0 * (n_cols as f32)) / (n_cols as f32)).clamp(250.0, 360.0)
+            } else {
+                245.0
+            };
+            let plot_h = if n_cols == 1 { 132.0 } else { 122.0 };
+            let n_inputs = input_names.len();
 
-            egui::Grid::new(("case_overlay_grid", case_idx, bank_ro.cv_idx, cols))
-                .spacing([gap, gap])
+            egui::ScrollArea::horizontal()
+                .id_salt(("case_matrix_hscroll", case_idx, n_cols))
                 .show(ui, |ui| {
-                    for (in_i, sel_curve) in sel_cand.curves.iter().enumerate() {
-                        let mult = typ_mult(&sel_curve.input_name);
-                        tokens.subcard_frame().show(ui, |ui| {
-                            ui.set_width(plot_w);
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    let disp_gain = sel_curve.steady_state_gain * mult;
-                                    let gcol = if disp_gain >= 0.0 { tokens.ok } else { tokens.danger };
-                                    let badge = sel_curve.constraint.badge();
-                                    let val_lbl = if state.scale_by_typical_move {
-                                        format!("{:+.4}", disp_gain)
-                                    } else {
-                                        format!("K={:+.4}", disp_gain)
-                                    };
-                                    let hdr = if badge.is_empty() {
-                                        format!("{}  {}", sel_curve.input_name, val_lbl)
-                                    } else {
-                                        format!("{} [{}]  {}", sel_curve.input_name, badge, val_lbl)
-                                    };
-                                    ui.label(RichText::new(hdr).strong().color(gcol));
-                                    let in_master_mv = project.master.mvs.iter().any(|m| m.name == sel_curve.input_name);
-                                    let in_master_dv = project.master.dvs.iter().any(|d| d.name == sel_curve.input_name);
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if in_master_mv || in_master_dv {
-                                            let lbl = if in_master_dv { "Promote (DV)" } else { "Promote (MV)" };
-                                            if ui.small_button(lbl).clicked() {
-                                                single_cell_promote = Some((in_i, None));
-                                            }
-                                        } else {
-                                            if ui
-                                                .small_button("-> DV")
-                                                .on_hover_text("Promote this curve to Master Model as a Disturbance Variable (DV)")
-                                                .clicked()
-                                            {
-                                                single_cell_promote = Some((in_i, Some(true)));
-                                            }
-                                            if ui
-                                                .small_button("-> MV")
-                                                .on_hover_text("Promote this curve to Master Model as a Manipulated Variable (MV)")
-                                                .clicked()
-                                            {
-                                                single_cell_promote = Some((in_i, Some(false)));
-                                            }
+                    egui::Grid::new(("case_overlay_matrix", case_idx, n_cols, state.scale_by_typical_move))
+                        .spacing([8.0, 8.0])
+                        .show(ui, |ui| {
+                            // --- Matrix Header Row (matches Master Model!) ---
+                            ui.label(RichText::new("Input \\ Output").small().strong().color(tokens.text_muted));
+                            ui.label(RichText::new("Typical\nMove").small().strong().color(tokens.warn));
+                            for &cv_slot in &visible_cv_slots {
+                                let b = &all_results[cv_slot];
+                                let act_c = b.selected_candidate.min(b.candidates.len().saturating_sub(1));
+                                let cand_opt = b.candidates.get(act_c);
+                                let best_r2 = cand_opt.map(|c| c.r2).unwrap_or(0.0);
+                                let cand_lbl = cand_opt.map(|c| c.label.as_str()).unwrap_or("—");
+                                let cv_units = find_units(&b.cv_name);
+                                let is_focused = cv_slot == sel_cv_slot;
+
+                                ui.vertical(|ui| {
+                                    ui.set_width(plot_w + 14.0);
+                                    ui.horizontal(|ui| {
+                                        let title_col = if is_focused { tokens.accent_cases } else { tokens.text_primary };
+                                        if ui
+                                            .selectable_label(
+                                                is_focused && n_cols > 1,
+                                                RichText::new(&b.cv_name).strong().color(title_col),
+                                            )
+                                            .on_hover_text("Click to inspect & switch candidates for this Dependent above")
+                                            .clicked()
+                                        {
+                                            state.selected_result_cv = cv_slot;
+                                        }
+                                        ui.label(
+                                            RichText::new(format!("R²={:.3}", best_r2))
+                                                .small()
+                                                .strong()
+                                                .color(r2_color(best_r2, tokens)),
+                                        );
+                                        if n_cols > 1 {
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if ui
+                                                    .small_button("Promote Col")
+                                                    .on_hover_text("Promote all inputs for this Dependent to Master Model")
+                                                    .clicked()
+                                                {
+                                                    promote_col_cv = Some(cv_slot);
+                                                }
+                                            });
                                         }
                                     });
-                                });
-                                ui.add_space(3.0);
-
-                                let existing_curve: Option<&Vec<f64>> = {
-                                    let m_cv = project.master.cvs.iter().position(|c| c.name == bank_ro.cv_name);
-                                    m_cv.and_then(|ci| {
-                                        project
-                                            .master
-                                            .mvs
-                                            .iter()
-                                            .position(|m| m.name == sel_curve.input_name)
-                                            .and_then(|mj| master_mv_curves.get(ci).and_then(|r| r.get(mj)))
-                                            .or_else(|| {
-                                                project
-                                                    .master
-                                                    .dvs
-                                                    .iter()
-                                                    .position(|d| d.name == sel_curve.input_name)
-                                                    .and_then(|md| master_dv_curves.get(ci).and_then(|r| r.get(md)))
-                                            })
-                                    })
-                                };
-
-                                let mut plot = crate::ui::configure_plot(
-                                    Plot::new(("case_overlay_step", case_idx, bank_ro.cv_idx, in_i))
-                                        .height(195.0)
-                                        .width(plot_w)
-                                        .x_axis_label("Time (min)"),
-                                    false,
-                                );
-                                if state.show_plot_legends {
-                                    plot = plot.legend(Legend::default());
-                                }
-
-                                plot.show(ui, |plot_ui| {
-                                    plot_ui.hline(
-                                        HLine::new(0.0)
-                                            .color(tokens.border_strong.gamma_multiply(0.6))
-                                            .style(LineStyle::dotted_dense())
-                                            .width(1.0),
-                                    );
-
-                                    if state.show_master_overlay {
-                                        if let Some(ex) = existing_curve {
-                                            let ex_pts: PlotPoints = ex
-                                                .iter()
-                                                .enumerate()
-                                                .map(|(t, &v)| [(((t + 1) as f64) * master_ts) / 60.0, v * mult])
-                                                .collect();
-                                            plot_ui.line(
-                                                Line::new(ex_pts)
-                                                    .color(tokens.text_muted)
-                                                    .style(LineStyle::dotted_dense())
-                                                    .width(1.6)
-                                                    .name("Master"),
-                                            );
-                                        }
-                                    }
-
-                                    for (c_idx, cand) in bank_ro.candidates.iter().enumerate() {
-                                        if c_idx == active_cand_idx || !candidate_visible(cand, state) {
-                                            continue;
-                                        }
-                                        let Some(curve) = cand.curves.get(in_i) else { continue; };
-                                        let c_dt = if cand.dt_sec > 0.05 { cand.dt_sec } else { master_ts };
-                                        let pts: PlotPoints = curve
-                                            .step_curve
-                                            .iter()
-                                            .enumerate()
-                                            .map(|(t, &v)| [(((t + 1) as f64) * c_dt) / 60.0, v * mult])
-                                            .collect();
-                                        let col = palette[c_idx % palette.len()].gamma_multiply(0.85);
-                                        let mut line = Line::new(pts).color(col).width(1.5).name(&cand.label);
-                                        if !cand.constrained {
-                                            line = line.style(LineStyle::dashed_dense());
-                                        }
-                                        plot_ui.line(line);
-                                    }
-
-                                    let sel_dt = if sel_cand.dt_sec > 0.05 { sel_cand.dt_sec } else { master_ts };
-                                    let sel_pts: PlotPoints = sel_curve
-                                        .step_curve
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(t, &v)| [(((t + 1) as f64) * sel_dt) / 60.0, v * mult])
-                                        .collect();
-                                    let sel_col = match sel_cand.family {
-                                        ModelFamily::Subspace => tokens.info,
-                                        ModelFamily::Fir => tokens.ok,
+                                    let sub = if cv_units.is_empty() {
+                                        cand_lbl.to_string()
+                                    } else {
+                                        format!("{} · {}", cv_units, cand_lbl)
                                     };
-                                    plot_ui.line(
-                                        Line::new(sel_pts)
-                                            .color(sel_col)
-                                            .width(2.8)
-                                            .name(format!("* {}", sel_cand.label)),
-                                    );
-
-                                    if state.shared_y_scale {
-                                        plot_ui.set_plot_bounds(PlotBounds::from_min_max(
-                                            [0.0, -shared_y_lim],
-                                            [global_t_max, shared_y_lim],
-                                        ));
-                                    }
+                                    ui.label(RichText::new(sub).size(10.0).color(tokens.text_muted));
                                 });
-                            });
-                        });
-
-                        if (in_i + 1) % cols == 0 {
+                            }
                             ui.end_row();
-                        }
-                    }
+
+                            // --- Matrix Body Rows: One Row per Independent (Input) ---
+                            for (in_i, in_name) in input_names.iter().enumerate() {
+                                let in_master_mv = ctrl.master.mvs.iter().any(|m| m.name == *in_name);
+                                let in_master_dv = ctrl.master.dvs.iter().any(|d| d.name == *in_name);
+                                let in_units = find_units(in_name);
+                                let typ_m = typ_val_for(in_name);
+                                let mult = if state.scale_by_typical_move { typ_m } else { 1.0 };
+
+                                // Left input header cell (matching Master Model!)
+                                ui.vertical(|ui| {
+                                    ui.set_min_width(126.0);
+                                    let name_col = if in_master_dv { tokens.pink } else { tokens.info };
+                                    ui.label(RichText::new(in_name).strong().color(name_col));
+                                    let role_tag = if in_master_dv {
+                                        "DV"
+                                    } else if in_master_mv {
+                                        "MV"
+                                    } else {
+                                        "Indep"
+                                    };
+                                    let sub = if in_units.is_empty() {
+                                        role_tag.to_string()
+                                    } else {
+                                        format!("{} · {}", role_tag, in_units)
+                                    };
+                                    ui.label(RichText::new(sub).size(10.0).color(tokens.text_muted));
+                                });
+
+                                // Typical Move column
+                                ui.vertical_centered(|ui| {
+                                    ui.set_min_width(50.0);
+                                    let col = if state.scale_by_typical_move { tokens.warn } else { tokens.text_muted };
+                                    ui.label(RichText::new(format!("{:.3}", typ_m)).monospace().small().color(col));
+                                });
+
+                                // One overlaid step-response cell per Dependent column
+                                let is_last_row = in_i + 1 == n_inputs;
+                                for (col_pos, &cv_slot) in visible_cv_slots.iter().enumerate() {
+                                    let b = &all_results[cv_slot];
+                                    let act_c = b.selected_candidate.min(b.candidates.len().saturating_sub(1));
+                                    let Some(sel_cand) = b.candidates.get(act_c) else {
+                                        ui.label("—");
+                                        continue;
+                                    };
+                                    let Some(sel_curve) = sel_cand.curves.get(in_i) else {
+                                        ui.label("—");
+                                        continue;
+                                    };
+                                    let shared_y_lim = col_y_lim[col_pos];
+                                    let global_t_max = col_t_max[col_pos];
+
+                                    tokens.subcard_frame().show(ui, |ui| {
+                                        ui.set_width(plot_w);
+                                        ui.vertical(|ui| {
+                                            ui.horizontal(|ui| {
+                                                let disp_gain = sel_curve.steady_state_gain * mult;
+                                                let gcol = if disp_gain >= 0.0 { tokens.ok } else { tokens.danger };
+                                                let badge = sel_curve.constraint.badge();
+                                                let val_lbl = if state.scale_by_typical_move {
+                                                    format!("{:+.4}", disp_gain)
+                                                } else {
+                                                    format!("K={:+.4}", disp_gain)
+                                                };
+                                                let hdr = if badge.is_empty() {
+                                                    val_lbl
+                                                } else {
+                                                    format!("[{}] {}", badge, val_lbl)
+                                                };
+                                                ui.label(RichText::new(hdr).small().monospace().strong().color(gcol));
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    if in_master_mv || in_master_dv {
+                                                        let lbl = if in_master_dv { "Promote (DV)" } else { "Promote (MV)" };
+                                                        if ui.small_button(lbl).clicked() {
+                                                            single_cell_promote = Some((cv_slot, in_i, None));
+                                                        }
+                                                    } else {
+                                                        if ui
+                                                            .small_button("-> DV")
+                                                            .on_hover_text("Promote this curve to Master Model as a Disturbance Variable (DV)")
+                                                            .clicked()
+                                                        {
+                                                            single_cell_promote = Some((cv_slot, in_i, Some(true)));
+                                                        }
+                                                        if ui
+                                                            .small_button("-> MV")
+                                                            .on_hover_text("Promote this curve to Master Model as a Manipulated Variable (MV)")
+                                                            .clicked()
+                                                        {
+                                                            single_cell_promote = Some((cv_slot, in_i, Some(false)));
+                                                        }
+                                                    }
+                                                });
+                                            });
+                                            ui.add_space(2.0);
+
+                                            let existing_curve: Option<&Vec<f64>> = {
+                                                let m_cv = ctrl.master.cvs.iter().position(|c| c.name == b.cv_name);
+                                                m_cv.and_then(|ci| {
+                                                    ctrl.master
+                                                        .mvs
+                                                        .iter()
+                                                        .position(|m| m.name == sel_curve.input_name)
+                                                        .and_then(|mj| master_mv_curves.get(ci).and_then(|r| r.get(mj)))
+                                                        .or_else(|| {
+                                                            ctrl.master
+                                                                .dvs
+                                                                .iter()
+                                                                .position(|d| d.name == sel_curve.input_name)
+                                                                .and_then(|md| master_dv_curves.get(ci).and_then(|r| r.get(md)))
+                                                        })
+                                                })
+                                            };
+
+                                            let mut plot_builder = Plot::new(("case_overlay_step", case_idx, b.cv_idx, in_i))
+                                                .height(plot_h)
+                                                .width(plot_w);
+                                            if is_last_row {
+                                                plot_builder = plot_builder.x_axis_label("Time (min)");
+                                            }
+                                            let mut plot = crate::ui::configure_plot(plot_builder, false);
+                                            if state.show_plot_legends {
+                                                plot = plot.legend(Legend::default());
+                                            }
+
+                                            plot.show(ui, |plot_ui| {
+                                                plot_ui.hline(
+                                                    HLine::new(0.0)
+                                                        .color(tokens.border_strong.gamma_multiply(0.6))
+                                                        .style(LineStyle::dotted_dense())
+                                                        .width(1.0),
+                                                );
+
+                                                if state.show_master_overlay {
+                                                    if let Some(ex) = existing_curve {
+                                                        let ex_pts: PlotPoints = ex
+                                                            .iter()
+                                                            .enumerate()
+                                                            .map(|(t, &v)| [(((t + 1) as f64) * master_ts) / 60.0, v * mult])
+                                                            .collect();
+                                                        plot_ui.line(
+                                                            Line::new(ex_pts)
+                                                                .color(tokens.text_muted)
+                                                                .style(LineStyle::dotted_dense())
+                                                                .width(1.6)
+                                                                .name("Master"),
+                                                        );
+                                                    }
+                                                }
+
+                                                for (c_idx, cand) in b.candidates.iter().enumerate() {
+                                                    if c_idx == act_c || !candidate_visible(cand, state) {
+                                                        continue;
+                                                    }
+                                                    let Some(curve) = cand.curves.get(in_i) else { continue; };
+                                                    let c_dt = if cand.dt_sec > 0.05 { cand.dt_sec } else { master_ts };
+                                                    let pts: PlotPoints = curve
+                                                        .step_curve
+                                                        .iter()
+                                                        .enumerate()
+                                                        .map(|(t, &v)| [(((t + 1) as f64) * c_dt) / 60.0, v * mult])
+                                                        .collect();
+                                                    let col = palette[c_idx % palette.len()].gamma_multiply(0.85);
+                                                    let mut line = Line::new(pts).color(col).width(1.5).name(&cand.label);
+                                                    if !cand.constrained {
+                                                        line = line.style(LineStyle::dashed_dense());
+                                                    }
+                                                    plot_ui.line(line);
+                                                }
+
+                                                let sel_dt = if sel_cand.dt_sec > 0.05 { sel_cand.dt_sec } else { master_ts };
+                                                let sel_pts: PlotPoints = sel_curve
+                                                    .step_curve
+                                                    .iter()
+                                                    .enumerate()
+                                                    .map(|(t, &v)| [(((t + 1) as f64) * sel_dt) / 60.0, v * mult])
+                                                    .collect();
+                                                let sel_col = match sel_cand.family {
+                                                    ModelFamily::Subspace => tokens.info,
+                                                    ModelFamily::Fir => tokens.ok,
+                                                };
+                                                plot_ui.line(
+                                                    Line::new(sel_pts)
+                                                        .color(sel_col)
+                                                        .width(2.6)
+                                                        .name(format!("* {}", sel_cand.label)),
+                                                );
+
+                                                if state.shared_y_scale {
+                                                    plot_ui.set_plot_bounds(PlotBounds::from_min_max(
+                                                        [0.0, -shared_y_lim],
+                                                        [global_t_max, shared_y_lim],
+                                                    ));
+                                                }
+                                            });
+                                        });
+                                    });
+                                }
+                                ui.end_row();
+                            }
+                        });
                 });
         });
     });
 
     // Apply deferred mutations after immutable borrows finish
     if let Some(new_ttss) = sync_master_ttss {
-        let cur_ts = project.master.sample_time;
-        project.master.set_timing(cur_ts, new_ttss);
+        let cur_ts = project.ctrl().master.sample_time;
+        project.ctrl_mut().master.set_timing(cur_ts, new_ttss);
         project.sync_all();
-        project.cases[case_idx].last_status = format!(
+        let (ttss_m, p_h, ts_s) = {
+            let m = &project.ctrl().master;
+            (m.tss_minutes(), m.prediction_horizon, m.sample_time)
+        };
+        project.ctrl_mut().cases[case_idx].last_status = format!(
             "Updated Master Model TTSS = {:.0} min (P = {} at Ts = {:.0}s).",
-            project.master.tss_minutes(),
-            project.master.prediction_horizon,
-            project.master.sample_time
+            ttss_m, p_h, ts_s
         );
     }
 
-    if promote_selected_cv {
-        let case_name = project.cases[case_idx].name.clone();
-        let bank = project.cases[case_idx].results[sel_cv_slot].clone();
+    if let Some(cv_slot) = promote_col_cv {
+        let case_name = project.ctrl_mut().cases[case_idx].name.clone();
+        let bank = project.ctrl_mut().cases[case_idx].results[cv_slot].clone();
         if let Some(cand) = bank.candidates.get(bank.selected_candidate) {
             for curve in &cand.curves {
                 project.promote_curve_to_master_by_name(
@@ -1581,7 +1758,7 @@ fn show_models_subtab(
                     None,
                 );
             }
-            project.cases[case_idx].last_status = format!(
+            project.ctrl_mut().cases[case_idx].last_status = format!(
                 "Promoted {} ({} curves) from '{}' -> Master Model.",
                 bank.cv_name,
                 cand.curves.len(),
@@ -1590,9 +1767,9 @@ fn show_models_subtab(
         }
     }
 
-    if let Some((in_i, as_dv)) = single_cell_promote {
-        let case_name = project.cases[case_idx].name.clone();
-        let bank = project.cases[case_idx].results[sel_cv_slot].clone();
+    if let Some((cv_slot, in_i, as_dv)) = single_cell_promote {
+        let case_name = project.ctrl_mut().cases[case_idx].name.clone();
+        let bank = project.ctrl_mut().cases[case_idx].results[cv_slot].clone();
         if let Some(cand) = bank.candidates.get(bank.selected_candidate) {
             if let Some(curve) = cand.curves.get(in_i) {
                 project.promote_curve_to_master_by_name(
@@ -1604,7 +1781,7 @@ fn show_models_subtab(
                     cand.dt_sec,
                     as_dv,
                 );
-                project.cases[case_idx].last_status = format!(
+                project.ctrl_mut().cases[case_idx].last_status = format!(
                     "Promoted {} <- {} ({}) -> Master Model.",
                     bank.cv_name, curve.input_name, cand.label
                 );
@@ -1624,7 +1801,7 @@ fn show_predict_subtab(
     tokens: &ThemeTokens,
     run_requested: &mut bool,
 ) {
-    if project.cases[case_idx].results.is_empty() {
+    if project.ctrl_mut().cases[case_idx].results.is_empty() {
         tokens.card_block(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(36.0);
@@ -1639,7 +1816,7 @@ fn show_predict_subtab(
         return;
     }
 
-    let results_len = project.cases[case_idx].results.len();
+    let results_len = project.ctrl_mut().cases[case_idx].results.len();
     state.selected_result_cv = state.selected_result_cv.min(results_len - 1);
     let sel_cv_slot = state.selected_result_cv;
 
@@ -1647,7 +1824,7 @@ fn show_predict_subtab(
         tokens.card_block(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 tokens.section_micro_label(ui, "Validation Predict", tokens.ok);
-                for (r_i, b) in project.cases[case_idx].results.iter().enumerate() {
+                for (r_i, b) in project.ctrl_mut().cases[case_idx].results.iter().enumerate() {
                     let best_r2 = b.candidates.get(b.selected_candidate).map(|c| c.r2).unwrap_or(0.0);
                     ui.selectable_value(
                         &mut state.selected_result_cv,
@@ -1658,7 +1835,7 @@ fn show_predict_subtab(
                 }
                 ui.separator();
 
-                let bank = &mut project.cases[case_idx].results[sel_cv_slot];
+                let bank = &mut project.ctrl_mut().cases[case_idx].results[sel_cv_slot];
                 bank.selected_candidate = bank.selected_candidate.min(bank.candidates.len().saturating_sub(1));
                 let sel_lbl = bank.candidates[bank.selected_candidate].label.clone();
                 ui.label(RichText::new("Model:").small().color(tokens.text_secondary));
@@ -1678,7 +1855,7 @@ fn show_predict_subtab(
 
             ui.add_space(6.0);
 
-            let bank_ro = &project.cases[case_idx].results[sel_cv_slot];
+            let bank_ro = &project.ctrl_mut().cases[case_idx].results[sel_cv_slot];
             let sel_cand = &bank_ro.candidates[bank_ro.selected_candidate];
             let epoch0 = sel_cand.start_epoch_sec;
 

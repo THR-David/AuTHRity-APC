@@ -27,8 +27,9 @@ use theme::{ThemePreset, ThemeTokens};
 use ui::{
     cases_tab::{CaseSubTab, CasesTabState},
     datasets_tab::DatasetsTabState,
-    deploy_tab::DeployTabState,
+    deploy_tab::{DeploySubTab, DeployTabState},
     matrix::MatrixTabState,
+    opt_tab::{OptSubTab, OptTabState},
     sim_tab::SimTabState,
 };
 
@@ -40,10 +41,12 @@ enum SidebarSection {
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum ActiveView {
+    Welcome,
     Datasets,
     MasterVariables,
     MasterMatrix,
     CaseWorkbench,
+    Optimization,
     Simulator,
     Deploy,
 }
@@ -51,9 +54,11 @@ enum ActiveView {
 impl ActiveView {
     fn accent(&self, tokens: &ThemeTokens) -> egui::Color32 {
         match self {
+            ActiveView::Welcome => tokens.accent_primary,
             ActiveView::Datasets => tokens.accent_datasets,
             ActiveView::MasterVariables | ActiveView::MasterMatrix => tokens.accent_master,
             ActiveView::CaseWorkbench => tokens.accent_cases,
+            ActiveView::Optimization => tokens.warn,
             ActiveView::Simulator => tokens.accent_sim,
             ActiveView::Deploy => tokens.accent_deploy,
         }
@@ -61,11 +66,13 @@ impl ActiveView {
 
     fn breadcrumb(&self) -> &'static str {
         match self {
+            ActiveView::Welcome => "START  /  New Project, Open Project & Recent Projects",
             ActiveView::Datasets => "DATASETS & VECTORS  /  Historian, Formulas & Slice Editor",
-            ActiveView::MasterVariables => "CONTROLLER  /  Master Variables, Rank, ECE & LP Economics",
+            ActiveView::MasterVariables => "CONTROLLER  /  Master Variables, Limits, Ramps & Watchdog",
             ActiveView::MasterMatrix => "CONTROLLER  /  Master Step-Response Matrix & RGA Conditioning",
             ActiveView::CaseWorkbench => "CONTROLLER  /  MISO Identification Case Workbench",
-            ActiveView::Simulator => "VERIFY  /  In-Process Closed-Loop Clarabel DMC Simulator",
+            ActiveView::Optimization => "OPTIMIZATION  /  Objectives, Priority Ladder & Live Steady-State Simulator",
+            ActiveView::Simulator => "SIMULATION  /  Closed-Loop Clarabel DMC Simulator & Dynamic Tuning",
             ActiveView::Deploy => "DEPLOY  /  UnifiedModel JSON, Pure-RCAS YAML & Live Push",
         }
     }
@@ -82,6 +89,7 @@ enum SidebarClipboard {
 enum RenameTarget {
     Dataset(usize),
     VectorList(usize, usize),
+    Controller(usize),
     Case(usize),
     CaseFolder(usize),
 }
@@ -101,6 +109,7 @@ struct ModelStudioApp {
     datasets_state: DatasetsTabState,
     matrix_state: MatrixTabState,
     cases_state: CasesTabState,
+    opt_state: OptTabState,
     sim_state: SimTabState,
     deploy_state: DeployTabState,
     project_status: String,
@@ -124,7 +133,7 @@ impl Default for ModelStudioApp {
             project: StudioProject::new_blank(),
             current_project_path: None,
             prefs,
-            active_view: ActiveView::Datasets,
+            active_view: ActiveView::Welcome,
             sidebar_section: SidebarSection::Datasets,
             theme_preset,
             theme_applied: None,
@@ -134,6 +143,7 @@ impl Default for ModelStudioApp {
             datasets_state: DatasetsTabState::default(),
             matrix_state: MatrixTabState::default(),
             cases_state: CasesTabState::default(),
+            opt_state: OptTabState::default(),
             sim_state: SimTabState::default(),
             deploy_state: DeployTabState::default(),
             project_status: "Ready".to_string(),
@@ -156,6 +166,7 @@ impl ModelStudioApp {
         self.datasets_state = DatasetsTabState::default();
         self.matrix_state = MatrixTabState::default();
         self.cases_state = CasesTabState::default();
+        self.opt_state = OptTabState::default();
         self.sim_state = SimTabState::default();
         self.collapsed_datasets.clear();
         self.expanded_all_vectors = HashSet::from([0]);
@@ -184,9 +195,20 @@ impl ModelStudioApp {
                 self.datasets_state.mark_draft_start = None;
                 self.datasets_state.reset_x_next = true;
                 self.cases_state.selected_case = 0;
+                self.opt_state = OptTabState::default();
+                self.sim_state.reset_for_controller_switch();
                 self.collapsed_datasets.clear();
                 self.expanded_all_vectors = HashSet::from([0]);
                 self.expanded_folders.clear();
+                if self.active_view == ActiveView::Welcome {
+                    if self.project.datasets.is_empty() && !self.project.ctrl().master.cvs.is_empty() {
+                        self.active_view = ActiveView::MasterMatrix;
+                        self.sidebar_section = SidebarSection::Controller;
+                    } else {
+                        self.active_view = ActiveView::Datasets;
+                        self.sidebar_section = SidebarSection::Datasets;
+                    }
+                }
                 self.project_status = format!("Opened {}", path.display());
             }
             Err(e) => self.project_status = format!("Open error: {}", e),
@@ -243,25 +265,271 @@ impl ModelStudioApp {
     }
 
     fn create_new_case_in_folder(&mut self, folder: String) {
-        let idx = self.project.cases.len() + 1;
-        let mut new_case = IdCase::new(
-            format!("Case_{}", idx),
-            &self.project.master,
-            self.project.datasets.len(),
-        );
+        let ds_count = self.project.datasets.len();
+        let ctrl = self.project.ctrl_mut();
+        let idx = ctrl.cases.len() + 1;
+        let mut new_case = IdCase::new(format!("Case_{}", idx), &ctrl.master, ds_count);
         new_case.folder = folder;
-        self.project.cases.push(new_case);
-        self.cases_state.selected_case = self.project.cases.len() - 1;
+        ctrl.cases.push(new_case);
+        self.cases_state.selected_case = ctrl.cases.len() - 1;
         self.cases_state.sub_tab = CaseSubTab::Variables;
         self.active_view = ActiveView::CaseWorkbench;
         self.sidebar_section = SidebarSection::Controller;
         self.project_status = format!("Created empty case Case_{}", idx);
     }
 
+    fn switch_active_controller(&mut self, idx: usize) {
+        if idx >= self.project.controllers.len() {
+            return;
+        }
+        if self.project.active_controller != idx {
+            self.project.active_controller = idx;
+            self.cases_state.selected_case = 0;
+            self.cases_state.selected_result_cv = 0;
+            self.matrix_state.selected_cell = None;
+            self.matrix_state.workbench_open = false;
+            self.sim_state.reset_for_controller_switch();
+            self.opt_state.last_sim = None;
+            if self.active_view == ActiveView::CaseWorkbench && self.project.ctrl().cases.is_empty() {
+                self.active_view = ActiveView::MasterMatrix;
+            }
+            self.project_status = format!("Switched to controller '{}'", self.project.ctrl().master.name);
+        }
+    }
+
     fn set_theme(&mut self, preset: ThemePreset) {
         self.theme_preset = preset;
         self.prefs.theme_name = preset.label().to_string();
         self.prefs.save();
+    }
+
+    fn show_welcome_page(&mut self, ui: &mut egui::Ui, tokens: &ThemeTokens) {
+        let mut open_recent: Option<PathBuf> = None;
+        let mut remove_recent: Option<String> = None;
+        let mut clear_recent = false;
+        let mut trigger_new = false;
+        let mut trigger_open = false;
+        let mut trigger_import_file = false;
+        let mut trigger_questdb = false;
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let avail_w = ui.available_width();
+            let content_w = 720.0_f32.min((avail_w - 24.0).max(360.0));
+            let side_pad = ((avail_w - content_w) * 0.5).max(0.0);
+
+            ui.add_space(44.0);
+            ui.horizontal(|ui| {
+                ui.add_space(side_pad);
+                ui.vertical(|ui| {
+                    ui.set_width(content_w);
+
+                    // Header
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("AuTHRity Model Studio")
+                                .size(22.0)
+                                .strong()
+                                .color(tokens.text_primary),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Multivariable DMC Modeling, Identification & Simulation Workbench")
+                                .size(12.5)
+                                .color(tokens.text_secondary),
+                        );
+                    });
+
+                    ui.add_space(24.0);
+
+                    // Top 2 Equal Action Cards: New Project | Open Project
+                    ui.columns(2, |cols| {
+                        tokens.card_block(&mut cols[0], |ui| {
+                            ui.vertical(|ui| {
+                                tokens.section_micro_label(ui, "START FRESH", tokens.accent_primary);
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("New Project")
+                                        .size(15.0)
+                                        .strong()
+                                        .color(tokens.text_primary),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Create a blank APC project (Ts = 60s, 180 min TTSS) ready for plant datasets, identification cases, and Master Model.",
+                                    )
+                                    .small()
+                                    .color(tokens.text_muted),
+                                );
+                                ui.add_space(10.0);
+                                if tokens
+                                    .icon_accent_button(ui, Icon::Plus, "New Project", tokens.accent_primary)
+                                    .clicked()
+                                {
+                                    trigger_new = true;
+                                }
+                            });
+                        });
+
+                        tokens.card_block(&mut cols[1], |ui| {
+                            ui.vertical(|ui| {
+                                tokens.section_micro_label(ui, "RESUME WORK", tokens.teal);
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("Open Project")
+                                        .size(15.0)
+                                        .strong()
+                                        .color(tokens.text_primary),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Open an existing AuTHRity Model Studio project (.amsp) with all datasets, edits, cases, and Master Model.",
+                                    )
+                                    .small()
+                                    .color(tokens.text_muted),
+                                );
+                                ui.add_space(10.0);
+                                if tokens
+                                    .icon_accent_button(ui, Icon::FolderOpen, "Open Project...", tokens.teal)
+                                    .clicked()
+                                {
+                                    trigger_open = true;
+                                }
+                            });
+                        });
+                    });
+
+                    ui.add_space(14.0);
+
+                    // Recent Projects Card
+                    tokens.card_block(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            tokens.section_micro_label(ui, "RECENT PROJECTS", tokens.accent_master);
+                            if !self.prefs.recent_projects.is_empty() {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("Clear List").clicked() {
+                                        clear_recent = true;
+                                    }
+                                });
+                            }
+                        });
+                        ui.add_space(6.0);
+
+                        if self.prefs.recent_projects.is_empty() {
+                            ui.label(
+                                RichText::new("No recent projects yet. Start a New Project or Open an existing .amsp file above.")
+                                    .small()
+                                    .color(tokens.text_muted),
+                            );
+                        } else {
+                            for p_str in &self.prefs.recent_projects {
+                                let path = Path::new(p_str);
+                                let exists = path.exists();
+                                let file_name = path
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or(p_str);
+                                let parent_dir = path
+                                    .parent()
+                                    .map(|p| p.to_string_lossy().to_string())
+                                    .unwrap_or_default();
+
+                                tokens.subcard_block(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let name_col = if exists {
+                                            tokens.text_primary
+                                        } else {
+                                            tokens.text_muted
+                                        };
+                                        let btn_txt = if exists {
+                                            RichText::new(file_name).strong().color(name_col)
+                                        } else {
+                                            RichText::new(format!("{} (missing)", file_name))
+                                                .strikethrough()
+                                                .color(tokens.danger)
+                                        };
+                                        if ui
+                                            .add_enabled(exists, egui::Button::new(btn_txt).frame(false))
+                                            .on_hover_text(p_str)
+                                            .clicked()
+                                        {
+                                            open_recent = Some(path.to_path_buf());
+                                        }
+                                        ui.label(
+                                            RichText::new(parent_dir)
+                                                .small()
+                                                .color(tokens.text_muted),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .small_button("×")
+                                                    .on_hover_text("Remove from recent list")
+                                                    .clicked()
+                                                {
+                                                    remove_recent = Some(p_str.clone());
+                                                }
+                                                if exists && ui.small_button("Open").clicked() {
+                                                    open_recent = Some(path.to_path_buf());
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                                ui.add_space(4.0);
+                            }
+                        }
+                    });
+
+                    ui.add_space(12.0);
+
+                    // Subtle quick-data links at bottom
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Or jump straight into data:")
+                                .small()
+                                .color(tokens.text_muted),
+                        );
+                        if ui.small_button("Import .CLC / .CSV...").clicked() {
+                            trigger_import_file = true;
+                        }
+                        if ui.small_button("Connect QuestDB...").clicked() {
+                            trigger_questdb = true;
+                        }
+                    });
+                });
+            });
+        });
+
+        if trigger_new {
+            self.new_project();
+        } else if trigger_open {
+            self.open_project_dialog();
+        } else if let Some(path) = open_recent {
+            self.open_project_path(&path);
+        } else if trigger_import_file {
+            self.active_view = ActiveView::Datasets;
+            self.sidebar_section = SidebarSection::Datasets;
+            if self.datasets_state.trigger_import_file(&mut self.project) {
+                self.expanded_all_vectors
+                    .insert(self.datasets_state.selected_dataset);
+            }
+            self.project_status = self.datasets_state.status.clone();
+        } else if trigger_questdb {
+            self.active_view = ActiveView::Datasets;
+            self.sidebar_section = SidebarSection::Datasets;
+            self.datasets_state.show_questdb = true;
+        }
+
+        if clear_recent {
+            self.prefs.recent_projects.clear();
+            self.prefs.save();
+        } else if let Some(rem) = remove_recent {
+            self.prefs.recent_projects.retain(|p| p != &rem);
+            self.prefs.save();
+        }
     }
 }
 
@@ -298,8 +566,6 @@ impl eframe::App for ModelStudioApp {
         } else if k_sidebar {
             self.show_sidebar = !self.show_sidebar;
         }
-
-        let active_accent = self.active_view.accent(&tokens);
 
         // =====================================================================
         // 1. TOP APPLICATION MENU BAR (File / Edit / View / Tools / Help)
@@ -371,6 +637,11 @@ impl eframe::App for ModelStudioApp {
                             }
                         });
 
+                        if ui.button("Start Page").clicked() {
+                            self.active_view = ActiveView::Welcome;
+                            ui.close_menu();
+                        }
+
                         ui.separator();
 
                         if ui.button("Save Project\tCtrl+S").clicked() {
@@ -401,12 +672,17 @@ impl eframe::App for ModelStudioApp {
                             ui.close_menu();
                         }
                         if ui.button("Export Master Model JSON...").clicked() {
-                            self.deploy_state.trigger_save_json(&self.project.master);
+                            self.deploy_state.trigger_save_json(&self.project.ctrl().master);
                             self.project_status = self.deploy_state.status_message.clone();
                             ui.close_menu();
                         }
                         if ui.button("Export OPC UA YAML (Pure RCAS)...").clicked() {
-                            self.deploy_state.trigger_save_yaml(&self.project.master);
+                            self.deploy_state.trigger_save_yaml(&self.project.ctrl().master);
+                            self.project_status = self.deploy_state.status_message.clone();
+                            ui.close_menu();
+                        }
+                        if ui.button("Export DCS IO List (.csv)...").clicked() {
+                            self.deploy_state.trigger_save_io_csv(&self.project.ctrl().master);
                             self.project_status = self.deploy_state.status_message.clone();
                             ui.close_menu();
                         }
@@ -543,223 +819,7 @@ impl eframe::App for ModelStudioApp {
             });
 
         // =====================================================================
-        // 2. CONTEXTUAL COMMAND RIBBON (Dynamic Commands for Active Workspace)
-        // =====================================================================
-        egui::TopBottomPanel::top("solid_ribbon")
-            .frame(
-                Frame::new()
-                    .fill(tokens.ribbon_bg)
-                    .inner_margin(Margin::symmetric(10, 5)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    match self.active_view {
-                        ActiveView::Datasets => {
-                            if !self.project.datasets.is_empty() {
-                                if tokens
-                                    .icon_accent_button(ui, Icon::Formula, "Calculated Vector...", tokens.teal)
-                                    .clicked()
-                                {
-                                    self.datasets_state.open_create_calc_modal();
-                                }
-                            } else {
-                                ui.label(
-                                    RichText::new("Use File -> Import or '+ Add' in Project Browser to load plant data.")
-                                        .small()
-                                        .color(tokens.text_muted),
-                                );
-                            }
-                        }
-                        ActiveView::MasterVariables => {
-                            if ui.button("+ Add CV").clicked() {
-                                let idx = self.project.master.cvs.len() + 1;
-                                self.project.master.cvs.push(StudioCv::new(idx));
-                                self.project.sync_all();
-                            }
-                            if ui.button("+ Add MV").clicked() {
-                                let idx = self.project.master.mvs.len() + 1;
-                                self.project.master.mvs.push(StudioMv::new(idx));
-                                self.project.sync_all();
-                            }
-                            if ui.button("+ Add DV").clicked() {
-                                let idx = self.project.master.dvs.len() + 1;
-                                self.project.master.dvs.push(StudioDv::new(idx));
-                                self.project.sync_all();
-                            }
-                        }
-                        ActiveView::MasterMatrix => {
-                            tokens.toggle_button(
-                                ui,
-                                &mut self.matrix_state.show_diagnostics,
-                                "RGA & Conditioning",
-                                tokens.warn,
-                            );
-                            let locked_cnt: usize = self
-                                .project
-                                .master
-                                .mv_cell_meta
-                                .iter()
-                                .flatten()
-                                .chain(self.project.master.dv_cell_meta.iter().flatten())
-                                .filter(|m| m.locked)
-                                .count();
-                            if locked_cnt > 0
-                                && ui
-                                    .button(format!("Unlock All ({})", locked_cnt))
-                                    .on_hover_text("Unlock all protected Master Model cells")
-                                    .clicked()
-                            {
-                                for m in self.project.master.mv_cell_meta.iter_mut().flatten() {
-                                    m.locked = false;
-                                }
-                                for m in self.project.master.dv_cell_meta.iter_mut().flatten() {
-                                    m.locked = false;
-                                }
-                            }
-                            if tokens
-                                .icon_small_button(ui, Icon::Deploy, tokens.accent_deploy)
-                                .on_hover_text("Open Deployment & JSON Export")
-                                .clicked()
-                            {
-                                self.active_view = ActiveView::Deploy;
-                            }
-                        }
-                        ActiveView::CaseWorkbench => {
-                            // DMC3-inspired Case Sub-Views: Variables | Parameter Trials | Constraints | Models | Predict
-                            let active_con = self
-                                .project
-                                .cases
-                                .get(self.cases_state.selected_case)
-                                .map(|c| c.active_constraint_count())
-                                .unwrap_or(0);
-                            for &tab in CaseSubTab::ALL {
-                                let icon = match tab {
-                                    CaseSubTab::Variables => Icon::VariablesTable,
-                                    CaseSubTab::Trials => Icon::Sliders,
-                                    CaseSubTab::Constraints => Icon::ConstraintLock,
-                                    CaseSubTab::Models => Icon::StepModels,
-                                    CaseSubTab::Predict => Icon::PredictFit,
-                                };
-                                let lbl = if tab == CaseSubTab::Constraints && active_con > 0 {
-                                    format!("Constraints ({})", active_con)
-                                } else {
-                                    tab.label().to_string()
-                                };
-                                let mut is_on = self.cases_state.sub_tab == tab;
-                                if tokens
-                                    .icon_toggle_button(ui, &mut is_on, icon, &lbl, tokens.accent_cases)
-                                    .clicked()
-                                {
-                                    self.cases_state.sub_tab = tab;
-                                }
-                            }
-
-                            ui.separator();
-
-                            if self.cases_state.is_running() {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(
-                                        RichText::new("Identifying...")
-                                            .small()
-                                            .strong()
-                                            .color(tokens.warn),
-                                    );
-                                });
-                            } else if tokens.icon_accent_button(ui, Icon::Play, "Identify Case", tokens.ok).clicked() {
-                                self.cases_state.pending_run = true;
-                            }
-                            let has_results = self
-                                .project
-                                .cases
-                                .get(self.cases_state.selected_case)
-                                .map(|c| !c.results.is_empty())
-                                .unwrap_or(false);
-                            if has_results
-                                && tokens
-                                    .icon_accent_button(ui, Icon::Promote, "Promote All -> Master", tokens.accent_cases)
-                                    .clicked()
-                            {
-                                self.cases_state.pending_promote_all = true;
-                            }
-                            ui.separator();
-                            tokens.toggle_button(
-                                ui,
-                                &mut self.cases_state.show_tag_mapping,
-                                "Tag Mapping",
-                                tokens.info,
-                            );
-                            if tokens
-                                .icon_small_button(ui, Icon::Plus, tokens.accent_cases)
-                                .on_hover_text("Create a new empty Identification Case")
-                                .clicked()
-                            {
-                                self.create_new_case();
-                            }
-                        }
-                        ActiveView::Simulator => {
-                            if tokens
-                                .icon_accent_button(ui, Icon::Play, "Run Simulation", tokens.accent_sim)
-                                .clicked()
-                            {
-                                self.sim_state.trigger_run(&self.project.master);
-                                self.project_status = "Closed-loop DMC simulation completed.".to_string();
-                            }
-                            ui.separator();
-                            tokens.toggle_button(
-                                ui,
-                                &mut self.sim_state.unlock_zoom,
-                                "Unlock Zoom/Pan",
-                                tokens.info,
-                            );
-                        }
-                        ActiveView::Deploy => {
-                            if ui.button("Open Model JSON...").clicked() {
-                                self.deploy_state.trigger_open_json(&mut self.project.master);
-                                self.project.sync_all();
-                                self.project_status = self.deploy_state.status_message.clone();
-                            }
-                            if ui.button("Import Legacy (.mdl)...").clicked() {
-                                self.deploy_state.trigger_import_legacy(&mut self.project.master);
-                                self.project.sync_all();
-                                self.project_status = self.deploy_state.status_message.clone();
-                            }
-                            ui.separator();
-                            if tokens
-                                .icon_accent_button(ui, Icon::Save, "Save Model JSON...", tokens.accent_deploy)
-                                .clicked()
-                            {
-                                self.deploy_state.trigger_save_json(&self.project.master);
-                                self.project_status = self.deploy_state.status_message.clone();
-                            }
-                            if ui.button("Save OPC UA YAML...").clicked() {
-                                self.deploy_state.trigger_save_yaml(&self.project.master);
-                                self.project_status = self.deploy_state.status_message.clone();
-                            }
-                        }
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(self.active_view.breadcrumb())
-                                .size(11.0)
-                                .color(tokens.text_muted),
-                        );
-                        let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
-                        ui.painter().rect_filled(dot_rect, 2.0, active_accent);
-                    });
-                });
-
-                let rect = ui.max_rect();
-                ui.painter().hline(
-                    rect.x_range(),
-                    rect.bottom(),
-                    Stroke::new(1.0, tokens.border_subtle),
-                );
-            });
-
-        // =====================================================================
-        // 3. BOTTOM STATUS BAR (Telemetry & Active Controller Specs)
+        // 2. BOTTOM STATUS BAR (Telemetry & Active Controller Specs)
         // =====================================================================
         egui::TopBottomPanel::bottom("solid_status_bar")
             .frame(
@@ -785,15 +845,16 @@ impl eframe::App for ModelStudioApp {
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let m = &self.project.ctrl().master;
                         tokens.kpi_pill(ui, "THEME", self.theme_preset.label(), tokens.text_primary);
                         tokens.kpi_pill(
                             ui,
                             "HORIZON",
                             &format!(
                                 "P={} M={} Ts={}s",
-                                self.project.master.prediction_horizon,
-                                self.project.master.control_horizon,
-                                self.project.master.sample_time
+                                m.prediction_horizon,
+                                m.control_horizon,
+                                m.sample_time
                             ),
                             tokens.info,
                         );
@@ -802,16 +863,16 @@ impl eframe::App for ModelStudioApp {
                             "DIMS",
                             &format!(
                                 "{} CV × {} MV × {} DV",
-                                self.project.master.cvs.len(),
-                                self.project.master.mvs.len(),
-                                self.project.master.dvs.len()
+                                m.cvs.len(),
+                                m.mvs.len(),
+                                m.dvs.len()
                             ),
                             tokens.accent_master,
                         );
                         tokens.kpi_pill(
                             ui,
-                            "MASTER",
-                            &self.project.master.clean_name(),
+                            "CTRL",
+                            &m.clean_name(),
                             tokens.ok,
                         );
                     });
@@ -1373,15 +1434,21 @@ impl eframe::App for ModelStudioApp {
                                                 list.name = new_name;
                                             }
                                         }
+                                        Some(RenameTarget::Controller(ci)) => {
+                                            if let Some(ctrl) = self.project.controllers.get_mut(ci) {
+                                                ctrl.master.name = new_name;
+                                            }
+                                        }
                                         Some(RenameTarget::Case(ci)) => {
-                                            if let Some(c) = self.project.cases.get_mut(ci) {
+                                            if let Some(c) = self.project.ctrl_mut().cases.get_mut(ci) {
                                                 c.name = new_name;
                                             }
                                         }
                                         Some(RenameTarget::CaseFolder(fi)) => {
-                                            if let Some(old_name) = self.project.case_folders.get(fi).cloned() {
-                                                self.project.case_folders[fi] = new_name.clone();
-                                                for c in &mut self.project.cases {
+                                            let ctrl = self.project.ctrl_mut();
+                                            if let Some(old_name) = ctrl.case_folders.get(fi).cloned() {
+                                                ctrl.case_folders[fi] = new_name.clone();
+                                                for c in &mut ctrl.cases {
                                                     if c.folder == old_name {
                                                         c.folder = new_name.clone();
                                                     }
@@ -1575,13 +1642,183 @@ impl eframe::App for ModelStudioApp {
                     }
                     } else {
                     // =============================================================
-                    // CONTROLLER SIDEBAR (Real APC Lifecycle Order):
-                    //   1. Master Model (Step-Response Matrix & RGA)
-                    //   2. Identification Cases (with Case Folders!)
-                    //   3. Configuration (Limits, Ranks, ECE, LP Economics)
-                    //   4. Simulation & Deployment
+                    // CONTROLLER SIDEBAR (Multi-Controller + Real APC Lifecycle):
+                    //   0. Controllers List (share Datasets; New / Duplicate / Rename / Delete)
+                    //   1. Active Controller's Master Model (Step-Response Matrix & RGA)
+                    //   2. Active Controller's Identification Cases (with Case Folders)
+                    //   3. Configuration, Simulation & Deployment
                     // =============================================================
-                    tokens.section_micro_label(ui, &self.project.master.name.clone(), tokens.accent_master);
+                    let mut ctrl_to_add = false;
+                    let mut ctrl_to_switch: Option<usize> = None;
+                    let mut ctrl_to_duplicate: Option<usize> = None;
+                    let mut ctrl_to_delete: Option<usize> = None;
+                    let mut ctrl_start_rename: Option<(usize, String)> = None;
+                    let mut ctrl_commit_rename = false;
+                    let mut ctrl_cancel_rename = false;
+
+                    let n_ctrls = self.project.controllers.len();
+                    let active_ci = self.project.active_controller_idx();
+                    ui.horizontal(|ui| {
+                        tokens.section_micro_label(
+                            ui,
+                            &format!("Controllers ({})", n_ctrls),
+                            tokens.accent_master,
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .small_button("+ New")
+                                .on_hover_text("Create a new empty Controller sharing this project's Datasets")
+                                .clicked()
+                            {
+                                ctrl_to_add = true;
+                            }
+                        });
+                    });
+                    ui.add_space(3.0);
+
+                    for ci in 0..n_ctrls {
+                        let is_active_ctrl = ci == active_ci;
+                        let cname = self.project.controllers[ci].master.name.clone();
+                        let dims_str = format!(
+                            "{}×{}{}",
+                            self.project.controllers[ci].master.cvs.len(),
+                            self.project.controllers[ci].master.mvs.len(),
+                            if self.project.controllers[ci].master.dvs.is_empty() {
+                                String::new()
+                            } else {
+                                format!("+{}", self.project.controllers[ci].master.dvs.len())
+                            }
+                        );
+
+                        if self.rename_target == Some(RenameTarget::Controller(ci)) {
+                            let edit = ui.add(
+                                egui::TextEdit::singleline(&mut self.rename_buf)
+                                    .desired_width(f32::INFINITY),
+                            );
+                            if self.rename_focus_next {
+                                edit.request_focus();
+                                self.rename_focus_next = false;
+                            }
+                            if ui.input(|inp| inp.key_pressed(egui::Key::Escape)) {
+                                ctrl_cancel_rename = true;
+                            } else if ui.input(|inp| inp.key_pressed(egui::Key::Enter))
+                                || edit.lost_focus()
+                            {
+                                ctrl_commit_rename = true;
+                            }
+                        } else {
+                            let lbl = format!("{}  [{}]", cname, dims_str);
+                            let resp = tokens.icon_tree_item(
+                                ui,
+                                Icon::Layers,
+                                &lbl,
+                                0.0,
+                                is_active_ctrl,
+                                tokens.accent_master,
+                            );
+                            if resp.clicked() {
+                                ctrl_to_switch = Some(ci);
+                            }
+                            resp.context_menu(|ui| {
+                                if ui.button("Duplicate Controller").clicked() {
+                                    ctrl_to_duplicate = Some(ci);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Rename Controller").clicked() {
+                                    ctrl_start_rename = Some((ci, cname.clone()));
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui
+                                    .add_enabled(n_ctrls > 1, egui::Button::new("Delete Controller"))
+                                    .on_disabled_hover_text("A project must keep at least one Controller")
+                                    .clicked()
+                                {
+                                    ctrl_to_delete = Some(ci);
+                                    ui.close_menu();
+                                }
+                            });
+                        }
+                    }
+
+                    if ctrl_to_add {
+                        let base = format!("Controller_{}", self.project.controllers.len() + 1);
+                        let new_ci = self.project.add_controller(&base);
+                        let new_name = self.project.controllers[new_ci].master.name.clone();
+                        self.cases_state.selected_case = 0;
+                self.opt_state = OptTabState::default();
+                self.sim_state.reset_for_controller_switch();
+                        self.cases_state.selected_result_cv = 0;
+                        self.matrix_state.selected_cell = None;
+                        self.matrix_state.workbench_open = false;
+                        self.sim_state.reset_for_controller_switch();
+                        self.opt_state.last_sim = None;
+                        self.active_view = ActiveView::MasterMatrix;
+                        self.rename_target = Some(RenameTarget::Controller(new_ci));
+                        self.rename_buf = new_name;
+                        self.rename_focus_next = true;
+                        self.project_status = "Created new controller".to_string();
+                    }
+                    if let Some(ci) = ctrl_to_switch {
+                        self.switch_active_controller(ci);
+                    }
+                    if let Some(ci) = ctrl_to_duplicate {
+                        if let Some(new_ci) = self.project.duplicate_controller(ci) {
+                            let new_name = self.project.controllers[new_ci].master.name.clone();
+                            self.cases_state.selected_case = 0;
+                self.opt_state = OptTabState::default();
+                self.sim_state.reset_for_controller_switch();
+                            self.cases_state.selected_result_cv = 0;
+                            self.matrix_state.selected_cell = None;
+                            self.matrix_state.workbench_open = false;
+                            self.sim_state.reset_for_controller_switch();
+                            self.opt_state.last_sim = None;
+                            self.active_view = ActiveView::MasterMatrix;
+                            self.rename_target = Some(RenameTarget::Controller(new_ci));
+                            self.rename_buf = new_name.clone();
+                            self.rename_focus_next = true;
+                            self.project_status = format!("Duplicated controller -> '{}'", new_name);
+                        }
+                    }
+                    if let Some(ci) = ctrl_to_delete {
+                        let old_name = self.project.controllers[ci].master.name.clone();
+                        if self.project.delete_controller(ci) {
+                            self.cases_state.selected_case = 0;
+                self.opt_state = OptTabState::default();
+                self.sim_state.reset_for_controller_switch();
+                            self.cases_state.selected_result_cv = 0;
+                            self.matrix_state.selected_cell = None;
+                            self.matrix_state.workbench_open = false;
+                            self.sim_state.reset_for_controller_switch();
+                            self.opt_state.last_sim = None;
+                            self.project_status = format!("Deleted controller '{}'", old_name);
+                        }
+                    }
+                    if let Some((ci, cur)) = ctrl_start_rename {
+                        self.rename_target = Some(RenameTarget::Controller(ci));
+                        self.rename_buf = cur;
+                        self.rename_focus_next = true;
+                    }
+                    if ctrl_commit_rename {
+                        let new_name = self.rename_buf.trim().to_string();
+                        if !new_name.is_empty() {
+                            if let Some(RenameTarget::Controller(ci)) = self.rename_target {
+                                if let Some(ctrl) = self.project.controllers.get_mut(ci) {
+                                    ctrl.master.name = new_name;
+                                }
+                            }
+                        }
+                        self.rename_target = None;
+                    }
+                    if ctrl_cancel_rename {
+                        self.rename_target = None;
+                    }
+
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+
+                    tokens.section_micro_label(ui, &self.project.ctrl().master.name.clone(), tokens.accent_master);
                     ui.add_space(3.0);
                     if tokens
                         .icon_tree_item(
@@ -1605,7 +1842,7 @@ impl eframe::App for ModelStudioApp {
                     ui.horizontal(|ui| {
                         tokens.section_micro_label(
                             ui,
-                            &format!("Cases ({})", self.project.cases.len()),
+                            &format!("Cases ({})", self.project.ctrl().cases.len()),
                             tokens.accent_cases,
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1620,10 +1857,11 @@ impl eframe::App for ModelStudioApp {
                     ui.add_space(3.0);
 
                     if create_case_folder {
-                        let idx = self.project.case_folders.len() + 1;
+                        let ctrl = self.project.ctrl_mut();
+                        let idx = ctrl.case_folders.len() + 1;
                         let fname = format!("Case_Folder_{}", idx);
-                        self.project.case_folders.push(fname.clone());
-                        let fi = self.project.case_folders.len() - 1;
+                        ctrl.case_folders.push(fname.clone());
+                        let fi = ctrl.case_folders.len() - 1;
                         self.rename_target = Some(RenameTarget::CaseFolder(fi));
                         self.rename_buf = fname;
                         self.rename_focus_next = true;
@@ -1639,8 +1877,8 @@ impl eframe::App for ModelStudioApp {
                     let mut case_cancel_rename = false;
                     let mut folder_to_delete: Option<usize> = None;
                     let has_case_clip = matches!(self.clipboard, Some(SidebarClipboard::Case(_)));
-                    let n_cases = self.project.cases.len();
-                    let all_folders = self.project.case_folders.clone();
+                    let n_cases = self.project.ctrl().cases.len();
+                    let all_folders = self.project.ctrl().case_folders.clone();
 
                     // Helper closure pattern via index rendering:
                     // 1) Named Case Folders + their member Cases
@@ -1648,6 +1886,7 @@ impl eframe::App for ModelStudioApp {
                         let is_collapsed = self.collapsed_case_folders.contains(fname);
                         let member_indices: Vec<usize> = self
                             .project
+                            .ctrl()
                             .cases
                             .iter()
                             .enumerate()
@@ -1706,7 +1945,7 @@ impl eframe::App for ModelStudioApp {
 
                         if !is_collapsed {
                             for i in member_indices {
-                                let case = &self.project.cases[i];
+                                let case = &self.project.ctrl().cases[i];
                                 let selected = self.active_view == ActiveView::CaseWorkbench
                                     && self.cases_state.selected_case == i;
                                 if self.rename_target == Some(RenameTarget::Case(i)) {
@@ -1788,7 +2027,7 @@ impl eframe::App for ModelStudioApp {
                     }
 
                     // 2) Ungrouped (root) Cases
-                    for (i, case) in self.project.cases.iter().enumerate() {
+                    for (i, case) in self.project.ctrl().cases.iter().enumerate() {
                         if !case.folder.is_empty() && all_folders.contains(&case.folder) {
                             continue;
                         }
@@ -1882,15 +2121,21 @@ impl eframe::App for ModelStudioApp {
                         let new_name = self.rename_buf.trim().to_string();
                         if !new_name.is_empty() {
                             match self.rename_target {
+                                Some(RenameTarget::Controller(ci)) => {
+                                    if let Some(ctrl) = self.project.controllers.get_mut(ci) {
+                                        ctrl.master.name = new_name;
+                                    }
+                                }
                                 Some(RenameTarget::Case(ci)) => {
-                                    if let Some(c) = self.project.cases.get_mut(ci) {
+                                    if let Some(c) = self.project.ctrl_mut().cases.get_mut(ci) {
                                         c.name = new_name;
                                     }
                                 }
                                 Some(RenameTarget::CaseFolder(fi)) => {
-                                    if let Some(old_name) = self.project.case_folders.get(fi).cloned() {
-                                        self.project.case_folders[fi] = new_name.clone();
-                                        for c in &mut self.project.cases {
+                                    let ctrl = self.project.ctrl_mut();
+                                    if let Some(old_name) = ctrl.case_folders.get(fi).cloned() {
+                                        ctrl.case_folders[fi] = new_name.clone();
+                                        for c in &mut ctrl.cases {
                                             if c.folder == old_name {
                                                 c.folder = new_name.clone();
                                             }
@@ -1906,9 +2151,10 @@ impl eframe::App for ModelStudioApp {
                         self.rename_target = None;
                     }
                     if let Some(fi) = folder_to_delete {
-                        if fi < self.project.case_folders.len() {
-                            let removed = self.project.case_folders.remove(fi);
-                            for c in &mut self.project.cases {
+                        let ctrl = self.project.ctrl_mut();
+                        if fi < ctrl.case_folders.len() {
+                            let removed = ctrl.case_folders.remove(fi);
+                            for c in &mut ctrl.cases {
                                 if c.folder == removed {
                                     c.folder.clear();
                                 }
@@ -1917,12 +2163,12 @@ impl eframe::App for ModelStudioApp {
                         }
                     }
                     if let Some((ci, folder)) = case_move_to_folder {
-                        if let Some(c) = self.project.cases.get_mut(ci) {
+                        if let Some(c) = self.project.ctrl_mut().cases.get_mut(ci) {
                             c.folder = folder;
                         }
                     }
                     if let Some(ci) = case_to_copy {
-                        if let Some(c) = self.project.cases.get(ci).cloned() {
+                        if let Some(c) = self.project.ctrl().cases.get(ci).cloned() {
                             self.project_status = format!("Copied case '{}'.", c.name);
                             self.clipboard = Some(SidebarClipboard::Case(c));
                         }
@@ -1932,21 +2178,23 @@ impl eframe::App for ModelStudioApp {
                             c.name = format!("{}_copy", c.name);
                             c.folder = folder;
                             c.results.clear();
-                            self.project.cases.push(c);
-                            self.cases_state.selected_case = self.project.cases.len() - 1;
+                            let ctrl = self.project.ctrl_mut();
+                            ctrl.cases.push(c);
+                            self.cases_state.selected_case = ctrl.cases.len() - 1;
                             self.active_view = ActiveView::CaseWorkbench;
                         }
                     }
                     if let Some(ci) = case_to_clone {
-                        let mut cloned = self.project.cases[ci].clone();
+                        let ctrl = self.project.ctrl_mut();
+                        let mut cloned = ctrl.cases[ci].clone();
                         cloned.name = format!("{}_copy", cloned.name);
                         cloned.results.clear();
-                        self.project.cases.push(cloned);
-                        self.cases_state.selected_case = self.project.cases.len() - 1;
+                        ctrl.cases.push(cloned);
+                        self.cases_state.selected_case = ctrl.cases.len() - 1;
                         self.active_view = ActiveView::CaseWorkbench;
                     }
                     if let Some(di) = case_to_delete {
-                        self.project.cases.remove(di);
+                        self.project.ctrl_mut().cases.remove(di);
                         self.cases_state.selected_case = di.saturating_sub(1);
                     }
 
@@ -1969,6 +2217,19 @@ impl eframe::App for ModelStudioApp {
                         .clicked()
                     {
                         self.active_view = ActiveView::MasterVariables;
+                    }
+                    if tokens
+                        .icon_tree_item(
+                            ui,
+                            Icon::ConstraintLock,
+                            "Optimization",
+                            0.0,
+                            self.active_view == ActiveView::Optimization,
+                            tokens.warn,
+                        )
+                        .clicked()
+                    {
+                        self.active_view = ActiveView::Optimization;
                     }
                     if tokens
                         .icon_tree_item(
@@ -2000,10 +2261,336 @@ impl eframe::App for ModelStudioApp {
                 });
             });
 
+        } // end if self.show_sidebar
+
+        // =====================================================================
+        // 4. CONTEXTUAL COMMAND RIBBON (Aligned flush with Workspace Content)
+        // =====================================================================
+        let active_accent = self.active_view.accent(&tokens);
+        egui::TopBottomPanel::top("solid_ribbon")
+            .frame(
+                Frame::new()
+                    .fill(tokens.ribbon_bg)
+                    .inner_margin(Margin::symmetric(10, 5)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    match self.active_view {
+                        ActiveView::Welcome => {
+                            if tokens
+                                .icon_accent_button(ui, Icon::Plus, "New Project", tokens.accent_primary)
+                                .clicked()
+                            {
+                                self.new_project();
+                            }
+                            if tokens
+                                .icon_accent_button(ui, Icon::FolderOpen, "Open Project...", tokens.teal)
+                                .clicked()
+                            {
+                                self.open_project_dialog();
+                            }
+                        }
+                        ActiveView::Datasets => {
+                            if !self.project.datasets.is_empty() {
+                                if tokens
+                                    .icon_accent_button(ui, Icon::Formula, "Calculated Vector...", tokens.teal)
+                                    .clicked()
+                                {
+                                    self.datasets_state.open_create_calc_modal();
+                                }
+                            } else {
+                                ui.label(
+                                    RichText::new("Use File -> Import or '+ Add' in Project Browser to load plant data.")
+                                        .small()
+                                        .color(tokens.text_muted),
+                                );
+                            }
+                        }
+                        ActiveView::MasterVariables => {
+                            if ui.button("+ Add CV").clicked() {
+                                let idx = self.project.ctrl().master.cvs.len() + 1;
+                                self.project.ctrl_mut().master.cvs.push(StudioCv::new(idx));
+                                self.project.sync_all();
+                            }
+                            if ui.button("+ Add MV").clicked() {
+                                let idx = self.project.ctrl().master.mvs.len() + 1;
+                                self.project.ctrl_mut().master.mvs.push(StudioMv::new(idx));
+                                self.project.sync_all();
+                            }
+                            if ui.button("+ Add DV").clicked() {
+                                let idx = self.project.ctrl().master.dvs.len() + 1;
+                                self.project.ctrl_mut().master.dvs.push(StudioDv::new(idx));
+                                self.project.sync_all();
+                            }
+                        }
+                        ActiveView::MasterMatrix => {
+                            tokens.toggle_button(
+                                ui,
+                                &mut self.matrix_state.show_diagnostics,
+                                "RGA & Conditioning",
+                                tokens.warn,
+                            );
+                            let locked_cnt: usize = {
+                                let m = &self.project.ctrl().master;
+                                m.mv_cell_meta
+                                    .iter()
+                                    .flatten()
+                                    .chain(m.dv_cell_meta.iter().flatten())
+                                    .filter(|c| c.locked)
+                                    .count()
+                            };
+                            if locked_cnt > 0
+                                && ui
+                                    .button(format!("Unlock All ({})", locked_cnt))
+                                    .on_hover_text("Unlock all protected Master Model cells")
+                                    .clicked()
+                            {
+                                let m = &mut self.project.ctrl_mut().master;
+                                for c in m.mv_cell_meta.iter_mut().flatten() {
+                                    c.locked = false;
+                                }
+                                for c in m.dv_cell_meta.iter_mut().flatten() {
+                                    c.locked = false;
+                                }
+                            }
+                            if tokens
+                                .icon_small_button(ui, Icon::Deploy, tokens.accent_deploy)
+                                .on_hover_text("Open Deployment & JSON Export")
+                                .clicked()
+                            {
+                                self.active_view = ActiveView::Deploy;
+                            }
+                        }
+                        ActiveView::CaseWorkbench => {
+                            // DMC3-inspired Case Sub-Views: Variables | Parameter Trials | Constraints | Models | Predict
+                            let active_con = self
+                                .project
+                                .ctrl()
+                                .cases
+                                .get(self.cases_state.selected_case)
+                                .map(|c| c.active_constraint_count())
+                                .unwrap_or(0);
+                            for &tab in CaseSubTab::ALL {
+                                let icon = match tab {
+                                    CaseSubTab::Variables => Icon::VariablesTable,
+                                    CaseSubTab::Trials => Icon::Sliders,
+                                    CaseSubTab::Constraints => Icon::ConstraintLock,
+                                    CaseSubTab::Models => Icon::StepModels,
+                                    CaseSubTab::Predict => Icon::PredictFit,
+                                };
+                                let lbl = if tab == CaseSubTab::Constraints && active_con > 0 {
+                                    format!("Constraints ({})", active_con)
+                                } else {
+                                    tab.label().to_string()
+                                };
+                                let mut is_on = self.cases_state.sub_tab == tab;
+                                if tokens
+                                    .icon_toggle_button(ui, &mut is_on, icon, &lbl, tokens.accent_cases)
+                                    .clicked()
+                                {
+                                    self.cases_state.sub_tab = tab;
+                                }
+                            }
+
+                            ui.separator();
+
+                            if self.cases_state.is_running() {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(
+                                        RichText::new("Identifying...")
+                                            .small()
+                                            .strong()
+                                            .color(tokens.warn),
+                                    );
+                                });
+                            } else if tokens.icon_accent_button(ui, Icon::Play, "Identify Case", tokens.ok).clicked() {
+                                self.cases_state.pending_run = true;
+                            }
+                            let has_results = self
+                                .project
+                                .ctrl()
+                                .cases
+                                .get(self.cases_state.selected_case)
+                                .map(|c| !c.results.is_empty())
+                                .unwrap_or(false);
+                            if has_results
+                                && tokens
+                                    .icon_accent_button(ui, Icon::Promote, "Promote All -> Master", tokens.accent_cases)
+                                    .clicked()
+                            {
+                                self.cases_state.pending_promote_all = true;
+                            }
+                            ui.separator();
+                            tokens.toggle_button(
+                                ui,
+                                &mut self.cases_state.show_tag_mapping,
+                                "Tag Mapping",
+                                tokens.info,
+                            );
+                            if tokens
+                                .icon_small_button(ui, Icon::Plus, tokens.accent_cases)
+                                .on_hover_text("Create a new empty Identification Case")
+                                .clicked()
+                            {
+                                self.create_new_case();
+                            }
+                        }
+                        ActiveView::Optimization => {
+                            for &tab in OptSubTab::ALL {
+                                let icon = match tab {
+                                    OptSubTab::Objectives => Icon::Sliders,
+                                    OptSubTab::PriorityLadder => Icon::ConstraintLock,
+                                    OptSubTab::SteadyStateSim => Icon::Play,
+                                };
+                                let mut is_on = self.opt_state.sub_tab == tab;
+                                if tokens
+                                    .icon_toggle_button(ui, &mut is_on, icon, tab.label(), tokens.warn)
+                                    .clicked()
+                                {
+                                    self.opt_state.sub_tab = tab;
+                                }
+                            }
+                            if self.opt_state.sub_tab == OptSubTab::SteadyStateSim {
+                                ui.separator();
+                                if tokens
+                                    .icon_accent_button(ui, Icon::Play, "Calculate SS", tokens.ok)
+                                    .clicked()
+                                {
+                                    self.opt_state.pending_calc = true;
+                                }
+                            }
+                        }
+                        ActiveView::Simulator => {
+                            let busy = self.sim_state.is_busy();
+                            if tokens
+                                .icon_accent_button(ui, Icon::Play, "Solve", tokens.ok)
+                                .on_hover_text("Solve current scan in the background to compute Open-Loop, Closed-Loop & Planned MV horizon")
+                                .clicked()
+                                && !busy
+                            {
+                                self.sim_state.pending_solve = true;
+                            }
+                            if ui
+                                .add_enabled(!busy, egui::Button::new("Reset (t=0)"))
+                                .on_hover_text("Reset time to 0 from your starting Measurements and solve the t=0 horizon")
+                                .clicked()
+                            {
+                                self.sim_state.pending_init = true;
+                            }
+                            if tokens
+                                .icon_accent_button(ui, Icon::Play, "Step 1", tokens.accent_sim)
+                                .on_hover_text("Advance simulation by 1 scan in the background")
+                                .clicked()
+                                && !busy
+                            {
+                                self.sim_state.pending_step_one = true;
+                            }
+                            if ui
+                                .add_enabled(!busy, egui::Button::new(format!("Step +{}", self.sim_state.step_n_count)))
+                                .on_hover_text("Advance simulation by N scans in the background")
+                                .clicked()
+                            {
+                                self.sim_state.pending_step_n = true;
+                            }
+                            ui::num_usize(ui, &mut self.sim_state.step_n_count)
+                                .width(38.0)
+                                .range(1..=200)
+                                .enabled(!busy)
+                                .show();
+                            let play_lbl = if self.sim_state.is_playing { "Pause" } else { "Play" };
+                            tokens.toggle_button(ui, &mut self.sim_state.is_playing, play_lbl, tokens.ok);
+                            if busy {
+                                ui.spinner();
+                            }
+                            ui.separator();
+                            let pop_lbl = if self.sim_state.popout_open {
+                                "Pop Out Trends (Open)"
+                            } else {
+                                "Pop Out Trends"
+                            };
+                            tokens.toggle_button(ui, &mut self.sim_state.popout_open, pop_lbl, tokens.info);
+                            tokens.toggle_button(ui, &mut self.sim_state.unlock_zoom, "Unlock Zoom", tokens.info);
+                        }
+                        ActiveView::Deploy => {
+                            let mut io_on = self.deploy_state.sub_tab == DeploySubTab::IoAndSystemTags;
+                            if tokens
+                                .icon_toggle_button(
+                                    ui,
+                                    &mut io_on,
+                                    Icon::VariablesTable,
+                                    "IO & System Tags",
+                                    tokens.accent_deploy,
+                                )
+                                .clicked()
+                            {
+                                self.deploy_state.sub_tab = DeploySubTab::IoAndSystemTags;
+                            }
+                            let mut push_on = self.deploy_state.sub_tab == DeploySubTab::DeployAndExport;
+                            if tokens
+                                .icon_toggle_button(
+                                    ui,
+                                    &mut push_on,
+                                    Icon::Deploy,
+                                    "Deploy & Export",
+                                    tokens.accent_deploy,
+                                )
+                                .clicked()
+                            {
+                                self.deploy_state.sub_tab = DeploySubTab::DeployAndExport;
+                            }
+                            ui.separator();
+                            if tokens
+                                .icon_accent_button(ui, Icon::Save, "Save Model JSON...", tokens.accent_deploy)
+                                .clicked()
+                            {
+                                self.deploy_state.trigger_save_json(&self.project.ctrl().master);
+                                self.project_status = self.deploy_state.status_message.clone();
+                            }
+                            if ui.button("Save OPC UA YAML...").clicked() {
+                                self.deploy_state.trigger_save_yaml(&self.project.ctrl().master);
+                                self.project_status = self.deploy_state.status_message.clone();
+                            }
+                            if ui.button("Export DCS IO CSV...").clicked() {
+                                self.deploy_state.trigger_save_io_csv(&self.project.ctrl().master);
+                                self.project_status = self.deploy_state.status_message.clone();
+                            }
+                            ui.separator();
+                            if ui.button("Open Model JSON...").clicked() {
+                                self.deploy_state.trigger_open_json(&mut self.project.ctrl_mut().master);
+                                self.project.sync_all();
+                                self.project_status = self.deploy_state.status_message.clone();
+                            }
+                            if ui.button("Import Legacy (.mdl)...").clicked() {
+                                self.deploy_state.trigger_import_legacy(&mut self.project.ctrl_mut().master);
+                                self.project.sync_all();
+                                self.project_status = self.deploy_state.status_message.clone();
+                            }
+                        }
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(self.active_view.breadcrumb())
+                                .size(11.0)
+                                .color(tokens.text_muted),
+                        );
+                        let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
+                        ui.painter().rect_filled(dot_rect, 2.0, active_accent);
+                    });
+                });
+
+                let rect = ui.max_rect();
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.bottom(),
+                    Stroke::new(1.0, tokens.border_subtle),
+                );
+            });
+
         // =====================================================================
         // 5. MAIN VIEWPORT CANVAS
         // =====================================================================
-        } // end if self.show_sidebar
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
@@ -2011,11 +2598,14 @@ impl eframe::App for ModelStudioApp {
                     .inner_margin(Margin::same(10)),
             )
             .show(ctx, |ui| match self.active_view {
+                ActiveView::Welcome => {
+                    self.show_welcome_page(ui, &tokens);
+                }
                 ActiveView::Datasets => {
                     ui::datasets_tab::show(ui, &mut self.project, &mut self.datasets_state, &tokens);
                 }
                 ActiveView::MasterVariables => {
-                    ui::variables::show(ui, &mut self.project.master, &tokens);
+                    ui::variables::show(ui, &mut self.project.ctrl_mut().master, &tokens);
                     self.project.sync_all();
                 }
                 ActiveView::MasterMatrix => {
@@ -2024,14 +2614,27 @@ impl eframe::App for ModelStudioApp {
                 ActiveView::CaseWorkbench => {
                     ui::cases_tab::show(ui, &mut self.project, &mut self.cases_state, &tokens);
                 }
+                ActiveView::Optimization => {
+                    ui::opt_tab::show(ui, self.project.ctrl_mut(), &mut self.opt_state, &tokens);
+                    self.project.sync_all();
+                }
                 ActiveView::Simulator => {
-                    ui::sim_tab::show(ui, &self.project.master, &mut self.sim_state, &tokens);
+                    ui::sim_tab::show(ui, self.project.ctrl_mut(), &mut self.sim_state, &tokens);
+                    self.project.sync_all();
                 }
                 ActiveView::Deploy => {
-                    ui::deploy_tab::show(ui, &mut self.project.master, &mut self.deploy_state, &tokens);
+                    ui::deploy_tab::show(ui, &mut self.project.ctrl_mut().master, &mut self.deploy_state, &tokens);
                     self.project.sync_all();
                 }
             });
+
+        // Native Multi-Monitor Pop-Out Dynamic Trend Wall (stays live even while editing Config/Opt on Monitor 1!)
+        if self.sim_state.popout_open {
+            if self.active_view != ActiveView::Simulator {
+                self.sim_state.tick(self.project.ctrl_mut(), ctx);
+            }
+            ui::sim_tab::show_popout_viewport(ctx, self.project.ctrl_mut(), &mut self.sim_state, &tokens);
+        }
 
         // --- Help -> Keyboard Shortcuts Modal ---
         if self.show_shortcuts_modal {
@@ -2135,17 +2738,18 @@ mod tests {
     fn test_dmcplus_multi_ttss_subspace_fir_unconstrained_and_constrained_bank() {
         let mut project = StudioProject::default();
         // Verify every brand-new Case starts completely empty (no pre-populated variables!)
-        assert!(project.cases[0].dependents.is_empty());
-        assert!(project.cases[0].independents.is_empty());
-        assert_eq!(project.cases[0].active_constraint_count(), 0);
+        assert!(project.ctrl().cases[0].dependents.is_empty());
+        assert!(project.ctrl().cases[0].independents.is_empty());
+        assert_eq!(project.ctrl().cases[0].active_constraint_count(), 0);
 
-        let ds = generate_coupled_mimo_dataset(project.master.sample_time);
+        let sample_time = project.ctrl().master.sample_time;
+        let ds = generate_coupled_mimo_dataset(sample_time);
         assert_eq!(ds.valid_time_intervals().len(), 2, "Exclude slice should split dataset into 2 clean segments");
         project.datasets.push(ds);
         project.sync_all();
 
         // Pick Dependents & Independents freely (no MV/CV/DV split during modeling!)
-        let c0 = &mut project.cases[0];
+        let c0 = &mut project.ctrl_mut().cases[0];
         c0.add_dependent("Top_Comp".to_string());
         c0.add_dependent("Btm_Temp".to_string());
         c0.add_independent("Reflux".to_string());
@@ -2158,7 +2762,7 @@ mod tests {
             .map(|&ttss| crate::project::SubspaceTrial {
                 enabled: true,
                 ttss_min: ttss,
-                coeffs: ((ttss * 60.0 / project.master.sample_time).round() as usize).max(12),
+                coeffs: ((ttss * 60.0 / sample_time).round() as usize).max(12),
                 oversample: 1,
                 max_order: 20,
             })
@@ -2168,7 +2772,7 @@ mod tests {
             .map(|&ttss| crate::project::FirTrial {
                 enabled: true,
                 ttss_min: ttss,
-                coeffs: ((ttss * 60.0 / project.master.sample_time).round() as usize).max(12),
+                coeffs: ((ttss * 60.0 / sample_time).round() as usize).max(12),
                 smoothing: 0.5,
             })
             .collect();
@@ -2188,7 +2792,7 @@ mod tests {
         assert_eq!(c0.parsed_constraint(0, 0), GainConstraint::FixedGain(0.20));
         assert_eq!(c0.parsed_constraint(0, 1), GainConstraint::Negative);
 
-        let bank = run_identification_case(&project.cases[0], &project.master, &project.datasets).unwrap();
+        let bank = run_identification_case(&project.ctrl().cases[0], &project.ctrl().master, &project.datasets).unwrap();
         assert_eq!(bank.len(), 2, "Should identify both Top_Comp and Btm_Temp");
 
         let top_bank = &bank[0];
@@ -2267,18 +2871,18 @@ mod tests {
                 );
             }
         }
-        assert!(project.mv_provenance[0][0].contains("Subspace"));
-        assert!(project.dv_provenance[0][0].contains("Subspace"));
+        assert!(project.ctrl().mv_provenance[0][0].contains("Subspace"));
+        assert!(project.ctrl().dv_provenance[0][0].contains("Subspace"));
 
-        let sim = run_closed_loop_sim(&project.master, &SimConfig { num_scans: 50, ..Default::default() });
+        let sim = run_closed_loop_sim(&project.ctrl().master, &SimConfig { num_scans: 50, ..Default::default() });
         assert_eq!(sim.solver_failures, 0);
         assert_eq!(sim.bang_bang_flips, 0);
 
         // Verify Pure-RCAS YAML & UnifiedModel JSON export
-        let json_str = project.master.to_json_pretty().unwrap();
+        let json_str = project.ctrl().master.to_json_pretty().unwrap();
         let parsed: authrity_apc_engine::config::UnifiedModel = serde_json::from_str(&json_str).unwrap();
         assert_eq!(parsed.variables.cvs.len(), 2);
-        assert!(!project.master.to_opcua_yaml().contains("ModeTarget"));
+        assert!(!project.ctrl().master.to_opcua_yaml().contains("ModeTarget"));
     }
 
     #[test]
@@ -2383,47 +2987,52 @@ mod tests {
         // Run a real Multi-TTSS Subspace + FIR bank on DC4 Debutanizer directly from Case variables
         // (WITHOUT pre-populating Master Model — Master is auto-populated only when promoting!)
         let mut project = StudioProject::default();
-        project.master.sample_time = 60.0;
-        project.master.prediction_horizon = 90;
-        project.master.cvs.clear();
-        project.master.mvs.clear();
-        project.master.dvs.clear();
+        {
+            let m = &mut project.ctrl_mut().master;
+            m.sample_time = 60.0;
+            m.prediction_horizon = 90;
+            m.cvs.clear();
+            m.mvs.clear();
+            m.dvs.clear();
+        }
 
         project.datasets.push(ds);
         project.sync_all();
 
-        let case = &mut project.cases[0];
-        assert!(case.dependents.is_empty());
-        assert!(case.independents.is_empty());
-        case.add_dependent("AI_RVP_PV".to_string());
-        case.add_dependent("TI_TOPTR_PV".to_string());
-        case.add_independent("FC_REFLUX_SP".to_string());
-        case.add_independent("TC_REBOIL_SP".to_string());
-        case.add_independent("PC_TOP_SP".to_string());
-        case.add_independent("FI_FEED_PV".to_string());
-        case.subspace_trials = [45.0, 90.0, 120.0]
-            .iter()
-            .map(|&ttss| crate::project::SubspaceTrial {
-                enabled: true,
-                ttss_min: ttss,
-                coeffs: 90,
-                oversample: 2,
-                max_order: 30,
-            })
-            .collect();
-        case.fir_trials = [45.0, 90.0, 120.0]
-            .iter()
-            .map(|&ttss| crate::project::FirTrial {
-                enabled: true,
-                ttss_min: ttss,
-                coeffs: 90,
-                smoothing: 5.0,
-            })
-            .collect();
-        case.run_unconstrained = true;
-        case.run_constrained = false;
+        {
+            let case = &mut project.ctrl_mut().cases[0];
+            assert!(case.dependents.is_empty());
+            assert!(case.independents.is_empty());
+            case.add_dependent("AI_RVP_PV".to_string());
+            case.add_dependent("TI_TOPTR_PV".to_string());
+            case.add_independent("FC_REFLUX_SP".to_string());
+            case.add_independent("TC_REBOIL_SP".to_string());
+            case.add_independent("PC_TOP_SP".to_string());
+            case.add_independent("FI_FEED_PV".to_string());
+            case.subspace_trials = [45.0, 90.0, 120.0]
+                .iter()
+                .map(|&ttss| crate::project::SubspaceTrial {
+                    enabled: true,
+                    ttss_min: ttss,
+                    coeffs: 90,
+                    oversample: 2,
+                    max_order: 30,
+                })
+                .collect();
+            case.fir_trials = [45.0, 90.0, 120.0]
+                .iter()
+                .map(|&ttss| crate::project::FirTrial {
+                    enabled: true,
+                    ttss_min: ttss,
+                    coeffs: 90,
+                    smoothing: 5.0,
+                })
+                .collect();
+            case.run_unconstrained = true;
+            case.run_constrained = false;
+        }
 
-        let bank = run_identification_case(case, &project.master, &project.datasets)
+        let bank = run_identification_case(&project.ctrl().cases[0], &project.ctrl().master, &project.datasets)
             .expect("Real DC4 Subspace + FIR identification should succeed");
         assert_eq!(bank.len(), 2);
         for b in &bank {
@@ -2448,16 +3057,16 @@ mod tests {
                 );
             }
         }
-        assert_eq!(project.master.cvs.len(), 2);
-        assert_eq!(project.master.mvs.len(), 3);
-        assert_eq!(project.master.dvs.len(), 1);
+        assert_eq!(project.ctrl().master.cvs.len(), 2);
+        assert_eq!(project.ctrl().master.mvs.len(), 3);
+        assert_eq!(project.ctrl().master.dvs.len(), 1);
 
         // Verify editable Master TTSS & Sample Time resampling (e.g., extend 90m -> 180m @ Ts=60s)
-        let prev_gain = *project.master.step_coefficients[0][0].last().unwrap();
-        project.master.set_timing(60.0, 180.0);
-        assert_eq!(project.master.prediction_horizon, 180);
-        assert_eq!(project.master.step_coefficients[0][0].len(), 180);
-        let new_gain = *project.master.step_coefficients[0][0].last().unwrap();
+        let prev_gain = *project.ctrl().master.step_coefficients[0][0].last().unwrap();
+        project.ctrl_mut().master.set_timing(60.0, 180.0);
+        assert_eq!(project.ctrl().master.prediction_horizon, 180);
+        assert_eq!(project.ctrl().master.step_coefficients[0][0].len(), 180);
+        let new_gain = *project.ctrl().master.step_coefficients[0][0].last().unwrap();
         assert!(
             (new_gain - prev_gain).abs() < 1e-6,
             "Extending Master TTSS must preserve steady-state gain ({} vs {})",
@@ -2466,10 +3075,10 @@ mod tests {
         );
 
         // Benchmark DP_DEBUT_PV with the exact DMC3 "90 to 360" template (even when Master Ts = 10s!)
-        project.master.sample_time = 10.0;
+        project.ctrl_mut().master.sample_time = 10.0;
         let mut dp_case = crate::project::IdCase::new(
             "DP_Benchmark".to_string(),
-            &project.master,
+            &project.ctrl().master,
             project.datasets.len(),
         );
         dp_case.add_dependent("DP_DEBUT_PV".to_string());
@@ -2481,7 +3090,7 @@ mod tests {
         dp_case.run_unconstrained = true;
         dp_case.run_constrained = false;
 
-        let dp_bank = run_identification_case(&dp_case, &project.master, &project.datasets)
+        let dp_bank = run_identification_case(&dp_case, &project.ctrl().master, &project.datasets)
             .expect("DP_DEBUT_PV 90..360 benchmark should succeed");
         let dp_cands = &dp_bank[0].candidates;
         assert_eq!(dp_cands.len(), 9, "3 Subspace (240/300/360) + 6 FIR (90..360)");
@@ -2532,7 +3141,7 @@ mod tests {
             2060.0,
             "Roundtrip test interp".into(),
         );
-        project.cases[0].set_gain_constraint(0, 0, "-0.05");
+        project.ctrl_mut().cases[0].set_gain_constraint(0, 0, "-0.05");
         let save_path = std::env::temp_dir().join("authrity_dc4_roundtrip_test.amsp");
         project.save_to_file(&save_path).expect("Atomic project save should succeed");
         let reloaded = StudioProject::load_from_file(&save_path).expect("Project reload should succeed");
@@ -2543,11 +3152,11 @@ mod tests {
         assert_eq!(reloaded.datasets[0].vectors.len(), 22); // 21 raw + 1 calculated
         assert_eq!(reloaded.datasets[0].interpolations.len(), 1);
         assert_eq!(reloaded.datasets[0].vector_lists.len(), 2); // Calculated + Independent
-        assert_eq!(reloaded.cases[0].dependents.len(), 2);
-        assert_eq!(reloaded.cases[0].independents.len(), 4);
-        assert_eq!(reloaded.cases[0].parsed_constraint(0, 0), GainConstraint::FixedGain(-0.05));
-        assert_eq!(reloaded.master.cvs.len(), 2);
-        assert_eq!(reloaded.master.mvs.len(), 3);
+        assert_eq!(reloaded.ctrl().cases[0].dependents.len(), 2);
+        assert_eq!(reloaded.ctrl().cases[0].independents.len(), 4);
+        assert_eq!(reloaded.ctrl().cases[0].parsed_constraint(0, 0), GainConstraint::FixedGain(-0.05));
+        assert_eq!(reloaded.ctrl().master.cvs.len(), 2);
+        assert_eq!(reloaded.ctrl().master.mvs.len(), 3);
         // Verify effective values were deterministically reconstructed on load
         assert_eq!(reloaded.datasets[0].find_vector("Delta_T_Top_Reb").unwrap().values.len(), 21526);
     }
@@ -2556,27 +3165,33 @@ mod tests {
     fn test_phase1_curve_workbench_ops_lock_and_config() {
         use crate::model::{apply_curve_ops, CurveOp, CurveOpStep};
         let mut proj = StudioProject::default();
-        proj.master.materialize_fopdt_to_step_coefficients();
-        proj.master.kind = crate::model::ModelKind::StepResponse;
-        proj.master.ensure_cell_base_curve(0, 0, false);
+        {
+            let m = &mut proj.ctrl_mut().master;
+            m.materialize_fopdt_to_step_coefficients();
+            m.kind = crate::model::ModelKind::StepResponse;
+            m.ensure_cell_base_curve(0, 0, false);
+        }
 
-        let base = proj.master.mv_cell_meta[0][0].base_curve.clone();
+        let base = proj.ctrl().master.mv_cell_meta[0][0].base_curve.clone();
         let base_k = *base.last().unwrap();
 
         // Apply non-destructive CurveOp stack: TimeShift (+20s) -> TargetGain(0.50) -> FlattenTail(0.20)
-        proj.master.mv_cell_meta[0][0].ops = vec![
-            CurveOpStep { enabled: true, op: CurveOp::TimeShift { delta_sec: 20.0 } },
-            CurveOpStep { enabled: true, op: CurveOp::TargetGain { target_k: 0.50 } },
-            CurveOpStep { enabled: true, op: CurveOp::FlattenTail { tail_fraction: 0.20 } },
-        ];
-        proj.master.recompute_cell_curve(0, 0, false);
-        let eff = &proj.master.step_coefficients[0][0];
-        assert!((eff[0]).abs() < 1e-9, "TimeShift +20s should add leading deadtime");
-        assert!((*eff.last().unwrap() - 0.50).abs() < 0.02, "TargetGain should reach ~0.50, got {}", eff.last().unwrap());
+        {
+            let m = &mut proj.ctrl_mut().master;
+            m.mv_cell_meta[0][0].ops = vec![
+                CurveOpStep { enabled: true, op: CurveOp::TimeShift { delta_sec: 20.0 } },
+                CurveOpStep { enabled: true, op: CurveOp::TargetGain { target_k: 0.50 } },
+                CurveOpStep { enabled: true, op: CurveOp::FlattenTail { tail_fraction: 0.20 } },
+            ];
+            m.recompute_cell_curve(0, 0, false);
+            let eff = &m.step_coefficients[0][0];
+            assert!((eff[0]).abs() < 1e-9, "TimeShift +20s should add leading deadtime");
+            assert!((*eff.last().unwrap() - 0.50).abs() < 0.02, "TargetGain should reach ~0.50, got {}", eff.last().unwrap());
 
-        // Reset restores exact base curve!
-        proj.master.reset_cell_to_base(0, 0, false);
-        assert!((*proj.master.step_coefficients[0][0].last().unwrap() - base_k).abs() < 1e-9);
+            // Reset restores exact base curve!
+            m.reset_cell_to_base(0, 0, false);
+            assert!((*m.step_coefficients[0][0].last().unwrap() - base_k).abs() < 1e-9);
+        }
 
         // PureRamp analytical curve check: rate = +0.60 EU/min, theta = 0, tau = 0 at Ts=10s, P=30 -> at t=5 min, S = 3.0
         let ramp = apply_curve_ops(
@@ -2592,19 +3207,20 @@ mod tests {
         assert!((*ramp.last().unwrap() - 3.0).abs() < 1e-9, "PureRamp 0.6/m over 5m should equal 3.0, got {}", ramp.last().unwrap());
 
         // Lock protection prevents Promote from overwriting a locked cell!
-        proj.master.mv_cell_meta[0][0].locked = true;
+        proj.ctrl_mut().master.mv_cell_meta[0][0].locked = true;
         let dummy_curve = crate::project::IdentifiedInputCurve {
             input_idx: 0,
-            input_name: proj.master.mvs[0].name.clone(),
+            input_name: proj.ctrl().master.mvs[0].name.clone(),
             constraint: GainConstraint::Free,
             steady_state_gain: 99.0,
             is_integrating: false,
             step_curve: vec![99.0; 30],
             fopdt_params: None,
         };
-        let promoted = proj.promote_curve_to_master_by_name("Case", "Test", 0.99, &proj.master.cvs[0].name.clone(), &dummy_curve, 10.0, Some(false));
+        let cv0_name = proj.ctrl().master.cvs[0].name.clone();
+        let promoted = proj.promote_curve_to_master_by_name("Case", "Test", 0.99, &cv0_name, &dummy_curve, 10.0, Some(false));
         assert!(!promoted, "Locked cell must refuse promotion overwrite");
-        assert!((*proj.master.step_coefficients[0][0].last().unwrap() - base_k).abs() < 1e-9);
+        assert!((*proj.ctrl().master.step_coefficients[0][0].last().unwrap() - base_k).abs() < 1e-9);
     }
 
     #[test]
@@ -2647,38 +3263,43 @@ mod tests {
         };
 
         let mut proj = StudioProject::default();
-        proj.master.sample_time = 60.0;
-        proj.master.prediction_horizon = 20;
-        proj.master.cvs.clear();
-        proj.master.mvs.clear();
-        proj.master.dvs.clear();
+        {
+            let m = &mut proj.ctrl_mut().master;
+            m.sample_time = 60.0;
+            m.prediction_horizon = 20;
+            m.cvs.clear();
+            m.mvs.clear();
+            m.dvs.clear();
+        }
         proj.datasets.push(ds);
         proj.sync_all();
 
-        let c0 = &mut proj.cases[0];
-        c0.add_dependent("Level".to_string());
-        c0.dependent_is_ramp[0] = true; // Mark as Integrating / Ramp!
-        c0.add_independent("Inflow".to_string());
-        c0.add_independent("Outflow".to_string());
-        c0.subspace_trials = vec![crate::project::SubspaceTrial {
-            ttss_min: 15.0,
-            coeffs: 15,
-            oversample: 1,
-            max_order: 6,
-            enabled: true,
-        }];
-        c0.fir_trials = vec![crate::project::FirTrial {
-            ttss_min: 15.0,
-            coeffs: 15,
-            smoothing: 0.5,
-            enabled: true,
-        }];
-        c0.run_unconstrained = true;
-        c0.run_constrained = true;
-        // Exact ramp-rate constraint on Outflow: -0.80 %/min per unit!
-        c0.set_gain_constraint(0, 1, "-0.80");
+        {
+            let c0 = &mut proj.ctrl_mut().cases[0];
+            c0.add_dependent("Level".to_string());
+            c0.dependent_is_ramp[0] = true; // Mark as Integrating / Ramp!
+            c0.add_independent("Inflow".to_string());
+            c0.add_independent("Outflow".to_string());
+            c0.subspace_trials = vec![crate::project::SubspaceTrial {
+                ttss_min: 15.0,
+                coeffs: 15,
+                oversample: 1,
+                max_order: 6,
+                enabled: true,
+            }];
+            c0.fir_trials = vec![crate::project::FirTrial {
+                ttss_min: 15.0,
+                coeffs: 15,
+                smoothing: 0.5,
+                enabled: true,
+            }];
+            c0.run_unconstrained = true;
+            c0.run_constrained = true;
+            // Exact ramp-rate constraint on Outflow: -0.80 %/min per unit!
+            c0.set_gain_constraint(0, 1, "-0.80");
+        }
 
-        let bank = run_identification_case(&proj.cases[0], &proj.master, &proj.datasets)
+        let bank = run_identification_case(&proj.ctrl().cases[0], &proj.ctrl().master, &proj.datasets)
             .expect("Integrating CV identification should succeed");
         let fir_unc = bank[0]
             .candidates
@@ -2698,41 +3319,43 @@ mod tests {
         for curve in &fir_unc.curves {
             proj.promote_curve_to_master_by_name("RampCase", &fir_unc.label, fir_unc.r2, "Level", curve, fir_unc.dt_sec, Some(false));
         }
-        assert!(proj.master.cvs[0].is_integrating, "Promoted ramp curve must set Master CV is_integrating=true");
+        assert!(proj.ctrl().master.cvs[0].is_integrating, "Promoted ramp curve must set Master CV is_integrating=true");
 
         // 2. Real plant DC4 Accumulator Level (`LI_ACCUM_PV`) integrating identification!
         let clc_path = std::path::Path::new("../resources/DC4 2011 Response Test.clc");
         if clc_path.exists() {
             let dc4 = crate::sysid::load_dataset_from_file(clc_path).expect("Load DC4");
             let mut dp = StudioProject::default();
-            dp.master.sample_time = 60.0;
+            dp.ctrl_mut().master.sample_time = 60.0;
             dp.datasets.push(dc4);
             dp.sync_all();
-            let lc = &mut dp.cases[0];
-            lc.add_dependent("LI_ACCUM_PV".to_string());
-            lc.dependent_is_ramp[0] = true;
-            lc.add_independent("TC_REBOIL_SP".to_string());
-            lc.add_independent("FC_REFLUX_SP".to_string());
-            lc.add_independent("PC_TOP_SP".to_string());
-            lc.add_independent("FC_DIST_SP".to_string());
-            lc.add_independent("FI_FEED_PV".to_string());
-            lc.subspace_trials = vec![crate::project::SubspaceTrial {
-                ttss_min: 180.0,
-                coeffs: 90,
-                oversample: 2,
-                max_order: 8,
-                enabled: true,
-            }];
-            lc.fir_trials = vec![crate::project::FirTrial {
-                ttss_min: 180.0,
-                coeffs: 90,
-                smoothing: 5.0,
-                enabled: true,
-            }];
-            lc.run_unconstrained = true;
-            lc.run_constrained = false;
+            {
+                let lc = &mut dp.ctrl_mut().cases[0];
+                lc.add_dependent("LI_ACCUM_PV".to_string());
+                lc.dependent_is_ramp[0] = true;
+                lc.add_independent("TC_REBOIL_SP".to_string());
+                lc.add_independent("FC_REFLUX_SP".to_string());
+                lc.add_independent("PC_TOP_SP".to_string());
+                lc.add_independent("FC_DIST_SP".to_string());
+                lc.add_independent("FI_FEED_PV".to_string());
+                lc.subspace_trials = vec![crate::project::SubspaceTrial {
+                    ttss_min: 180.0,
+                    coeffs: 90,
+                    oversample: 2,
+                    max_order: 8,
+                    enabled: true,
+                }];
+                lc.fir_trials = vec![crate::project::FirTrial {
+                    ttss_min: 180.0,
+                    coeffs: 90,
+                    smoothing: 5.0,
+                    enabled: true,
+                }];
+                lc.run_unconstrained = true;
+                lc.run_constrained = false;
+            }
 
-            let lbank = run_identification_case(lc, &dp.master, &dp.datasets)
+            let lbank = run_identification_case(&dp.ctrl().cases[0], &dp.ctrl().master, &dp.datasets)
                 .expect("Real DC4 LI_ACCUM_PV ramp ID should succeed");
             for cand in &lbank[0].candidates {
                 let rates: Vec<String> = cand
@@ -2797,5 +3420,341 @@ mod tests {
                 assert!((v.inverse(xf) - eu).abs() < 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn test_vector_scoped_vs_global_data_slices() {
+        use crate::project::{DataSlice, SliceKind};
+        let mut ds = generate_coupled_mimo_dataset(10.0);
+        // Existing default slice in synthetic dataset is Global (2230..2420s -> 2 clean segments)
+        assert_eq!(ds.valid_time_intervals().len(), 2);
+
+        // Add a Vector-Scoped bad slice ONLY on "Reflux" (500..800s)
+        ds.slices.push(DataSlice {
+            name: "Reflux_Sat".to_string(),
+            start_sec: 500.0,
+            end_sec: 800.0,
+            kind: SliceKind::ExcludeBad,
+            enabled: true,
+            vector_names: vec!["Reflux".to_string()],
+        });
+
+        // Case WITHOUT "Reflux" (e.g. Steam -> Btm_Temp) ignores Reflux's bad slice -> still 2 segments!
+        let iv_steam = ds.valid_time_intervals_for_vectors(&["Btm_Temp", "Steam"]);
+        assert_eq!(iv_steam.len(), 2, "Vector-scoped slice on Reflux must NOT cut Steam-only cases");
+
+        // Case WITH "Reflux" (Reflux -> Top_Comp) applies BOTH Global + Reflux bad slice -> 3 segments!
+        let iv_reflux = ds.valid_time_intervals_for_vectors(&["Top_Comp", "Reflux"]);
+        assert_eq!(iv_reflux.len(), 3, "Vector-scoped slice on Reflux MUST cut cases using Reflux");
+
+        // Verify local resources/dc4.amsp (if present) loads natively & runs closed-loop 9x4+1 DMC simulation!
+        let dc4_amsp = std::path::Path::new("../resources/dc4.amsp");
+        if dc4_amsp.exists() {
+            let loaded = StudioProject::load_from_file(dc4_amsp).expect("resources/dc4.amsp must load cleanly");
+            assert_eq!(loaded.datasets.len(), 1);
+            assert_eq!(loaded.datasets[0].row_count(), 21526);
+            assert_eq!(loaded.controllers.len(), 1);
+            assert_eq!(loaded.ctrl().master.cvs.len(), 9);
+            assert_eq!(loaded.ctrl().master.mvs.len(), 4);
+            assert_eq!(loaded.ctrl().master.dvs.len(), 1);
+            assert_eq!(loaded.ctrl().master.prediction_horizon, 180);
+            assert_eq!(loaded.datasets[0].vectors.len(), 30);
+            assert_eq!(loaded.datasets[0].interpolations.len(), 25);
+            assert_eq!(loaded.datasets[0].slices.len(), 6);
+            assert_eq!(loaded.ctrl().cases.len(), 19);
+            let sim = run_closed_loop_sim(&loaded.ctrl().master, &SimConfig { num_scans: 20, ..Default::default() });
+            assert_eq!(sim.solver_failures, 0, "Full 9x4+1 DC4 Master Model closed-loop sim must have 0 solver failures");
+        }
+    }
+
+    #[test]
+    fn test_case_results_and_multi_controllers_persist_across_gzip_amsp_roundtrip() {
+        let mut proj = StudioProject::new_blank();
+        proj.ctrl_mut().master.name = "DC4_v1_Base".to_string();
+        proj.datasets.push(generate_coupled_mimo_dataset(10.0));
+        {
+            let c0 = &mut proj.ctrl_mut().cases[0];
+            c0.dataset_indices = vec![0];
+            c0.dependents = vec!["Top_Comp".to_string()];
+            c0.independents = vec!["Reflux".to_string(), "Steam".to_string()];
+            c0.subspace_trials = vec![project::SubspaceTrial {
+                ttss_min: 5.0,
+                coeffs: 30,
+                oversample: 2,
+                max_order: 6,
+                enabled: true,
+            }];
+            c0.fir_trials = vec![project::FirTrial {
+                ttss_min: 5.0,
+                coeffs: 30,
+                smoothing: 2.0,
+                enabled: true,
+            }];
+            c0.run_unconstrained = true;
+            c0.run_constrained = false;
+        }
+        proj.sync_all();
+
+        let banks = run_identification_case(&proj.ctrl().cases[0], &proj.ctrl().master, &proj.datasets)
+            .expect("case identification should succeed");
+        assert_eq!(banks.len(), 1);
+        assert_eq!(banks[0].candidates.len(), 2);
+        proj.ctrl_mut().cases[0].results = banks;
+        proj.ctrl_mut().cases[0].results[0].selected_candidate = 1;
+        proj.ctrl_mut().cases[0].last_status = "Identified 2 candidates".to_string();
+
+        // Duplicate controller into an independent v2 branch sharing the same Dataset!
+        let dup_idx = proj.duplicate_controller(0).expect("duplicate_controller should succeed");
+        assert_eq!(dup_idx, 1);
+        assert_eq!(proj.controllers.len(), 2);
+        assert_eq!(proj.active_controller_idx(), 1);
+        assert_eq!(proj.ctrl().master.name, "DC4_v1_Base_Copy");
+        proj.ctrl_mut().master.name = "DC4_v2_Alt".to_string();
+        proj.ctrl_mut().cases[0].dependents.push("Btm_Temp".to_string());
+        // Original controller v1 must remain completely untouched
+        assert_eq!(proj.controllers[0].cases[0].dependents.len(), 1);
+        assert_eq!(proj.controllers[1].cases[0].dependents.len(), 2);
+
+        // Add a 3rd blank controller and delete it; deleting down to 0 must be refused
+        let blank_idx = proj.add_controller("Temp_Branch");
+        assert_eq!(proj.controllers.len(), 3);
+        assert!(proj.delete_controller(blank_idx));
+        assert_eq!(proj.controllers.len(), 2);
+
+        let tmp = std::env::temp_dir().join("authrity_test_multi_ctrl_persist.amsp");
+        proj.save_to_file(&tmp).expect("gzip atomic save should succeed");
+
+        let raw_disk = std::fs::read(&tmp).unwrap();
+        assert!(raw_disk.len() >= 2 && raw_disk[0] == 0x1f && raw_disk[1] == 0x8b, "saved .amsp should be gzip-compressed");
+
+        let reloaded = StudioProject::load_from_file(&tmp).expect("gzip .amsp reload should succeed");
+        let _ = std::fs::remove_file(&tmp);
+
+        assert_eq!(reloaded.datasets.len(), 1);
+        assert_eq!(reloaded.controllers.len(), 2);
+        assert_eq!(reloaded.controllers[0].master.name, "DC4_v1_Base");
+        assert_eq!(reloaded.controllers[1].master.name, "DC4_v2_Alt");
+        assert_eq!(reloaded.controllers[0].cases[0].dependents.len(), 1);
+        assert_eq!(reloaded.controllers[1].cases[0].dependents.len(), 2);
+        assert_eq!(reloaded.controllers[0].cases[0].last_status, "Identified 2 candidates");
+        assert_eq!(reloaded.controllers[0].cases[0].results.len(), 1);
+        let bank = &reloaded.controllers[0].cases[0].results[0];
+        assert_eq!(bank.selected_candidate, 1);
+        assert_eq!(bank.candidates.len(), 2);
+        for (orig, loaded) in proj.controllers[0].cases[0].results[0].candidates.iter().zip(bank.candidates.iter()) {
+            assert_eq!(orig.label, loaded.label);
+            assert!((orig.r2 - loaded.r2).abs() < 1e-12);
+            assert!((orig.rmse - loaded.rmse).abs() < 1e-12);
+            assert_eq!(orig.curves.len(), loaded.curves.len());
+            assert_eq!(orig.curves[0].step_curve.len(), loaded.curves[0].step_curve.len());
+            assert_eq!(orig.predicted.len(), loaded.predicted.len());
+        }
+    }
+
+    #[test]
+    fn test_steady_state_simulator_shadow_prices_min_cost_vs_min_move_and_dv_step() {
+        use crate::model::MvOptType;
+        use crate::ui::opt_tab::compute_steady_state_snapshot;
+
+        // 1. Test MinCost (pushes MV to lower limit with positive shadow price) vs MinMove (stays put!)
+        let mut proj = StudioProject::default();
+        let m = &mut proj.ctrl_mut().master;
+        m.cvs[0].low = 0.0;
+        m.cvs[0].high = 100.0;
+        m.cvs[1].low = 0.0;
+        m.cvs[1].high = 100.0;
+        m.mvs[0].opt_type = MvOptType::MinCost;
+        m.mvs[0].lp_cost = 10.0; // Positive cost -> minimize MV0 down to its low limit
+        m.mvs[1].opt_type = MvOptType::MinMove;
+        m.mvs[1].lp_cost = 10.0; // Ignored under MinMove!
+
+        let mv_meas = vec![50.0, 50.0];
+        let mv_on = vec![true, true];
+        let dv_meas = vec![50.0];
+        let dv_base = vec![50.0];
+        let cv_meas = vec![50.0, 50.0];
+        let cv_on = vec![true, true];
+
+        let snap = compute_steady_state_snapshot(m, &mv_meas, &mv_on, &dv_meas, &dv_base, &cv_meas, &cv_on);
+        assert!(snap.result.solved && snap.result.feasible);
+        assert!(
+            (snap.result.mv_targets[0] - m.mvs[0].low).abs() < 0.05,
+            "MinCost MV0 (+10 cost) should drive to low limit {}, got {}",
+            m.mvs[0].low,
+            snap.result.mv_targets[0]
+        );
+        assert!(
+            snap.result.mv_shadow_low[0] > 5.0,
+            "Binding MV0 lower limit should have strong positive shadow price (~10), got {}",
+            snap.result.mv_shadow_low[0]
+        );
+        assert!(
+            (snap.result.mv_targets[1] - 50.0).abs() < 0.5,
+            "MinMove MV1 should stay near current 50.0 when CVs are inside zone, got {}",
+            snap.result.mv_targets[1]
+        );
+
+        // 2. Test measured DV feedforward step in closed-loop simulator (0 solver failures)
+        let sim = run_closed_loop_sim(
+            m,
+            &SimConfig {
+                num_scans: 40,
+                dv_step_idx: 0,
+                dv_step_delta: 15.0,
+                dv_step_scan: 10,
+                ..Default::default()
+            },
+        );
+        assert_eq!(sim.solver_failures, 0);
+
+        // 3. Verify Steady-State Simulator runs cleanly on real 9x4+1 DC4 Master Model
+        let dc4_amsp = std::path::Path::new("../resources/dc4.amsp");
+        if dc4_amsp.exists() {
+            let mut loaded = StudioProject::load_from_file(dc4_amsp).unwrap();
+            let mut opt_state = OptTabState::default();
+            opt_state.run_ss_sim(loaded.ctrl_mut());
+            let ss = opt_state.last_sim.expect("DC4 SS sim should produce snapshot");
+            assert!(ss.result.solved, "DC4 Stage-1 LP/QP must solve cleanly");
+            assert_eq!(ss.cv_ss_eu.len(), 9);
+            let li_res = ss.cv_ramp_residual[3].expect("LI_ACCUM_PV must report ramp residual");
+            assert!(
+                li_res.abs() < 1e-3,
+                "LI_ACCUM_PV inside [35,65] must hold exact zero-slope mass balance (0.000/m), got {:.4}",
+                li_res
+            );
+
+            // Verify custom SS operating-point measurements persist across gzip .amsp save/load
+            let dm = &loaded.ctrl().master;
+            let ss_bench = compute_steady_state_snapshot(
+                dm,
+                &[280.0, 400.0, 130.0, 200.0],
+                &[true; 4],
+                &[600.0],
+                &[600.0],
+                &[10.0, 0.9, 280.0, 50.0, 4.0, 58.0, 50.0, 50.0, 400.0],
+                &[true; 9],
+            );
+            assert!(ss_bench.result.solved);
+            assert!((ss_bench.result.mv_targets[0] - 297.5).abs() < 0.5, "TC_REBOIL_SP ~297.5");
+            assert!((ss_bench.result.mv_targets[1] - 403.5).abs() < 0.5, "FC_REFLUX_SP ~403.5");
+            assert!((ss_bench.result.mv_targets[2] - 139.6).abs() < 0.5, "PC_TOP_SP ~139.6");
+            assert!((ss_bench.result.mv_targets[3] - 197.6).abs() < 0.5, "FC_DIST_SP ~197.6");
+            assert!((ss_bench.cv_ss_eu[5] - 37.5).abs() < 0.8, "PC_TOP_OP ~37.5");
+            assert!(ss_bench.cv_ramp_residual[3].unwrap().abs() < 1e-3);
+
+            // Test persistence of ss_op across .amsp round-trip in /tmp
+            loaded.ctrl_mut().ss_op.mv_meas = vec![280.0, 400.0, 130.0, 200.0];
+            loaded.ctrl_mut().ss_op.dv_meas = vec![600.0];
+            loaded.ctrl_mut().ss_op.cv_meas = vec![10.0, 0.9, 280.0, 50.0, 4.0, 58.0, 50.0, 50.0, 400.0];
+            let tmp_path = std::env::temp_dir().join("test_ss_op_persist.amsp");
+            loaded.save_to_file(&tmp_path).unwrap();
+            let reloaded = StudioProject::load_from_file(&tmp_path).unwrap();
+            let _ = std::fs::remove_file(&tmp_path);
+            assert_eq!(reloaded.ctrl().ss_op.mv_meas, vec![280.0, 400.0, 130.0, 200.0]);
+            assert_eq!(reloaded.ctrl().ss_op.dv_meas, vec![600.0]);
+            assert_eq!(reloaded.ctrl().ss_op.cv_meas[1], 0.9);
+            assert_eq!(reloaded.ctrl().ss_op.cv_meas[5], 58.0);
+
+            // 4. Verify interactive step-by-step SimSession (t=0 horizon preview + Step 1) on real 9x4+1 DC4 (P=180, M=30)
+            let mut dc4_ctrl = reloaded.controllers[0].clone();
+            let mut sess = simulator::SimSession::default();
+            sess.initialize(&mut dc4_ctrl);
+            let hor0 = sess.horizon.as_ref().expect("t=0 preview horizon must be computed");
+            assert!(
+                matches!(hor0.status, clarabel::solver::SolverStatus::Solved | clarabel::solver::SolverStatus::AlmostSolved),
+                "DC4 dynamic t=0 solve must succeed cleanly, got {:?}",
+                hor0.status
+            );
+            assert_eq!(hor0.horizon_time_min.len(), dc4_ctrl.master.prediction_horizon + 1);
+            assert_eq!(hor0.mv_plan.len(), 4);
+            assert_eq!(hor0.cv_open_loop.len(), 9);
+            assert_eq!(hor0.cv_closed_loop.len(), 9);
+            assert!(
+                hor0.mv_current_move[0] > 0.05,
+                "From AYc5=0.9 / DP=4.0, TC_REBOIL_SP current move must be positive, got {:.4}",
+                hor0.mv_current_move[0]
+            );
+            sess.step_one(&mut dc4_ctrl);
+            assert_eq!(sess.scan_index, 1);
+            assert_eq!(sess.solver_failures, 0);
+            assert_eq!(sess.hist_time_min.len(), 2);
+        }
+    }
+
+    #[test]
+    fn test_deployment_io_contract_yaml_csv_and_pre_deploy_checks() {
+        let mut m = model::StudioModel::default();
+        m.deploy.node_prefix = "U2.".to_string();
+        m.deploy.separator = ".".to_string();
+        m.deploy.namespace_uri = "urn:plant:unit2:dmc".to_string();
+        let mv0 = m.mvs[0].name.clone();
+        m.deploy.set_override(
+            &format!("MV:{}:SP", mv0),
+            "DCS.LIC101.SP_RCAS",
+            &m.deploy.default_node_id(&mv0, "SP"),
+        );
+
+        // 1. Pre-deploy checks pass cleanly on default valid model
+        let checks = m.pre_deploy_checks();
+        assert!(
+            checks
+                .iter()
+                .all(|c| c.severity != model::DeployCheckSeverity::Error),
+            "Default model should have zero blocking deploy errors: {:?}",
+            checks
+        );
+
+        // 2. Generated YAML, JSON, and CSV honor prefix/separator/overrides, include diagnostics, and emit ZERO ModeTarget
+        let yaml = m.to_opcua_yaml();
+        let json_str = m.to_json_pretty().expect("JSON export");
+        let csv = m.to_dcs_io_csv();
+
+        assert!(!yaml.contains("ModeTarget"), "YAML must never emit ModeTarget");
+        assert!(!json_str.contains("ModeTarget"), "JSON must never emit ModeTarget");
+        assert!(!csv.contains("ModeTarget"), "CSV must never emit ModeTarget");
+
+        assert!(yaml.contains("namespace: \"urn:plant:unit2:dmc\""));
+        assert!(yaml.contains("WhyOff"));
+        assert!(yaml.contains("LastRunTime"));
+        assert!(yaml.contains("ControllerStatus"));
+        assert!(yaml.contains("Feasible"));
+        assert!(yaml.contains("ActiveConstraints"));
+        assert!(yaml.contains("nodeId: \"DCS.LIC101.SP_RCAS\""));
+
+        assert!(json_str.contains("\"system_nodes\""));
+        assert!(json_str.contains("\"why_off\""));
+        assert!(json_str.contains("\"last_run_time\""));
+        assert!(json_str.contains("DCS.LIC101.SP_RCAS"));
+
+        // 3. Exported JSON stays 100% backward-compatible with apc_engine::config::UnifiedModel
+        let parsed: authrity_apc_engine::config::UnifiedModel =
+            serde_json::from_str(&json_str).expect("UnifiedModel must deserialize exported JSON");
+        assert_eq!(parsed.variables.mvs[0].node_ids.sp, "DCS.LIC101.SP_RCAS");
+        assert_eq!(
+            parsed.variables.mvs[0].node_ids.pv,
+            format!("U2.{}.PV", mv0)
+        );
+
+        // 4. CSV contains header + DCS_Interface markers + overridden NodeId
+        assert!(csv.starts_with("Variable,Category,Parameter,Direction,DCS_Interface,DataType,NodeId,InitialValue,Description\n"));
+        assert!(csv.contains("DCS.LIC101.SP_RCAS"));
+        assert!(csv.contains(",WhyOff,APC -> DCS,Yes,String,"));
+        assert!(csv.contains(",LastRunTime,APC -> DCS,Yes,String,"));
+
+        // 5. Duplicate NodeId collision is caught as a blocking Error
+        let mv1 = m.mvs[1].name.clone();
+        m.deploy.set_override(
+            &format!("MV:{}:SP", mv1),
+            "DCS.LIC101.SP_RCAS",
+            &m.deploy.default_node_id(&mv1, "SP"),
+        );
+        let dup_checks = m.pre_deploy_checks();
+        assert!(
+            dup_checks.iter().any(|c| {
+                c.severity == model::DeployCheckSeverity::Error
+                    && c.title.contains("NodeId Uniqueness")
+            }),
+            "Duplicate NodeId collision must be flagged as blocking Error"
+        );
     }
 }

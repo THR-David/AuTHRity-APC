@@ -647,6 +647,7 @@ pub fn generate_coupled_mimo_dataset(sample_time: f64) -> StudioDataset {
             end_sec: 2420.0,
             kind: SliceKind::ExcludeBad,
             enabled: true,
+            vector_names: Vec::new(),
         }],
         interpolations: Vec::new(),
         vector_lists: Vec::new(),
@@ -695,6 +696,7 @@ struct NormalEquations {
 /// Produces a full candidate bank per active CV:
 ///   • Subspace [Unc] & [Con] for each Subspace TTSS horizon (e.g. 45, 90, 120 min)
 ///   • FIR [Unc] & [Con] for each FIR TTSS horizon
+#[allow(dead_code)]
 pub fn run_identification_case(
     case: &IdCase,
     master: &StudioModel,
@@ -1108,7 +1110,12 @@ fn extract_miso_segments(
             }
         }
 
-        for (t_start, t_end) in ds.valid_time_intervals() {
+        // Apply ALL Global slices + any Vector-Scoped slice matching this Dependent or any active Independent!
+        let mut active_vec_names: Vec<&str> = Vec::with_capacity(1 + input_vec_names.len());
+        active_vec_names.push(cv_vec_name);
+        active_vec_names.extend_from_slice(input_vec_names);
+
+        for (t_start, t_end) in ds.valid_time_intervals_for_vectors(&active_vec_names) {
             if t_end - t_start < 4.0 * dt {
                 continue;
             }

@@ -14,6 +14,7 @@ use crate::sysid::{
     list_questdb_tags, load_dataset_from_file, load_dataset_from_questdb,
 };
 use crate::theme::ThemeTokens;
+use crate::ui::{num_f64, num_u32};
 use crate::vector_ops::{
     compute_stats, evaluate_formula, extract_formula_variables, substitute_formula_bindings,
     unpack_formula_to_bindings, REGISTERED_FUNCTIONS,
@@ -88,6 +89,8 @@ pub struct DatasetsTabState {
     pub mark_mode: bool,
     pub mark_draft_start: Option<f64>,
     pub marked_range: Option<(f64, f64)>,
+    /// `false` (default) = slice targets plotted vectors (or selected target vector); `true` = Global (All Vectors).
+    pub slice_scope_global: bool,
     pub interp_target: Option<String>, // None = All Plotted Vectors, Some(name) = specific vector
     pub interp_note: String,
 
@@ -131,6 +134,7 @@ impl Default for DatasetsTabState {
             mark_mode: false,
             mark_draft_start: None,
             marked_range: None,
+            slice_scope_global: false,
             interp_target: None,
             interp_note: "Spike cleanup".to_string(),
             status: "Ready — import a .clc/.csv plant file or connect QuestDB Historian.".to_string(),
@@ -244,9 +248,12 @@ pub fn show(
                 ui.label("Dataset Name:");
                 ui.add(egui::TextEdit::singleline(&mut state.qdb_dataset_name).desired_width(125.0));
                 ui.label("Last (min):");
-                ui.add(egui::DragValue::new(&mut state.qdb_minutes).range(1..=43200));
+                let mut mins = state.qdb_minutes.max(1) as u32;
+                if num_u32(ui, &mut mins).width(58.0).range(1..=43200).show().changed() {
+                    state.qdb_minutes = mins as i64;
+                }
                 ui.label("Sample (s):");
-                ui.add(egui::DragValue::new(&mut state.qdb_sample_sec).range(1..=300));
+                num_u32(ui, &mut state.qdb_sample_sec).width(48.0).range(1..=300).show();
             });
 
             if !state.qdb_available_tags.is_empty() {
@@ -511,9 +518,9 @@ pub fn show(
                         .on_hover_text("Uncheck to lock or manually edit Y-axis Min / Max while zooming X");
                     if !state.auto_y {
                         ui.label(RichText::new("Y Min:").small().color(tokens.text_secondary));
-                        ui.add(egui::DragValue::new(&mut state.y_min).speed((data_y_max - data_y_min).max(1.0) * 0.01));
+                        num_f64(ui, &mut state.y_min).width(64.0).decimals(3).show();
                         ui.label(RichText::new("Y Max:").small().color(tokens.text_secondary));
-                        ui.add(egui::DragValue::new(&mut state.y_max).speed((data_y_max - data_y_min).max(1.0) * 0.01));
+                        num_f64(ui, &mut state.y_max).width(64.0).decimals(3).show();
                     }
                 }
 
@@ -529,12 +536,10 @@ pub fn show(
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut state.plot_height)
-                            .speed(4.0)
-                            .range(200.0..=920.0)
-                            .suffix(" px"),
-                    );
+                    let mut ph = state.plot_height as f64;
+                    if num_f64(ui, &mut ph).width(48.0).range(200.0..=920.0).decimals(0).suffix("px").show().changed() {
+                        state.plot_height = ph as f32;
+                    }
                     ui.label(RichText::new("Height:").small().color(tokens.text_muted));
                 });
             });
@@ -583,38 +588,94 @@ pub fn show(
 
                         ui.separator();
 
-                        if tokens.accent_button(ui, "Mark Bad (Exclude)", tokens.danger).clicked() {
+                        // Scope selector: Plotted Vectors (default for localized upsets like valve saturation!) vs Global (All Vectors)
+                        let plotted_list: Vec<String> = ds
+                            .vectors
+                            .iter()
+                            .filter(|v| state.plotted_vectors.contains(&v.name))
+                            .map(|v| v.name.clone())
+                            .collect();
+                        let scope_vecs: Vec<String> = if state.slice_scope_global {
+                            Vec::new()
+                        } else if let Some(ref single) = state.interp_target {
+                            vec![single.clone()]
+                        } else {
+                            plotted_list.clone()
+                        };
+                        let scope_desc = if scope_vecs.is_empty() {
+                            "Global (All)".to_string()
+                        } else if scope_vecs.len() == 1 {
+                            scope_vecs[0].clone()
+                        } else {
+                            format!("Plotted ({})", scope_vecs.len())
+                        };
+
+                        ui.checkbox(&mut state.slice_scope_global, "Global Slice")
+                            .on_hover_text(
+                                "Unchecked: slice applies ONLY to plotted/selected vector(s) (e.g. saturated PC_TOP_OP).\nChecked: Global slice applies to ALL vectors in dataset (e.g. trim start/end or cut Day 2).",
+                            );
+
+                        let overlapping_bad_slices = ds
+                            .slices
+                            .iter()
+                            .filter(|s| {
+                                s.enabled
+                                    && s.kind == SliceKind::ExcludeBad
+                                    && s.end_sec > a
+                                    && s.start_sec < b
+                            })
+                            .count();
+
+                        if tokens
+                            .accent_button(
+                                ui,
+                                &format!("Mark Bad [{}]", scope_desc),
+                                tokens.danger,
+                            )
+                            .clicked()
+                        {
                             let idx = ds.slices.len() + 1;
+                            let name = if scope_vecs.is_empty() {
+                                format!("Bad_Global_{}", idx)
+                            } else {
+                                format!("Bad_{}_{}", scope_vecs[0], idx)
+                            };
                             ds.slices.push(DataSlice {
-                                name: format!("Bad_{}", idx),
+                                name,
                                 start_sec: a,
                                 end_sec: b,
                                 kind: SliceKind::ExcludeBad,
                                 enabled: true,
+                                vector_names: scope_vecs.clone(),
                             });
                             state.status = format!(
-                                "Added Exclude slice ({} → {})",
+                                "Added {} Exclude slice ({} -> {})",
+                                scope_desc,
                                 ds.format_time(a, true),
                                 ds.format_time(b, true)
                             );
                             state.marked_range = None;
                         }
 
-                        if ui.button("Mark Good (Include)").clicked() {
-                            let idx = ds.slices.len() + 1;
-                            ds.slices.push(DataSlice {
-                                name: format!("Good_{}", idx),
-                                start_sec: a,
-                                end_sec: b,
-                                kind: SliceKind::IncludeOnly,
-                                enabled: true,
-                            });
-                            state.status = format!(
-                                "Added Include window ({} → {})",
-                                ds.format_time(a, true),
-                                ds.format_time(b, true)
-                            );
-                            state.marked_range = None;
+                        if overlapping_bad_slices > 0 {
+                            if tokens
+                                .accent_button(
+                                    ui,
+                                    &format!("Clear Bad ({})", overlapping_bad_slices),
+                                    tokens.ok,
+                                )
+                                .on_hover_text("Un-mark / restore Good data by carving this timeframe out of overlapping Bad slice(s)")
+                                .clicked()
+                            {
+                                let cleared = ds.clear_bad_slices_in_range(a, b);
+                                state.status = format!(
+                                    "Restored Good data across {} overlapping Bad slice(s) ({} -> {})",
+                                    cleared,
+                                    ds.format_time(a, true),
+                                    ds.format_time(b, true)
+                                );
+                                state.marked_range = None;
+                            }
                         }
 
                         ui.separator();
@@ -734,7 +795,17 @@ pub fn show(
                 let n_sub = plotted_indices.len();
                 let sub_h = (state.plot_height / (n_sub as f32)).clamp(140.0, 440.0);
                 let link_id = egui::Id::new(("ds_dist_x", ds_idx));
-                let mut new_x_bounds: Option<(f64, f64)> = None;
+                let sub_x_mem_id = egui::Id::new(("ds_dist_sub_prev_x", ds_idx));
+                let mut sub_prev_map: HashMap<usize, (f64, f64)> = ui
+                    .ctx()
+                    .data_mut(|d| d.get_temp::<HashMap<usize, (f64, f64)>>(sub_x_mem_id).unwrap_or_default());
+                let prev_shared_x = if state.unlock_x_zoom && !did_reset_x {
+                    state.last_x_bounds.unwrap_or((-edge_pad, dur_sec + edge_pad))
+                } else {
+                    sub_prev_map.clear();
+                    (-edge_pad, dur_sec + edge_pad)
+                };
+                let mut updated_x: Option<(f64, f64)> = None;
                 let mut clicked_x: Option<f64> = None;
 
                 for (sub_i, &v_idx) in plotted_indices.iter().enumerate() {
@@ -766,7 +837,7 @@ pub fn show(
                     let mut plot = Plot::new(("dataset_dist_plot", ds_idx, v_idx))
                         .height(sub_h)
                         .set_margin_fraction(egui::vec2(0.0, 0.0))
-                        .link_axis(link_id, [true, false])
+                        .y_axis_min_width(58.0)
                         .link_cursor(link_id, [true, false])
                         .show_axes([is_last, true])
                         .x_axis_formatter(move |mark: GridMark, range: &std::ops::RangeInclusive<f64>| {
@@ -840,22 +911,38 @@ pub fn show(
                         plot_ui.line(Line::new(pts).color(col).width(2.0));
 
                         let cur_bounds = plot_ui.plot_bounds();
-                        let (x0, x1) = if state.unlock_x_zoom && !did_reset_x {
+                        if state.unlock_x_zoom && !did_reset_x {
                             let min_x = cur_bounds.min()[0].max(-max_pan_pad);
                             let max_x = cur_bounds.max()[0].min(dur_sec + max_pan_pad);
-                            if max_x > min_x + 1.0 {
-                                new_x_bounds = Some((min_x, max_x));
-                                (min_x, max_x)
-                            } else {
-                                new_x_bounds = Some((-edge_pad, dur_sec + edge_pad));
-                                (-edge_pad, dur_sec + edge_pad)
+                            // Compare against THIS subplot's own last-applied X bounds so zooming/dragging
+                            // ANY subplot (1st, 2nd, 3rd...) cleanly drives the shared X window without fighting!
+                            if let Some(my_prev) = sub_prev_map.get(&v_idx).copied() {
+                                let i_moved = (min_x - my_prev.0).abs() > 1e-2
+                                    || (max_x - my_prev.1).abs() > 1e-2;
+                                if i_moved && max_x > min_x + 1.0 && updated_x.is_none() {
+                                    updated_x = Some((min_x, max_x));
+                                }
                             }
+                            let apply_x = updated_x.unwrap_or(prev_shared_x);
+                            plot_ui.set_plot_bounds(PlotBounds::from_min_max(
+                                [apply_x.0, vy_min],
+                                [apply_x.1, vy_max],
+                            ));
+                            sub_prev_map.insert(v_idx, apply_x);
                         } else {
-                            (-edge_pad, dur_sec + edge_pad)
-                        };
-                        plot_ui.set_plot_bounds(PlotBounds::from_min_max([x0, vy_min], [x1, vy_max]));
+                            let full_x = (-edge_pad, dur_sec + edge_pad);
+                            plot_ui.set_plot_bounds(PlotBounds::from_min_max(
+                                [full_x.0, vy_min],
+                                [full_x.1, vy_max],
+                            ));
+                            sub_prev_map.insert(v_idx, full_x);
+                        }
 
-                        if state.mark_mode && plot_ui.response().clicked() {
+                        // Allow Mark Timeframe clicks BOTH when zoomed AND when unzoomed!
+                        let primary_click = plot_ui.response().clicked()
+                            || (plot_ui.response().hovered()
+                                && plot_ui.ctx().input(|i| i.pointer.primary_clicked()));
+                        if state.mark_mode && primary_click {
                             if let Some(pos) = plot_ui.pointer_coordinate() {
                                 clicked_x = Some(pos.x.clamp(0.0, dur_sec));
                             }
@@ -867,8 +954,17 @@ pub fn show(
                     }
                 }
 
-                if state.unlock_x_zoom {
-                    state.last_x_bounds = new_x_bounds;
+                ui.ctx().data_mut(|d| d.insert_temp(sub_x_mem_id, sub_prev_map));
+
+                if state.unlock_x_zoom && !did_reset_x {
+                    if let Some(nx) = updated_x {
+                        state.last_x_bounds = Some(nx);
+                        ui.ctx().request_repaint();
+                    } else if state.last_x_bounds.is_none() {
+                        state.last_x_bounds = Some(prev_shared_x);
+                    }
+                } else {
+                    state.last_x_bounds = None;
                 }
                 if let Some(t_click) = clicked_x {
                     handle_mark_click(state, t_click);
@@ -1024,8 +1120,11 @@ pub fn show(
                         [x1, shade_y_max],
                     ));
 
-                    // Click-to-mark timeframe endpoints when Mark Timeframe mode is active
-                    if state.mark_mode && plot_ui.response().clicked() {
+                    // Click-to-mark timeframe endpoints BOTH when zoomed AND when unzoomed!
+                    let primary_click = plot_ui.response().clicked()
+                        || (plot_ui.response().hovered()
+                            && plot_ui.ctx().input(|i| i.pointer.primary_clicked()));
+                    if state.mark_mode && primary_click {
                         if let Some(pos) = plot_ui.pointer_coordinate() {
                             handle_mark_click(state, pos.x.clamp(0.0, dur_sec));
                         }
@@ -1099,29 +1198,19 @@ pub fn show(
 
                 if state.show_modifications_panel {
                     ui.separator();
-                    if ui.small_button("+ Exclude Slice").clicked() {
+                    if ui.small_button("+ Global Bad Slice").clicked() {
                         let dur = ds.duration_sec().max(10.0);
                         let n = ds.slices.len() + 1;
                         ds.slices.push(DataSlice {
-                            name: format!("Exclude_{}", n),
+                            name: format!("Bad_Global_{}", n),
                             start_sec: dur * 0.2,
                             end_sec: dur * 0.3,
                             kind: SliceKind::ExcludeBad,
                             enabled: true,
+                            vector_names: Vec::new(),
                         });
                     }
-                    if ui.small_button("+ Include Window").clicked() {
-                        let dur = ds.duration_sec().max(10.0);
-                        let n = ds.slices.len() + 1;
-                        ds.slices.push(DataSlice {
-                            name: format!("Good_Window_{}", n),
-                            start_sec: 0.0,
-                            end_sec: dur,
-                            kind: SliceKind::IncludeOnly,
-                            enabled: true,
-                        });
-                    }
-                    if ds.interpolations.len() > plotted_interp_count {
+                    if ds.interpolations.len() > plotted_interp_count || ds.slices.iter().any(|s| !s.is_global()) {
                         ui.checkbox(&mut state.show_all_modifications, "Show All Vectors");
                     }
                 }
@@ -1221,23 +1310,84 @@ pub fn show(
                 });
             }
 
-            // Data Slices (Exclude Bad / Include Good)
-            if !ds.slices.is_empty() {
+            // Data Slices (Global + Vector-Scoped Exclude Bad / Include Good)
+            let plotted_vec_names: Vec<String> = ds
+                .vectors
+                .iter()
+                .filter(|v| state.plotted_vectors.contains(&v.name))
+                .map(|v| v.name.clone())
+                .collect();
+            let all_vec_names: Vec<String> = ds.vectors.iter().map(|v| v.name.clone()).collect();
+            let visible_slices: Vec<usize> = ds
+                .slices
+                .iter()
+                .enumerate()
+                .filter(|(_, sl)| {
+                    state.show_all_modifications
+                        || sl.is_global()
+                        || sl.vector_names.iter().any(|n| state.plotted_vectors.contains(n))
+                })
+                .map(|(i, _)| i)
+                .collect();
+
+            if !visible_slices.is_empty() {
                 ui.add_space(6.0);
-                ui.label(RichText::new("DATA SLICES (EXCLUDE BAD / INCLUDE GOOD)").size(10.0).strong().color(tokens.warn));
-                for (i, sl) in ds.slices.iter_mut().enumerate() {
+                ui.label(
+                    RichText::new("DATA SLICES (GLOBAL & VECTOR-SCOPED)")
+                        .size(10.0)
+                        .strong()
+                        .color(tokens.warn),
+                );
+                for i in visible_slices {
+                    let sl = &mut ds.slices[i];
                     ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut sl.enabled, "");
-                        ui.add(egui::TextEdit::singleline(&mut sl.name).desired_width(115.0));
+                        ui.add(egui::TextEdit::singleline(&mut sl.name).desired_width(120.0));
                         egui::ComboBox::from_id_salt(("slice_kind", ds_idx, i))
+                            .width(105.0)
                             .selected_text(sl.kind.label())
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut sl.kind, SliceKind::ExcludeBad, SliceKind::ExcludeBad.label());
                                 ui.selectable_value(&mut sl.kind, SliceKind::IncludeOnly, SliceKind::IncludeOnly.label());
                             });
+
+                        // Interactive Scope selector: Global (All) vs specific vector checkboxes!
+                        let scope_col = if sl.is_global() { tokens.warn } else { tokens.info };
+                        let scope_lbl = format!("[{}]", sl.scope_label());
+                        ui.menu_button(RichText::new(scope_lbl).small().strong().color(scope_col), |ui| {
+                            let is_g = sl.is_global();
+                            if ui.selectable_label(is_g, "Global (All Vectors)").clicked() {
+                                sl.vector_names.clear();
+                                ui.close_menu();
+                            }
+                            if !plotted_vec_names.is_empty()
+                                && ui
+                                    .button(format!("Set to Plotted ({})", plotted_vec_names.len()))
+                                    .clicked()
+                            {
+                                sl.vector_names = plotted_vec_names.clone();
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                                for vn in &all_vec_names {
+                                    let mut has = sl.vector_names.contains(vn);
+                                    if ui.checkbox(&mut has, vn).changed() {
+                                        if has {
+                                            sl.vector_names.push(vn.clone());
+                                        } else {
+                                            sl.vector_names.retain(|x| x != vn);
+                                        }
+                                    }
+                                }
+                            });
+                        })
+                        .response
+                        .on_hover_text("Click to change which vector(s) this slice applies to (or make it Global)");
+
                         ui.label(
                             RichText::new(format!(
-                                "{} → {}",
+                                "{} -> {}",
                                 format_axis_time(epoch0, sl.start_sec, true),
                                 format_axis_time(epoch0, sl.end_sec, true)
                             ))
@@ -1246,9 +1396,9 @@ pub fn show(
                             .color(tokens.text_secondary),
                         );
                         ui.label(RichText::new("Start (s):").small().color(tokens.text_muted));
-                        ui.add(egui::DragValue::new(&mut sl.start_sec).speed(20.0).range(0.0..=dur));
+                        num_f64(ui, &mut sl.start_sec).width(68.0).range(0.0..=dur).decimals(1).show();
                         ui.label(RichText::new("End (s):").small().color(tokens.text_muted));
-                        ui.add(egui::DragValue::new(&mut sl.end_sec).speed(20.0).range(0.0..=dur));
+                        num_f64(ui, &mut sl.end_sec).width(68.0).range(0.0..=dur).decimals(1).show();
                         if ui.small_button("×").clicked() {
                             slice_rm = Some(i);
                         }
@@ -1407,7 +1557,7 @@ fn show_calculated_vector_modal(
                                         });
                                 }
                                 VarBindingKind::Constant(ref mut val) => {
-                                    ui.add(egui::DragValue::new(val).speed(0.1));
+                                    num_f64(ui, val).width(96.0).decimals(6).show();
                                 }
                             }
                             ui.end_row();
@@ -1584,25 +1734,31 @@ fn draw_timeframe_overlays(
         .anchor(egui::Align2::RIGHT_BOTTOM),
     );
 
-    // 1. Exclude / Include slice regions (omitted from legend — vectors only!)
-    for sl in ds.slices.iter().filter(|s| s.enabled && s.end_sec > s.start_sec) {
-        let (fill, border) = match sl.kind {
-            SliceKind::ExcludeBad => (
-                Color32::from_rgba_unmultiplied(
-                    tokens.danger.r(),
-                    tokens.danger.g(),
-                    tokens.danger.b(),
-                    44,
-                ),
+    // 1. Exclude / Include slice regions (Global shows everywhere; Vector-Scoped shows ONLY on matching vectors!)
+    for sl in ds.slices.iter().filter(|s| {
+        s.enabled
+            && s.end_sec > s.start_sec
+            && match only_vector {
+                Some(vn) => s.applies_to_vector(vn),
+                None => {
+                    s.is_global()
+                        || state.show_all_modifications
+                        || s.vector_names.iter().any(|n| state.plotted_vectors.contains(n))
+                }
+            }
+    }) {
+        let is_global = sl.is_global();
+        let (fill, border) = match (sl.kind, is_global) {
+            (SliceKind::ExcludeBad, true) => (
+                Color32::from_rgba_unmultiplied(tokens.danger.r(), tokens.danger.g(), tokens.danger.b(), 44),
                 tokens.danger,
             ),
-            SliceKind::IncludeOnly => (
-                Color32::from_rgba_unmultiplied(
-                    tokens.ok.r(),
-                    tokens.ok.g(),
-                    tokens.ok.b(),
-                    38,
-                ),
+            (SliceKind::ExcludeBad, false) => (
+                Color32::from_rgba_unmultiplied(tokens.warn.r(), tokens.warn.g(), tokens.warn.b(), 42),
+                tokens.warn,
+            ),
+            (SliceKind::IncludeOnly, _) => (
+                Color32::from_rgba_unmultiplied(tokens.ok.r(), tokens.ok.g(), tokens.ok.b(), 38),
                 tokens.ok,
             ),
         };
@@ -1612,7 +1768,11 @@ fn draw_timeframe_overlays(
             [sl.end_sec, shade_y_max],
             [sl.start_sec, shade_y_max],
         ]);
-        plot_ui.polygon(Polygon::new(poly).fill_color(fill).stroke(Stroke::new(1.0, border)));
+        let mut p = Polygon::new(poly).fill_color(fill).stroke(Stroke::new(1.1, border));
+        if !is_global {
+            p = p.style(LineStyle::dashed_dense());
+        }
+        plot_ui.polygon(p);
     }
 
     // 2. Documented Interpolation highlight bands (filtered to this subplot or plotted vectors)

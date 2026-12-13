@@ -988,20 +988,45 @@ impl ThemeTokens {
         });
     }
 
-    /// Compact CAD-style KPI pill that ALWAYS renders `KEY  VALUE` left-to-right,
-    /// even when placed inside a `right_to_left` status bar!
+    /// Compact CAD-style KPI pill rendered via a single `LayoutJob` so it ALWAYS renders
+    /// `KEY  VALUE` left-to-right AND sizes tightly to its exact text width inside `right_to_left` bars
+    /// (avoiding greedy `with_layout` expansion that causes overlapping pills!).
     pub fn kpi_pill(&self, ui: &mut egui::Ui, key: &str, value: &str, value_color: Color32) {
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            key,
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(10.5),
+                color: self.text_muted,
+                ..Default::default()
+            },
+        );
+        job.append(
+            "  ",
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(10.5),
+                color: self.text_muted,
+                ..Default::default()
+            },
+        );
+        job.append(
+            value,
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(11.5),
+                color: value_color,
+                ..Default::default()
+            },
+        );
         Frame::new()
             .fill(self.card_header_bg)
             .stroke(Stroke::new(1.0, self.border_subtle))
             .corner_radius(CornerRadius::same(self.radius_sm))
             .inner_margin(Margin::symmetric(7, 2))
             .show(ui, |ui| {
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.label(RichText::new(key).size(10.5).strong().color(self.text_muted));
-                    ui.label(RichText::new(value).size(11.5).strong().color(value_color));
-                });
+                ui.add(egui::Label::new(job).extend());
             });
     }
 

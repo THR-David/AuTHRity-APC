@@ -6,9 +6,10 @@
 //   • DVs Table (Typical Move, Limits, Validity Clamps)
 
 use crate::model::{
-    CvModeChoice, MvModeChoice, StudioCv, StudioDv, StudioModel, StudioMv, VariableTransform,
+    MvOptType, StudioCv, StudioDv, StudioModel, StudioMv, VariableTransform,
 };
 use crate::theme::ThemeTokens;
+use crate::ui::{num_ece, num_f64, num_rank, num_u32, num_usize};
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{Line, LineStyle, Plot, PlotPoints};
@@ -22,11 +23,12 @@ enum CvTableView {
 fn edit_opt_limit(ui: &mut egui::Ui, val: &mut Option<f64>, default_seed: f64) {
     let mut active = val.is_some();
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
         if ui.checkbox(&mut active, "").changed() {
             *val = if active { Some(default_seed) } else { None };
         }
         if let Some(v) = val.as_mut() {
-            ui.add(egui::DragValue::new(v).speed(1.0));
+            num_f64(ui, v).width(62.0).decimals(3).show();
         } else {
             ui.label(RichText::new("off").small().color(ui.visuals().weak_text_color()));
         }
@@ -62,18 +64,35 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                         ui.label(RichText::new("Watchdog Health:").color(tokens.warn));
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("HB").small().color(tokens.text_muted));
-                            ui.add(egui::DragValue::new(&mut model.watchdog.heartbeat_sec).speed(1.0).range(1.0..=300.0).suffix("s"))
+                            num_f64(ui, &mut model.watchdog.heartbeat_sec)
+                                .width(42.0)
+                                .range(1.0..=300.0)
+                                .decimals(1)
+                                .suffix("s")
+                                .show()
                                 .on_hover_text("OPC UA watchdog heartbeat toggle period (seconds)");
                             ui.label(RichText::new("Fail").small().color(tokens.text_muted));
-                            ui.add(egui::DragValue::new(&mut model.watchdog.max_solver_failures).range(1..=50))
+                            num_u32(ui, &mut model.watchdog.max_solver_failures)
+                                .width(34.0)
+                                .range(1..=50)
+                                .show()
                                 .on_hover_text("Max consecutive solver failures before auto-shed to OFF");
                             ui.label(RichText::new("Miss").small().color(tokens.text_muted));
-                            ui.add(egui::DragValue::new(&mut model.watchdog.max_missed_cycles).range(1..=50))
+                            num_u32(ui, &mut model.watchdog.max_missed_cycles)
+                                .width(34.0)
+                                .range(1..=50)
+                                .show()
                                 .on_hover_text("Max consecutive missed scan cycles before auto-shed");
                             ui.label(RichText::new("MinCV/MV").small().color(tokens.text_muted));
-                            ui.add(egui::DragValue::new(&mut model.watchdog.min_good_cvs).range(0..=100))
+                            num_u32(ui, &mut model.watchdog.min_good_cvs)
+                                .width(32.0)
+                                .range(0..=100)
+                                .show()
                                 .on_hover_text("Minimum good CVs required to stay ON");
-                            ui.add(egui::DragValue::new(&mut model.watchdog.min_good_mvs).range(0..=100))
+                            num_u32(ui, &mut model.watchdog.min_good_mvs)
+                                .width(32.0)
+                                .range(0..=100)
+                                .show()
                                 .on_hover_text("Minimum active RCAS MVs required to stay ON");
                         });
                         ui.end_row();
@@ -88,8 +107,12 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                     egui::Grid::new("tuning_grid").num_columns(4).spacing([10.0, 5.0]).show(ui, |ui| {
                         ui.label(RichText::new("Sample Time (s):").color(tokens.text_secondary));
                         let mut ts_val = model.sample_time;
-                        if ui
-                            .add(egui::DragValue::new(&mut ts_val).speed(1.0).range(0.5..=600.0).suffix(" s"))
+                        if num_f64(ui, &mut ts_val)
+                            .width(58.0)
+                            .range(0.5..=600.0)
+                            .decimals(2)
+                            .suffix("s")
+                            .show()
                             .on_hover_text("Controller execution interval (resamples StepResponse curves automatically)")
                             .changed()
                         {
@@ -98,8 +121,12 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                         }
                         ui.label(RichText::new("Master TTSS:").color(tokens.text_secondary));
                         let mut ttss_val = model.tss_minutes();
-                        if ui
-                            .add(egui::DragValue::new(&mut ttss_val).speed(5.0).range(1.0..=1440.0).suffix(" min"))
+                        if num_f64(ui, &mut ttss_val)
+                            .width(58.0)
+                            .range(1.0..=1440.0)
+                            .decimals(1)
+                            .suffix("min")
+                            .show()
                             .on_hover_text("Time to Steady State (resamples/extends StepResponse curves automatically)")
                             .changed()
                         {
@@ -109,23 +136,39 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                         ui.end_row();
 
                         ui.label(RichText::new("Pred Horizon (P):").color(tokens.text_secondary));
-                        if ui
-                            .add(egui::DragValue::new(&mut model.prediction_horizon).speed(1).range(5..=600))
+                        if num_usize(ui, &mut model.prediction_horizon)
+                            .width(58.0)
+                            .range(5..=600)
+                            .show()
                             .changed()
                         {
                             model.control_horizon = model.control_horizon.clamp(1, model.prediction_horizon);
                             model.sync_dimensions();
                         }
                         ui.label(RichText::new("Control Horizon (M):").color(tokens.text_secondary));
-                        ui.add(egui::DragValue::new(&mut model.control_horizon).speed(1).range(1..=model.prediction_horizon));
+                        num_usize(ui, &mut model.control_horizon)
+                            .width(58.0)
+                            .range(1..=model.prediction_horizon)
+                            .show();
                         ui.end_row();
 
                         ui.label(RichText::new("Terminal Weight:").color(tokens.text_secondary));
-                        ui.add(egui::DragValue::new(&mut model.terminal_weight_factor).speed(0.1).range(1.0..=50.0));
+                        num_f64(ui, &mut model.terminal_weight_factor)
+                            .width(58.0)
+                            .range(1.0..=50.0)
+                            .decimals(2)
+                            .show();
                         ui.label(RichText::new("Solver Tol / Iter:").color(tokens.text_secondary));
                         ui.horizontal(|ui| {
-                            ui.add(egui::DragValue::new(&mut model.solver_tolerance).speed(1e-6).range(1e-8..=1e-2));
-                            ui.add(egui::DragValue::new(&mut model.max_iterations).speed(5).range(20..=500));
+                            num_f64(ui, &mut model.solver_tolerance)
+                                .width(68.0)
+                                .range(1e-8..=1e-2)
+                                .decimals(6)
+                                .show();
+                            num_usize(ui, &mut model.max_iterations)
+                                .width(46.0)
+                                .range(20..=500)
+                                .show();
                         });
                         ui.end_row();
                     });
@@ -165,32 +208,31 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                 match cv_view {
                     CvTableView::LimitsAndTuning => {
                         TableBuilder::new(ui)
+                            .id_salt("cfg_cv_limits_tbl")
                             .striped(true)
-                            .resizable(true)
+                            .resizable(false)
                             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                            .column(Column::initial(95.0)) // Tag
-                            .column(Column::initial(50.0)) // Units
-                            .column(Column::initial(78.0)) // Mode
-                            .column(Column::initial(48.0)) // Rank Hi
-                            .column(Column::initial(48.0)) // Rank Lo
-                            .column(Column::initial(62.0)) // SS ECE Hi
-                            .column(Column::initial(62.0)) // SS ECE Lo
-                            .column(Column::initial(64.0)) // Dyn ECE Hi
-                            .column(Column::initial(64.0)) // Dyn ECE Lo
-                            .column(Column::initial(58.0)) // LP Cost
-                            .column(Column::initial(48.0)) // Alpha
-                            .column(Column::initial(54.0)) // Bias Flt
-                            .column(Column::initial(54.0)) // LL
-                            .column(Column::initial(54.0)) // Low
-                            .column(Column::initial(54.0)) // Target
-                            .column(Column::initial(54.0)) // High
-                            .column(Column::initial(54.0)) // HH
-                            .column(Column::initial(28.0)) // Del
+                            .column(Column::exact(126.0).clip(true)) // Tag
+                            .column(Column::exact(54.0).clip(true))  // Units
+                            .column(Column::exact(48.0).clip(true))  // Rank Hi
+                            .column(Column::exact(48.0).clip(true))  // Rank Lo
+                            .column(Column::exact(62.0).clip(true))  // SS ECE Hi
+                            .column(Column::exact(62.0).clip(true))  // SS ECE Lo
+                            .column(Column::exact(62.0).clip(true))  // Dyn ECE Hi
+                            .column(Column::exact(62.0).clip(true))  // Dyn ECE Lo
+                            .column(Column::exact(60.0).clip(true))  // LP Cost
+                            .column(Column::exact(50.0).clip(true))  // Alpha
+                            .column(Column::exact(50.0).clip(true))  // Bias Flt
+                            .column(Column::exact(68.0).clip(true))  // LL
+                            .column(Column::exact(68.0).clip(true))  // Low
+                            .column(Column::exact(68.0).clip(true))  // Target
+                            .column(Column::exact(68.0).clip(true))  // High
+                            .column(Column::exact(68.0).clip(true))  // HH
+                            .column(Column::exact(28.0).clip(true))  // Del
                             .header(22.0, |mut header| {
                                 for (label, color) in [
                                     ("Tag", tokens.text_primary),
                                     ("Units", tokens.text_secondary),
-                                    ("Mode", tokens.info),
                                     ("Rk Hi", tokens.warn),
                                     ("Rk Lo", tokens.warn),
                                     ("SS Hi", tokens.purple),
@@ -214,33 +256,23 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                             })
                             .body(|mut body| {
                                 for (idx, cv) in model.cvs.iter_mut().enumerate() {
-                                    body.row(24.0, |mut row| {
-                                        row.col(|ui| { ui.text_edit_singleline(&mut cv.name); });
-                                        row.col(|ui| { ui.text_edit_singleline(&mut cv.units); });
-                                        row.col(|ui| {
-                                            egui::ComboBox::from_id_salt(("cv_mode", idx))
-                                                .width(72.0)
-                                                .selected_text(cv.mode.label())
-                                                .show_ui(ui, |ui| {
-                                                    for opt in [CvModeChoice::Target, CvModeChoice::Zone, CvModeChoice::Maximize, CvModeChoice::Minimize] {
-                                                        ui.selectable_value(&mut cv.mode, opt, opt.label());
-                                                    }
-                                                });
-                                        });
-                                        row.col(|ui| { ui.add(egui::DragValue::new(&mut cv.rank).range(1..=10)); });
-                                        row.col(|ui| { ui.add(egui::DragValue::new(&mut cv.rank_low).range(1..=10)); });
-                                        row.col(|ui| { ui.add(egui::DragValue::new(&mut cv.ece_high).speed(0.1).range(1e-4..=1e6)); });
-                                        row.col(|ui| { ui.add(egui::DragValue::new(&mut cv.ece_low).speed(0.1).range(1e-4..=1e6)); });
-                                        row.col(|ui| { ui.add(egui::DragValue::new(&mut cv.dyn_ece_high).speed(0.1).range(1e-4..=1e6)); });
-                                        row.col(|ui| { ui.add(egui::DragValue::new(&mut cv.dyn_ece_low).speed(0.1).range(1e-4..=1e6)); });
-                                        row.col(|ui| { ui.add(egui::DragValue::new(&mut cv.lp_cost).speed(0.1)); });
-                                        row.col(|ui| { ui.add(egui::DragValue::new(&mut cv.alpha).speed(0.02).range(0.0..=0.99)); });
-                                        row.col(|ui| { ui.add(egui::DragValue::new(&mut cv.bias_filter).speed(0.02).range(0.01..=1.0)); });
-                                        row.col(|ui| { ui.add(egui::DragValue::new(&mut cv.low_low).speed(0.5)); });
-                                        row.col(|ui| { ui.add(egui::DragValue::new(&mut cv.low).speed(0.5)); });
-                                        row.col(|ui| { ui.add(egui::DragValue::new(&mut cv.target).speed(0.5)); });
-                                        row.col(|ui| { ui.add(egui::DragValue::new(&mut cv.high).speed(0.5)); });
-                                        row.col(|ui| { ui.add(egui::DragValue::new(&mut cv.high_high).speed(0.5)); });
+                                    body.row(25.0, |mut row| {
+                                        row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut cv.name).desired_width(118.0)); });
+                                        row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut cv.units).desired_width(46.0)); });
+                                        row.col(|ui| { num_rank(ui, &mut cv.rank).width(40.0).show(); });
+                                        row.col(|ui| { num_rank(ui, &mut cv.rank_low).width(40.0).show(); });
+                                        row.col(|ui| { num_ece(ui, &mut cv.ece_high).width(54.0).decimals(3).show(); });
+                                        row.col(|ui| { num_ece(ui, &mut cv.ece_low).width(54.0).decimals(3).show(); });
+                                        row.col(|ui| { num_ece(ui, &mut cv.dyn_ece_high).width(54.0).decimals(3).show(); });
+                                        row.col(|ui| { num_ece(ui, &mut cv.dyn_ece_low).width(54.0).decimals(3).show(); });
+                                        row.col(|ui| { num_f64(ui, &mut cv.lp_cost).width(52.0).decimals(3).show(); });
+                                        row.col(|ui| { num_f64(ui, &mut cv.alpha).width(42.0).range(0.0..=0.99).decimals(2).show(); });
+                                        row.col(|ui| { num_f64(ui, &mut cv.bias_filter).width(42.0).range(0.01..=1.0).decimals(2).show(); });
+                                        row.col(|ui| { num_f64(ui, &mut cv.low_low).width(60.0).decimals(3).show(); });
+                                        row.col(|ui| { num_f64(ui, &mut cv.low).width(60.0).decimals(3).show(); });
+                                        row.col(|ui| { num_f64(ui, &mut cv.target).width(60.0).decimals(3).show(); });
+                                        row.col(|ui| { num_f64(ui, &mut cv.high).width(60.0).decimals(3).show(); });
+                                        row.col(|ui| { num_f64(ui, &mut cv.high_high).width(60.0).decimals(3).show(); });
                                         row.col(|ui| {
                                             if ui.small_button("×").clicked() {
                                                 cv_to_remove = Some(idx);
@@ -252,20 +284,21 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                     }
                     CvTableView::RampsAnalyzersValidity => {
                         TableBuilder::new(ui)
+                            .id_salt("cfg_cv_ramps_tbl")
                             .striped(true)
-                            .resizable(true)
+                            .resizable(false)
                             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                            .column(Column::initial(110.0)) // Tag
-                            .column(Column::initial(84.0))  // Stability
-                            .column(Column::initial(92.0))  // Transform
-                            .column(Column::initial(74.0))  // Ramp Horizon
-                            .column(Column::initial(74.0))  // Max Imbalance
-                            .column(Column::initial(62.0))  // Ramp Rot
-                            .column(Column::initial(76.0))  // Intermittent
-                            .column(Column::initial(74.0))  // Timeout
-                            .column(Column::initial(56.0))  // Bias Flt
-                            .column(Column::initial(90.0))  // Valid Lo
-                            .column(Column::initial(90.0))  // Valid Hi
+                            .column(Column::exact(126.0).clip(true)) // Tag
+                            .column(Column::exact(88.0).clip(true))  // Stability
+                            .column(Column::exact(96.0).clip(true))  // Transform
+                            .column(Column::exact(78.0).clip(true))  // Ramp Horizon
+                            .column(Column::exact(76.0).clip(true))  // Max Imbalance
+                            .column(Column::exact(68.0).clip(true))  // Ramp Rot
+                            .column(Column::exact(82.0).clip(true))  // Intermittent
+                            .column(Column::exact(78.0).clip(true))  // Timeout
+                            .column(Column::exact(60.0).clip(true))  // Bias Flt
+                            .column(Column::exact(98.0).clip(true))  // Valid Lo
+                            .column(Column::exact(98.0).clip(true))  // Valid Hi
                             .header(22.0, |mut header| {
                                 for (label, color) in [
                                     ("Tag", tokens.text_primary),
@@ -287,7 +320,7 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                             })
                             .body(|mut body| {
                                 for (idx, cv) in model.cvs.iter_mut().enumerate() {
-                                    body.row(24.0, |mut row| {
+                                    body.row(25.0, |mut row| {
                                         row.col(|ui| { ui.label(RichText::new(&cv.name).strong()); });
                                         row.col(|ui| {
                                             let lbl = if cv.is_integrating { "Integrating" } else { "Stable" };
@@ -309,21 +342,21 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                                         });
                                         row.col(|ui| {
                                             if cv.is_integrating {
-                                                ui.add(egui::DragValue::new(&mut cv.ramp_horizon_min).speed(5.0).range(1.0..=1440.0).suffix("m"));
+                                                num_f64(ui, &mut cv.ramp_horizon_min).width(50.0).range(1.0..=1440.0).decimals(1).suffix("m").show();
                                             } else {
                                                 ui.label(RichText::new("—").color(tokens.text_muted));
                                             }
                                         });
                                         row.col(|ui| {
                                             if cv.is_integrating {
-                                                ui.add(egui::DragValue::new(&mut cv.ramp_max_imbalance).speed(0.1).range(0.0..=1e6));
+                                                num_f64(ui, &mut cv.ramp_max_imbalance).width(64.0).range(0.0..=1e6).decimals(3).show();
                                             } else {
                                                 ui.label(RichText::new("—").color(tokens.text_muted));
                                             }
                                         });
                                         row.col(|ui| {
                                             if cv.is_integrating {
-                                                ui.add(egui::DragValue::new(&mut cv.ramp_rotation).speed(0.05).range(0.1..=10.0));
+                                                num_f64(ui, &mut cv.ramp_rotation).width(56.0).range(0.1..=10.0).decimals(2).show();
                                             } else {
                                                 ui.label(RichText::new("—").color(tokens.text_muted));
                                             }
@@ -334,13 +367,13 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                                         });
                                         row.col(|ui| {
                                             if cv.is_intermittent {
-                                                ui.add(egui::DragValue::new(&mut cv.intermittent_timeout_min).speed(5.0).range(1.0..=1440.0).suffix("m"));
+                                                num_f64(ui, &mut cv.intermittent_timeout_min).width(50.0).range(1.0..=1440.0).decimals(1).suffix("m").show();
                                             } else {
                                                 ui.label(RichText::new("—").color(tokens.text_muted));
                                             }
                                         });
                                         row.col(|ui| {
-                                            ui.add(egui::DragValue::new(&mut cv.bias_filter).speed(0.02).range(0.01..=1.0));
+                                            num_f64(ui, &mut cv.bias_filter).width(48.0).range(0.01..=1.0).decimals(2).show();
                                         });
                                         row.col(|ui| {
                                             edit_opt_limit(ui, &mut cv.validity_low, cv.low_low - 10.0);
@@ -384,31 +417,32 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
             let mut mv_to_remove: Option<usize> = None;
             egui::ScrollArea::horizontal().id_salt("mv_table_scroll").show(ui, |ui| {
                 TableBuilder::new(ui)
+                    .id_salt("cfg_mv_tbl")
                     .striped(true)
-                    .resizable(true)
+                    .resizable(false)
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(Column::initial(95.0)) // Tag
-                    .column(Column::initial(50.0)) // Units
-                    .column(Column::initial(78.0)) // Mode
-                    .column(Column::initial(58.0)) // LP Cost
-                    .column(Column::initial(52.0)) // R-Wt
-                    .column(Column::initial(58.0)) // MaxMove
-                    .column(Column::initial(58.0)) // SS Max
-                    .column(Column::initial(58.0)) // MinMove
-                    .column(Column::initial(60.0)) // PV-SP Tol
-                    .column(Column::initial(54.0)) // Tgt Wt
-                    .column(Column::initial(54.0)) // LL
-                    .column(Column::initial(54.0)) // Low
-                    .column(Column::initial(54.0)) // High
-                    .column(Column::initial(54.0)) // HH
-                    .column(Column::initial(88.0)) // Valid Lo
-                    .column(Column::initial(88.0)) // Valid Hi
-                    .column(Column::initial(28.0)) // Del
+                    .column(Column::exact(126.0).clip(true)) // Tag
+                    .column(Column::exact(54.0).clip(true))  // Units
+                    .column(Column::exact(82.0).clip(true))  // Mode
+                    .column(Column::exact(60.0).clip(true))  // LP Cost
+                    .column(Column::exact(56.0).clip(true))  // R-Wt
+                    .column(Column::exact(60.0).clip(true))  // MaxMove
+                    .column(Column::exact(60.0).clip(true))  // SS Max
+                    .column(Column::exact(60.0).clip(true))  // MinMove
+                    .column(Column::exact(62.0).clip(true))  // PV-SP Tol
+                    .column(Column::exact(58.0).clip(true))  // Tgt Wt
+                    .column(Column::exact(68.0).clip(true))  // LL
+                    .column(Column::exact(68.0).clip(true))  // Low
+                    .column(Column::exact(68.0).clip(true))  // High
+                    .column(Column::exact(68.0).clip(true))  // HH
+                    .column(Column::exact(98.0).clip(true))  // Valid Lo
+                    .column(Column::exact(98.0).clip(true))  // Valid Hi
+                    .column(Column::exact(28.0).clip(true))  // Del
                     .header(22.0, |mut header| {
                         for (label, color) in [
                             ("Tag", tokens.text_primary),
                             ("Units", tokens.text_secondary),
-                            ("Mode", tokens.info),
+                            ("Opt Type", tokens.info),
                             ("LP Cost", tokens.teal),
                             ("R-Wt", tokens.text_secondary),
                             ("MaxMove", tokens.warn),
@@ -431,30 +465,44 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                     })
                     .body(|mut body| {
                         for (idx, mv) in model.mvs.iter_mut().enumerate() {
-                            body.row(24.0, |mut row| {
-                                row.col(|ui| { ui.text_edit_singleline(&mut mv.name); });
-                                row.col(|ui| { ui.text_edit_singleline(&mut mv.units); });
+                            body.row(25.0, |mut row| {
+                                row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut mv.name).desired_width(118.0)); });
+                                row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut mv.units).desired_width(46.0)); });
                                 row.col(|ui| {
-                                    egui::ComboBox::from_id_salt(("mv_mode", idx))
-                                        .width(72.0)
-                                        .selected_text(mv.mode.label())
+                                    egui::ComboBox::from_id_salt(("mv_opt_type_cfg", idx))
+                                        .width(74.0)
+                                        .selected_text(mv.opt_type.label())
                                         .show_ui(ui, |ui| {
-                                            for opt in [MvModeChoice::Target, MvModeChoice::Maximize, MvModeChoice::Minimize] {
-                                                ui.selectable_value(&mut mv.mode, opt, opt.label());
+                                            for &opt in MvOptType::ALL {
+                                                ui.selectable_value(&mut mv.opt_type, opt, opt.label());
                                             }
                                         });
                                 });
-                                row.col(|ui| { ui.add(egui::DragValue::new(&mut mv.lp_cost).speed(0.1)); });
-                                row.col(|ui| { ui.add(egui::DragValue::new(&mut mv.weight_r).speed(0.05).range(0.0..=1e5)); });
-                                row.col(|ui| { ui.add(egui::DragValue::new(&mut mv.max_move).speed(0.2).range(0.0..=1e5)); });
-                                row.col(|ui| { ui.add(egui::DragValue::new(&mut mv.max_ss_move).speed(0.5).range(0.0..=1e6)); });
-                                row.col(|ui| { ui.add(egui::DragValue::new(&mut mv.min_move).speed(0.01).range(0.0..=1e4)); });
-                                row.col(|ui| { ui.add(egui::DragValue::new(&mut mv.mv_pv_tol).speed(0.1).range(0.0..=1e5)); });
-                                row.col(|ui| { ui.add(egui::DragValue::new(&mut mv.target_weight).speed(0.05).range(0.0..=1e4)); });
-                                row.col(|ui| { ui.add(egui::DragValue::new(&mut mv.low_low).speed(0.5)); });
-                                row.col(|ui| { ui.add(egui::DragValue::new(&mut mv.low).speed(0.5)); });
-                                row.col(|ui| { ui.add(egui::DragValue::new(&mut mv.high).speed(0.5)); });
-                                row.col(|ui| { ui.add(egui::DragValue::new(&mut mv.high_high).speed(0.5)); });
+                                row.col(|ui| {
+                                    num_f64(ui, &mut mv.lp_cost)
+                                        .width(52.0)
+                                        .decimals(3)
+                                        .enabled(mv.opt_type == MvOptType::MinCost)
+                                        .show()
+                                        .on_hover_text("> 0 minimizes MV, < 0 maximizes MV (used in Min Cost mode)");
+                                });
+                                row.col(|ui| { num_f64(ui, &mut mv.weight_r).width(48.0).range(0.0..=1e5).decimals(3).show(); });
+                                row.col(|ui| { num_f64(ui, &mut mv.max_move).width(52.0).range(0.0..=1e5).decimals(3).show(); });
+                                row.col(|ui| { num_f64(ui, &mut mv.max_ss_move).width(52.0).range(0.0..=1e6).decimals(3).show(); });
+                                row.col(|ui| { num_f64(ui, &mut mv.min_move).width(52.0).range(0.0..=1e4).decimals(3).show(); });
+                                row.col(|ui| { num_f64(ui, &mut mv.mv_pv_tol).width(54.0).range(0.0..=1e5).decimals(3).show(); });
+                                row.col(|ui| {
+                                    num_f64(ui, &mut mv.target_weight)
+                                        .width(50.0)
+                                        .range(0.0..=1e4)
+                                        .decimals(3)
+                                        .enabled(mv.opt_type == MvOptType::Target)
+                                        .show();
+                                });
+                                row.col(|ui| { num_f64(ui, &mut mv.low_low).width(60.0).decimals(3).show(); });
+                                row.col(|ui| { num_f64(ui, &mut mv.low).width(60.0).decimals(3).show(); });
+                                row.col(|ui| { num_f64(ui, &mut mv.high).width(60.0).decimals(3).show(); });
+                                row.col(|ui| { num_f64(ui, &mut mv.high_high).width(60.0).decimals(3).show(); });
                                 row.col(|ui| { edit_opt_limit(ui, &mut mv.validity_low, mv.low_low - 10.0); });
                                 row.col(|ui| { edit_opt_limit(ui, &mut mv.validity_high, mv.high_high + 10.0); });
                                 row.col(|ui| {
@@ -492,17 +540,19 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
             if !model.dvs.is_empty() {
                 egui::ScrollArea::horizontal().id_salt("dv_table_scroll").show(ui, |ui| {
                     TableBuilder::new(ui)
+                        .id_salt("cfg_dv_tbl")
                         .striped(true)
+                        .resizable(false)
                         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .column(Column::initial(105.0))
-                        .column(Column::initial(150.0))
-                        .column(Column::initial(58.0))
-                        .column(Column::initial(64.0))
-                        .column(Column::initial(64.0))
-                        .column(Column::initial(64.0))
-                        .column(Column::initial(88.0))
-                        .column(Column::initial(88.0))
-                        .column(Column::initial(30.0))
+                        .column(Column::exact(126.0).clip(true))
+                        .column(Column::exact(160.0).clip(true))
+                        .column(Column::exact(58.0).clip(true))
+                        .column(Column::exact(68.0).clip(true))
+                        .column(Column::exact(68.0).clip(true))
+                        .column(Column::exact(68.0).clip(true))
+                        .column(Column::exact(98.0).clip(true))
+                        .column(Column::exact(98.0).clip(true))
+                        .column(Column::exact(28.0).clip(true))
                         .header(22.0, |mut header| {
                             for label in ["Tag", "Description", "Units", "TypMove", "Low", "High", "Valid Lo", "Valid Hi", ""] {
                                 header.col(|ui| {
@@ -512,13 +562,13 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                         })
                         .body(|mut body| {
                             for (idx, dv) in model.dvs.iter_mut().enumerate() {
-                                body.row(24.0, |mut row| {
-                                    row.col(|ui| { ui.text_edit_singleline(&mut dv.name); });
-                                    row.col(|ui| { ui.text_edit_singleline(&mut dv.description); });
-                                    row.col(|ui| { ui.text_edit_singleline(&mut dv.units); });
-                                    row.col(|ui| { ui.add(egui::DragValue::new(&mut dv.typical_move).speed(0.5).range(0.001..=1e6)); });
-                                    row.col(|ui| { ui.add(egui::DragValue::new(&mut dv.low).speed(0.5)); });
-                                    row.col(|ui| { ui.add(egui::DragValue::new(&mut dv.high).speed(0.5)); });
+                                body.row(25.0, |mut row| {
+                                    row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut dv.name).desired_width(118.0)); });
+                                    row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut dv.description).desired_width(152.0)); });
+                                    row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut dv.units).desired_width(50.0)); });
+                                    row.col(|ui| { num_f64(ui, &mut dv.typical_move).width(60.0).range(0.001..=1e6).decimals(3).show(); });
+                                    row.col(|ui| { num_f64(ui, &mut dv.low).width(60.0).decimals(3).show(); });
+                                    row.col(|ui| { num_f64(ui, &mut dv.high).width(60.0).decimals(3).show(); });
                                     row.col(|ui| { edit_opt_limit(ui, &mut dv.validity_low, dv.low - 10.0); });
                                     row.col(|ui| { edit_opt_limit(ui, &mut dv.validity_high, dv.high + 10.0); });
                                     row.col(|ui| {
@@ -683,7 +733,7 @@ pub fn show_transform_editor_modal(
                 VariableTransform::Log { offset } => {
                     ui.horizontal(|ui| {
                         ui.label("Formula:  Xf = ln( max(EU + offset, 1e-9) )    Offset:");
-                        ui.add(egui::DragValue::new(offset).speed(0.01).range(-1e6..=1e6));
+                        num_f64(ui, offset).width(74.0).range(-1e6..=1e6).decimals(4).show();
                     });
                     ui.label(
                         RichText::new("Ideal for trace overhead/bottoms composition analyzers (e.g. C5 in distillate).")
@@ -724,8 +774,8 @@ pub fn show_transform_editor_modal(
                                 let n_pts = points.len();
                                 for (i, (eu, xf)) in points.iter_mut().enumerate() {
                                     ui.label(RichText::new(format!("{}", i + 1)).small().color(tokens.text_muted));
-                                    ui.add(egui::DragValue::new(eu).speed(0.5));
-                                    ui.add(egui::DragValue::new(xf).speed(0.5));
+                                    num_f64(ui, eu).width(84.0).decimals(4).show();
+                                    num_f64(ui, xf).width(84.0).decimals(4).show();
                                     if n_pts > 2 && ui.small_button("×").clicked() {
                                         rm_idx = Some(i);
                                     } else {

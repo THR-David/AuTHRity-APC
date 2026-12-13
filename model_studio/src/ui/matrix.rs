@@ -7,9 +7,10 @@
 //   • Ramp badges & rate readout (EU/min) for Integrating CVs + Collapsible RGA Diagnostics
 
 use crate::model::{apply_curve_ops, CurveOp, CurveOpStep, ModelKind};
-use crate::project::StudioProject;
+use crate::project::{StudioController, StudioProject};
 use crate::sysid::fit_fopdt_to_step_curve;
 use crate::theme::ThemeTokens;
+use crate::ui::{num_f64, num_usize};
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotBounds, PlotPoints};
 
@@ -63,14 +64,16 @@ pub fn show(
     tokens: &ThemeTokens,
 ) {
     project.sync_all();
+    let ds_count = project.datasets.len();
+    let ctrl = project.ctrl_mut();
 
-    let mv_curves = project.master.active_mv_curves();
-    let dv_curves = project.master.active_dv_curves();
-    let ts = project.master.sample_time.max(0.1);
-    let p_horizon = project.master.prediction_horizon.max(1);
+    let mv_curves = ctrl.master.active_mv_curves();
+    let dv_curves = ctrl.master.active_dv_curves();
+    let ts = ctrl.master.sample_time.max(0.1);
+    let p_horizon = ctrl.master.prediction_horizon.max(1);
     let t_max_min = ((p_horizon as f64) * ts) / 60.0;
 
-    if project.master.cvs.is_empty() || (project.master.mvs.is_empty() && project.master.dvs.is_empty()) {
+    if ctrl.master.cvs.is_empty() || (ctrl.master.mvs.is_empty() && ctrl.master.dvs.is_empty()) {
         tokens.card_block(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(40.0);
@@ -100,7 +103,7 @@ pub fn show(
         typical_move: f64,
     }
     let mut rows: Vec<InputRow> = Vec::new();
-    for (j, mv) in project.master.mvs.iter().enumerate() {
+    for (j, mv) in ctrl.master.mvs.iter().enumerate() {
         rows.push(InputRow {
             idx: j,
             is_dv: false,
@@ -110,7 +113,7 @@ pub fn show(
         });
     }
     if !state.hide_dvs {
-        for (d, dv) in project.master.dvs.iter().enumerate() {
+        for (d, dv) in ctrl.master.dvs.iter().enumerate() {
             rows.push(InputRow {
                 idx: d,
                 is_dv: true,
@@ -122,7 +125,7 @@ pub fn show(
     }
 
     // Precompute per-Output-column symmetric Y limit so every plot in a CV column shares one scale
-    let n_cv = project.master.cvs.len();
+    let n_cv = ctrl.master.cvs.len();
     let mut col_y_max = vec![1.0_f64; n_cv];
     for cv_i in 0..n_cv {
         let mut peak = 0.0_f64;
@@ -147,43 +150,41 @@ pub fn show(
             tokens.kpi_pill(
                 ui,
                 "DIMS",
-                &format!("{} CV × {} MV + {} DV", project.master.cvs.len(), project.master.mvs.len(), project.master.dvs.len()),
+                &format!("{} CV × {} MV + {} DV", ctrl.master.cvs.len(), ctrl.master.mvs.len(), ctrl.master.dvs.len()),
                 tokens.info,
             );
 
             ui.separator();
             ui.label(RichText::new("Master TTSS:").small().strong().color(tokens.teal));
-            let mut ttss_val = project.master.tss_minutes();
-            if ui
-                .add(
-                    egui::DragValue::new(&mut ttss_val)
-                        .speed(5.0)
-                        .range(1.0..=1440.0)
-                        .suffix(" min"),
-                )
+            let mut ttss_val = ctrl.master.tss_minutes();
+            if num_f64(ui, &mut ttss_val)
+                .width(56.0)
+                .range(1.0..=1440.0)
+                .decimals(1)
+                .suffix("min")
+                .show()
                 .on_hover_text("Change Master Model Time-to-Steady-State (automatically extends/resamples existing curves)")
                 .changed()
             {
-                let cur_ts = project.master.sample_time;
-                project.master.set_timing(cur_ts, ttss_val);
+                let cur_ts = ctrl.master.sample_time;
+                ctrl.master.set_timing(cur_ts, ttss_val);
             }
             ui.label(RichText::new("Ts:").small().color(tokens.text_secondary));
-            let mut ts_val = project.master.sample_time;
-            if ui
-                .add(
-                    egui::DragValue::new(&mut ts_val)
-                        .speed(1.0)
-                        .range(1.0..=600.0)
-                        .suffix(" s"),
-                )
+            let mut ts_val = ctrl.master.sample_time;
+            if num_f64(ui, &mut ts_val)
+                .width(48.0)
+                .range(1.0..=600.0)
+                .decimals(1)
+                .suffix("s")
+                .show()
                 .on_hover_text("Controller scan sample time (automatically resamples existing curves)")
                 .changed()
             {
-                let cur_ttss = project.master.tss_minutes();
-                project.master.set_timing(ts_val, cur_ttss);
+                let cur_ttss = ctrl.master.tss_minutes();
+                ctrl.master.set_timing(ts_val, cur_ttss);
             }
             ui.label(
-                RichText::new(format!("(P={})", project.master.prediction_horizon))
+                RichText::new(format!("(P={})", ctrl.master.prediction_horizon))
                     .small()
                     .monospace()
                     .color(tokens.text_muted),
@@ -194,7 +195,7 @@ pub fn show(
                 .on_hover_text("Scale each row's step curves by its Typical Move to show real engineering impact");
             ui.checkbox(&mut state.shared_column_y, "Shared Column Y-Scale")
                 .on_hover_text("Give every plot in an Output column the same symmetric ±Y scale so dominant gains stand out");
-            if !project.master.dvs.is_empty() {
+            if !ctrl.master.dvs.is_empty() {
                 ui.checkbox(&mut state.hide_dvs, "Hide DVs");
             }
             ui.separator();
@@ -208,7 +209,7 @@ pub fn show(
 
     ui.add_space(8.0);
 
-    // Deferred context-menu actions so we never mutate `project.master` mid-borrow
+    // Deferred context-menu actions so we never mutate `ctrl.master` mid-borrow
     enum CellAction {
         OpenWorkbench(usize, usize, bool),
         ToggleLock(usize, usize, bool),
@@ -233,7 +234,7 @@ pub fn show(
                     // Header row
                     ui.label(RichText::new("Input \\ Output").small().strong().color(tokens.text_muted));
                     ui.label(RichText::new("Typical\nMove").small().strong().color(tokens.warn));
-                    for (cv_i, cv) in project.master.cvs.iter().enumerate() {
+                    for (cv_i, cv) in ctrl.master.cvs.iter().enumerate() {
                         let col_resp = ui.vertical(|ui| {
                             ui.set_width(cell_w + 14.0);
                             ui.horizontal(|ui| {
@@ -245,10 +246,14 @@ pub fn show(
                                     ui.label(RichText::new("LAB").size(9.5).strong().color(tokens.purple));
                                 }
                             });
-                            let rank_str = if cv.rank == cv.rank_low {
-                                format!("Rank {}", cv.rank)
-                            } else {
-                                format!("R:{}/{}", cv.rank, cv.rank_low)
+                            let hi_act = authrity_apc_engine::steady_state::is_limit_active(cv.rank, cv.ece_high);
+                            let lo_act = authrity_apc_engine::steady_state::is_limit_active(cv.rank_low, cv.ece_low);
+                            let rank_str = match (hi_act, lo_act) {
+                                (false, false) => "Indication".to_string(),
+                                (true, true) if cv.rank == cv.rank_low => format!("Rank {}", cv.rank),
+                                (true, true) => format!("R:{}/{}", cv.rank, cv.rank_low),
+                                (true, false) => format!("R:{}/off", cv.rank),
+                                (false, true) => format!("R:off/{}", cv.rank_low),
                             };
                             let sub = if cv.units.is_empty() {
                                 rank_str
@@ -293,15 +298,11 @@ pub fn show(
                         // Inline editable Typical Move cell
                         ui.vertical_centered(|ui| {
                             let val = if r.is_dv {
-                                &mut project.master.dvs[r.idx].typical_move
+                                &mut ctrl.master.dvs[r.idx].typical_move
                             } else {
-                                &mut project.master.mvs[r.idx].typical_move
+                                &mut ctrl.master.mvs[r.idx].typical_move
                             };
-                            ui.add(
-                                egui::DragValue::new(val)
-                                    .speed(0.1)
-                                    .range(0.001..=1e6),
-                            );
+                            num_f64(ui, val).width(58.0).range(0.001..=1e6).decimals(3).show();
                         });
 
                         let mult = if state.scale_by_typical_move { r.typical_move } else { 1.0 };
@@ -315,16 +316,16 @@ pub fn show(
                             let peak_abs = curve.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
                             let is_empty_cell = peak_abs < 1e-9;
                             let is_selected = state.selected_cell == Some((cv_i, r.idx, r.is_dv));
-                            let is_int = project.master.cvs[cv_i].is_integrating;
+                            let is_int = ctrl.master.cvs[cv_i].is_integrating;
                             let prov = if r.is_dv {
-                                project.dv_provenance[cv_i][r.idx].as_str()
+                                ctrl.dv_provenance[cv_i][r.idx].as_str()
                             } else {
-                                project.mv_provenance[cv_i][r.idx].as_str()
+                                ctrl.mv_provenance[cv_i][r.idx].as_str()
                             };
                             let meta = if r.is_dv {
-                                &project.master.dv_cell_meta[cv_i][r.idx]
+                                &ctrl.master.dv_cell_meta[cv_i][r.idx]
                             } else {
-                                &project.master.mv_cell_meta[cv_i][r.idx]
+                                &ctrl.master.mv_cell_meta[cv_i][r.idx]
                             };
                             let is_locked = meta.locked;
                             let active_ops_count = meta.ops.iter().filter(|s| s.enabled).count();
@@ -362,7 +363,7 @@ pub fn show(
                                                 )
                                                 .on_hover_text(format!(
                                                     "No relationship ({} <- {})\nRight-click for Curve Workbench / Paste / Lock",
-                                                    project.master.cvs[cv_i].name, r.name
+                                                    ctrl.master.cvs[cv_i].name, r.name
                                                 ));
                                             if btn.clicked() {
                                                 state.selected_cell = Some((cv_i, r.idx, r.is_dv));
@@ -425,17 +426,17 @@ pub fn show(
                                                 let hover = if is_int {
                                                     format!(
                                                         "{} <- {} [RAMP]\nSource: {}\nUnit ramp rate = {:+.5} {}/min{}\nRight-click for Curve Workbench",
-                                                        project.master.cvs[cv_i].name,
+                                                        ctrl.master.cvs[cv_i].name,
                                                         r.name,
                                                         prov,
                                                         curve_tail_ramp_rate_per_min(curve, ts),
-                                                        project.master.cvs[cv_i].units,
+                                                        ctrl.master.cvs[cv_i].units,
                                                         ops_summary
                                                     )
                                                 } else {
                                                     format!(
                                                         "{} <- {}\nSource: {}\nUnit gain K = {:+.4}{}\nRight-click for Curve Workbench",
-                                                        project.master.cvs[cv_i].name,
+                                                        ctrl.master.cvs[cv_i].name,
                                                         r.name,
                                                         prov,
                                                         curve.last().copied().unwrap_or(0.0),
@@ -502,7 +503,7 @@ pub fn show(
                                                     Line::new(pts)
                                                         .color(line_col)
                                                         .width(2.0)
-                                                        .name(format!("{}<-{}", project.master.cvs[cv_i].name, r.name)),
+                                                        .name(format!("{}<-{}", ctrl.master.cvs[cv_i].name, r.name)),
                                                 );
                                                 plot_ui.set_plot_bounds(PlotBounds::from_min_max(
                                                     [0.0, -y_lim],
@@ -542,7 +543,7 @@ pub fn show(
                             }
                             cell_interact.context_menu(|ui| {
                                 ui.label(
-                                    RichText::new(format!("{} <- {}", project.master.cvs[cv_i].name, r.name))
+                                    RichText::new(format!("{} <- {}", ctrl.master.cvs[cv_i].name, r.name))
                                         .small()
                                         .strong()
                                         .color(tokens.accent_master),
@@ -587,7 +588,7 @@ pub fn show(
 
         // --- 2. Collapsible Build Diagnostics: Steady-State Gain / Ramp Matrix & RGA ---
         ui.add_space(10.0);
-        let (g, rga_opt, cond_opt) = project.master.steady_state_gain_and_rga();
+        let (g, rga_opt, cond_opt) = ctrl.master.steady_state_gain_and_rga();
         tokens.card_block(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let arrow = if state.show_diagnostics { "v" } else { ">" };
@@ -623,18 +624,18 @@ pub fn show(
                     );
                     egui::Grid::new("rga_grid").striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
                         ui.label("");
-                        for mv in &project.master.mvs {
+                        for mv in &ctrl.master.mvs {
                             ui.label(RichText::new(&mv.name).strong().color(tokens.info));
                         }
                         ui.end_row();
-                        for (i, cv) in project.master.cvs.iter().enumerate() {
+                        for (i, cv) in ctrl.master.cvs.iter().enumerate() {
                             let lbl = if cv.is_integrating {
                                 format!("{} [RAMP]", cv.name)
                             } else {
                                 cv.name.clone()
                             };
                             ui.label(RichText::new(lbl).strong().color(tokens.text_primary));
-                            for j in 0..project.master.mvs.len() {
+                            for j in 0..ctrl.master.mvs.len() {
                                 let v = rga[(i, j)];
                                 let col = if v < 0.0 || v.abs() > 5.0 {
                                     tokens.danger
@@ -663,95 +664,95 @@ pub fn show(
     if let Some(act) = pending_action {
         match act {
             CellAction::OpenWorkbench(cv_i, in_j, is_dv) => {
-                project.master.ensure_cell_base_curve(cv_i, in_j, is_dv);
+                ctrl.master.ensure_cell_base_curve(cv_i, in_j, is_dv);
                 state.selected_cell = Some((cv_i, in_j, is_dv));
                 state.workbench_open = true;
             }
             CellAction::ToggleLock(cv_i, in_j, is_dv) => {
                 if is_dv {
-                    let m = &mut project.master.dv_cell_meta[cv_i][in_j];
+                    let m = &mut ctrl.master.dv_cell_meta[cv_i][in_j];
                     m.locked = !m.locked;
                 } else {
-                    let m = &mut project.master.mv_cell_meta[cv_i][in_j];
+                    let m = &mut ctrl.master.mv_cell_meta[cv_i][in_j];
                     m.locked = !m.locked;
                 }
             }
             CellAction::Copy(cv_i, in_j, is_dv) => {
-                project.master.ensure_cell_base_curve(cv_i, in_j, is_dv);
+                ctrl.master.ensure_cell_base_curve(cv_i, in_j, is_dv);
                 let in_name = if is_dv {
-                    &project.master.dvs[in_j].name
+                    &ctrl.master.dvs[in_j].name
                 } else {
-                    &project.master.mvs[in_j].name
+                    &ctrl.master.mvs[in_j].name
                 };
                 let meta = if is_dv {
-                    &project.master.dv_cell_meta[cv_i][in_j]
+                    &ctrl.master.dv_cell_meta[cv_i][in_j]
                 } else {
-                    &project.master.mv_cell_meta[cv_i][in_j]
+                    &ctrl.master.mv_cell_meta[cv_i][in_j]
                 };
                 state.clipboard = Some(CurveClipboard {
-                    source_label: format!("{} <- {}", project.master.cvs[cv_i].name, in_name),
+                    source_label: format!("{} <- {}", ctrl.master.cvs[cv_i].name, in_name),
                     base_curve: meta.base_curve.clone(),
                     ops: meta.ops.clone(),
                 });
             }
             CellAction::Paste(cv_i, in_j, is_dv) => {
                 if let Some(cb) = state.clipboard.clone() {
-                    if project.master.kind == ModelKind::Parametric {
-                        project.master.materialize_fopdt_to_step_coefficients();
-                        project.master.kind = ModelKind::StepResponse;
+                    if ctrl.master.kind == ModelKind::Parametric {
+                        ctrl.master.materialize_fopdt_to_step_coefficients();
+                        ctrl.master.kind = ModelKind::StepResponse;
                     }
                     if is_dv {
-                        let m = &mut project.master.dv_cell_meta[cv_i][in_j];
+                        let m = &mut ctrl.master.dv_cell_meta[cv_i][in_j];
                         m.base_curve = cb.base_curve;
                         m.ops = cb.ops;
-                        project.dv_provenance[cv_i][in_j] = format!("Pasted ({})", cb.source_label);
+                        ctrl.dv_provenance[cv_i][in_j] = format!("Pasted ({})", cb.source_label);
                     } else {
-                        let m = &mut project.master.mv_cell_meta[cv_i][in_j];
+                        let m = &mut ctrl.master.mv_cell_meta[cv_i][in_j];
                         m.base_curve = cb.base_curve;
                         m.ops = cb.ops;
-                        project.mv_provenance[cv_i][in_j] = format!("Pasted ({})", cb.source_label);
+                        ctrl.mv_provenance[cv_i][in_j] = format!("Pasted ({})", cb.source_label);
                     }
-                    project.master.recompute_cell_curve(cv_i, in_j, is_dv);
+                    ctrl.master.recompute_cell_curve(cv_i, in_j, is_dv);
                 }
             }
             CellAction::ResetToBase(cv_i, in_j, is_dv) => {
-                project.master.reset_cell_to_base(cv_i, in_j, is_dv);
+                ctrl.master.reset_cell_to_base(cv_i, in_j, is_dv);
             }
             CellAction::ZeroCell(cv_i, in_j, is_dv) => {
-                project.master.zero_cell(cv_i, in_j, is_dv);
+                ctrl.master.zero_cell(cv_i, in_j, is_dv);
                 if is_dv {
-                    project.dv_provenance[cv_i][in_j] = "Zeroed".to_string();
+                    ctrl.dv_provenance[cv_i][in_j] = "Zeroed".to_string();
                 } else {
-                    project.mv_provenance[cv_i][in_j] = "Zeroed".to_string();
+                    ctrl.mv_provenance[cv_i][in_j] = "Zeroed".to_string();
                 }
             }
             CellAction::RemoveCv(cv_i) => {
-                project.master.remove_cv_row(cv_i);
-                if cv_i < project.mv_provenance.len() {
-                    project.mv_provenance.remove(cv_i);
+                ctrl.master.remove_cv_row(cv_i);
+                if cv_i < ctrl.mv_provenance.len() {
+                    ctrl.mv_provenance.remove(cv_i);
                 }
-                if cv_i < project.dv_provenance.len() {
-                    project.dv_provenance.remove(cv_i);
+                if cv_i < ctrl.dv_provenance.len() {
+                    ctrl.dv_provenance.remove(cv_i);
                 }
                 state.selected_cell = None;
                 state.workbench_open = false;
-                project.sync_all();
+                ctrl.sync_dimensions(ds_count);
             }
             CellAction::RemoveInput(in_j, is_dv) => {
                 if is_dv {
-                    project.master.remove_dv_col(in_j);
-                    for r in &mut project.dv_provenance {
+                    ctrl.master.remove_dv_col(in_j);
+                    for r in &mut ctrl.dv_provenance {
                         if in_j < r.len() { r.remove(in_j); }
                     }
                 } else {
-                    project.master.remove_mv_col(in_j);
-                    for r in &mut project.mv_provenance {
+                    ctrl.master.remove_mv_col(in_j);
+                    for r in &mut ctrl.mv_provenance {
                         if in_j < r.len() { r.remove(in_j); }
                     }
                 }
                 state.selected_cell = None;
                 state.workbench_open = false;
-                project.sync_all();
+                ctrl.sync_dimensions(ds_count);
             }
         }
     }
@@ -759,10 +760,10 @@ pub fn show(
     // --- 3. Floating Non-Destructive Curve Workbench Modal ---
     if state.workbench_open {
         if let Some((cv_i, in_j, is_dv)) = state.selected_cell {
-            let valid = cv_i < project.master.cvs.len()
-                && ((is_dv && in_j < project.master.dvs.len()) || (!is_dv && in_j < project.master.mvs.len()));
+            let valid = cv_i < ctrl.master.cvs.len()
+                && ((is_dv && in_j < ctrl.master.dvs.len()) || (!is_dv && in_j < ctrl.master.mvs.len()));
             if valid {
-                show_curve_workbench_modal(ui.ctx(), project, state, cv_i, in_j, is_dv, tokens);
+                show_curve_workbench_modal(ui.ctx(), ctrl, state, cv_i, in_j, is_dv, tokens);
             } else {
                 state.workbench_open = false;
             }
@@ -774,28 +775,28 @@ pub fn show(
 
 fn show_curve_workbench_modal(
     ctx: &egui::Context,
-    project: &mut StudioProject,
+    ctrl: &mut StudioController,
     state: &mut MatrixTabState,
     cv_i: usize,
     in_j: usize,
     is_dv: bool,
     tokens: &ThemeTokens,
 ) {
-    let cv_name = project.master.cvs[cv_i].name.clone();
-    let cv_units = project.master.cvs[cv_i].units.clone();
-    let is_int = project.master.cvs[cv_i].is_integrating;
+    let cv_name = ctrl.master.cvs[cv_i].name.clone();
+    let cv_units = ctrl.master.cvs[cv_i].units.clone();
+    let is_int = ctrl.master.cvs[cv_i].is_integrating;
     let in_name = if is_dv {
-        project.master.dvs[in_j].name.clone()
+        ctrl.master.dvs[in_j].name.clone()
     } else {
-        project.master.mvs[in_j].name.clone()
+        ctrl.master.mvs[in_j].name.clone()
     };
     let prov = if is_dv {
-        project.dv_provenance[cv_i][in_j].clone()
+        ctrl.dv_provenance[cv_i][in_j].clone()
     } else {
-        project.mv_provenance[cv_i][in_j].clone()
+        ctrl.mv_provenance[cv_i][in_j].clone()
     };
-    let ts = project.master.sample_time.max(0.1);
-    let p = project.master.prediction_horizon.max(2);
+    let ts = ctrl.master.sample_time.max(0.1);
+    let p = ctrl.master.prediction_horizon.max(2);
 
     let mut open = state.workbench_open;
     let mut close_clicked = false;
@@ -810,9 +811,9 @@ fn show_curve_workbench_modal(
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
             let meta = if is_dv {
-                &mut project.master.dv_cell_meta[cv_i][in_j]
+                &mut ctrl.master.dv_cell_meta[cv_i][in_j]
             } else {
-                &mut project.master.mv_cell_meta[cv_i][in_j]
+                &mut ctrl.master.mv_cell_meta[cv_i][in_j]
             };
 
             let base_curve = meta.base_curve.clone();
@@ -967,43 +968,43 @@ fn show_curve_workbench_modal(
                                 match &mut step.op {
                                     CurveOp::TimeShift { delta_sec } => {
                                         ui.label(RichText::new("Time Shift:").small().strong().color(tokens.teal));
-                                        if ui.add(egui::DragValue::new(delta_sec).speed(5.0).range(-3600.0..=3600.0).suffix(" s")).changed() {
+                                        if num_f64(ui, delta_sec).width(64.0).range(-3600.0..=3600.0).decimals(1).suffix("s").show().changed() {
                                             dirty = true;
                                         }
                                         ui.label(RichText::new(format!("({:+.1} min)", *delta_sec / 60.0)).small().color(tokens.text_muted));
                                     }
                                     CurveOp::GainScale { factor } => {
-                                        ui.label(RichText::new("Gain Scale:").small().strong().color(tokens.ok));
-                                        if ui.add(egui::DragValue::new(factor).speed(0.02).range(-20.0..=20.0).prefix("×")).changed() {
+                                        ui.label(RichText::new("Gain Scale (×):").small().strong().color(tokens.ok));
+                                        if num_f64(ui, factor).width(64.0).range(-20.0..=20.0).decimals(4).show().changed() {
                                             dirty = true;
                                         }
                                     }
                                     CurveOp::TargetGain { target_k } => {
                                         ui.label(RichText::new("Target Steady-State K:").small().strong().color(tokens.ok));
-                                        if ui.add(egui::DragValue::new(target_k).speed(0.005)).changed() {
+                                        if num_f64(ui, target_k).width(74.0).decimals(5).show().changed() {
                                             dirty = true;
                                         }
                                     }
                                     CurveOp::FitFopdt { k, tau_sec, theta_sec } => {
                                         ui.label(RichText::new("FOPDT:").small().strong().color(tokens.info));
                                         ui.label(RichText::new("K").small());
-                                        if ui.add(egui::DragValue::new(k).speed(0.005)).changed() { dirty = true; }
+                                        if num_f64(ui, k).width(62.0).decimals(4).show().changed() { dirty = true; }
                                         ui.label(RichText::new("τ").small());
-                                        if ui.add(egui::DragValue::new(tau_sec).speed(5.0).range(0.0..=20000.0).suffix(" s")).changed() { dirty = true; }
+                                        if num_f64(ui, tau_sec).width(58.0).range(0.0..=20000.0).decimals(1).suffix("s").show().changed() { dirty = true; }
                                         ui.label(RichText::new("θ").small());
-                                        if ui.add(egui::DragValue::new(theta_sec).speed(5.0).range(0.0..=10000.0).suffix(" s")).changed() { dirty = true; }
+                                        if num_f64(ui, theta_sec).width(54.0).range(0.0..=10000.0).decimals(1).suffix("s").show().changed() { dirty = true; }
                                     }
                                     CurveOp::Smooth { half_window, passes } => {
                                         ui.label(RichText::new("Smooth:").small().strong().color(tokens.purple));
                                         ui.label(RichText::new("Window ±").small());
-                                        if ui.add(egui::DragValue::new(half_window).range(1..=20)).changed() { dirty = true; }
+                                        if num_usize(ui, half_window).width(44.0).range(1..=20).show().changed() { dirty = true; }
                                         ui.label(RichText::new("Passes").small());
-                                        if ui.add(egui::DragValue::new(passes).range(1..=10)).changed() { dirty = true; }
+                                        if num_usize(ui, passes).width(44.0).range(1..=10).show().changed() { dirty = true; }
                                     }
                                     CurveOp::FlattenTail { tail_fraction } => {
                                         ui.label(RichText::new("Flatten Tail:").small().strong().color(tokens.purple));
                                         let mut pct = *tail_fraction * 100.0;
-                                        if ui.add(egui::DragValue::new(&mut pct).speed(1.0).range(5.0..=50.0).suffix("%")).changed() {
+                                        if num_f64(ui, &mut pct).width(54.0).range(5.0..=50.0).decimals(1).suffix("%").show().changed() {
                                             *tail_fraction = pct / 100.0;
                                             dirty = true;
                                         }
@@ -1011,11 +1012,11 @@ fn show_curve_workbench_modal(
                                     CurveOp::PureRamp { rate_per_min, dead_time_sec, response_time_sec } => {
                                         ui.label(RichText::new("Pure Ramp:").small().strong().color(tokens.warn));
                                         ui.label(RichText::new("Rate").small());
-                                        if ui.add(egui::DragValue::new(rate_per_min).speed(0.001).suffix("/m")).changed() { dirty = true; }
+                                        if num_f64(ui, rate_per_min).width(66.0).decimals(4).suffix("/m").show().changed() { dirty = true; }
                                         ui.label(RichText::new("θ").small());
-                                        if ui.add(egui::DragValue::new(dead_time_sec).speed(5.0).range(0.0..=10000.0).suffix(" s")).changed() { dirty = true; }
+                                        if num_f64(ui, dead_time_sec).width(54.0).range(0.0..=10000.0).decimals(1).suffix("s").show().changed() { dirty = true; }
                                         ui.label(RichText::new("τ").small());
-                                        if ui.add(egui::DragValue::new(response_time_sec).speed(5.0).range(0.0..=10000.0).suffix(" s")).changed() { dirty = true; }
+                                        if num_f64(ui, response_time_sec).width(54.0).range(0.0..=10000.0).decimals(1).suffix("s").show().changed() { dirty = true; }
                                     }
                                 }
 
@@ -1067,7 +1068,7 @@ fn show_curve_workbench_modal(
     }
 
     if dirty {
-        project.master.recompute_cell_curve(cv_i, in_j, is_dv);
+        ctrl.master.recompute_cell_curve(cv_i, in_j, is_dv);
     }
     state.workbench_open = open;
 }

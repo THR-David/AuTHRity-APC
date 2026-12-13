@@ -110,8 +110,8 @@ Verified against real plant test file `resources/DC4 2011 Response Test.clc` (6.
    - Modal `egui::Window` popups (e.g. `Create Calculated Vector`) must use `.resizable(false).min_width(W).max_width(W)` (never `.fixed_size(vec2(W, 0.0))` which collapses height, and never `desired_width(f32::INFINITY)` inside a resizable window).
 2. **Sidebar tree expansion & blank gaps**:
    - `tree_item` and `vector_tree_row` in `theme.rs` use fixed-height `allocate_space` + `ui.interact(full_rect, ...)` + custom clipped painter — never `Layout::top_down_justified` inside a `horizontal` row inside a `ScrollArea`.
-3. **Reversed status-bar pills**:
-   - `kpi_pill` explicitly forces `Layout::left_to_right(Align::Center)` so it renders cleanly inside the right-to-left bottom status bar.
+3. **Reversed or overlapping status-bar pills**:
+   - `kpi_pill` renders `KEY  VALUE` as a single `egui::text::LayoutJob` inside `egui::Label::new(job).extend()` (NEVER `with_layout(Layout::left_to_right)` inside a `Frame` inside a `right_to_left` bar, which greedily consumes the entire row width and shoves sibling pills on top of the left status text!).
 4. **Plot drift & scroll hijacking**:
    - All step-response plots are locked via `ui::configure_plot(..., false)`.
    - The Datasets plot locks Y (Auto Y or manual Y Min/Max), frames X tightly to `[-1.5%, duration + 1.5%]` with `START`/`END` markers, and only enables X-axis zoom/pan when `Unlock X-Zoom` is toggled on.

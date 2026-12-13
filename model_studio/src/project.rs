@@ -98,6 +98,37 @@ pub struct DataSlice {
     pub end_sec: f64,
     pub kind: SliceKind,
     pub enabled: bool,
+    /// Empty = Global slice (applies to ALL vectors in the dataset).
+    /// Non-empty = Vector-scoped slice (applies ONLY to these vector names).
+    #[serde(default)]
+    pub vector_names: Vec<String>,
+}
+
+impl DataSlice {
+    pub fn is_global(&self) -> bool {
+        self.vector_names.is_empty()
+    }
+
+    pub fn applies_to_vector(&self, vec_name: &str) -> bool {
+        self.vector_names.is_empty() || self.vector_names.iter().any(|n| n == vec_name)
+    }
+
+    pub fn applies_to_any(&self, vec_names: &[&str]) -> bool {
+        self.vector_names.is_empty()
+            || vec_names
+                .iter()
+                .any(|&vn| self.vector_names.iter().any(|n| n == vn))
+    }
+
+    pub fn scope_label(&self) -> String {
+        if self.vector_names.is_empty() {
+            "Global".to_string()
+        } else if self.vector_names.len() <= 2 {
+            self.vector_names.join(", ")
+        } else {
+            format!("{} +{} more", self.vector_names[0], self.vector_names.len() - 1)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,7 +155,7 @@ impl StudioDataset {
     /// Ensure every raw vector preserves its sacred original `raw_values` snapshot.
     pub fn ensure_raw_values(&mut self) {
         for v in &mut self.vectors {
-            if v.raw_values.is_empty() && !v.values.is_empty() {
+            if v.formula.is_none() && v.raw_values.is_empty() && !v.values.is_empty() {
                 v.raw_values = v.values.clone();
             }
         }
@@ -262,20 +293,46 @@ impl StudioDataset {
             }
         }
 
-        // 3. Re-evaluate derived Calculated formula vectors on top of updated effective vectors
+        // 3. Re-evaluate derived Calculated formula vectors in dependency-safe multi-pass order
+        //    so chained formulas (e.g., A -> B -> C) always converge cleanly regardless of ordering.
         let row_cnt = self.row_count();
-        for idx in 0..self.vectors.len() {
-            let Some(formula) = self.vectors[idx].formula.clone() else {
-                continue;
-            };
-            let mut map = HashMap::with_capacity(self.vectors.len());
-            for (j, v) in self.vectors.iter().enumerate() {
-                if j != idx {
-                    map.insert(v.name.clone(), v.values.clone());
+        let calc_indices: Vec<usize> = self
+            .vectors
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.formula.as_ref().map(|_| i))
+            .collect();
+        let mut ready: Vec<bool> = self.vectors.iter().map(|v| v.formula.is_none()).collect();
+        let mut remaining = calc_indices;
+        let max_passes = remaining.len().max(1);
+        for _ in 0..max_passes {
+            if remaining.is_empty() {
+                break;
+            }
+            let mut next_remaining = Vec::new();
+            let mut progressed = false;
+            for idx in remaining {
+                let Some(formula) = self.vectors[idx].formula.clone() else {
+                    continue;
+                };
+                // Only supply vectors that are already evaluated (raw or resolved calculated)
+                let mut map = HashMap::with_capacity(self.vectors.len());
+                for (j, v) in self.vectors.iter().enumerate() {
+                    if j != idx && ready[j] && !v.values.is_empty() {
+                        map.insert(v.name.clone(), v.values.clone());
+                    }
+                }
+                if let Ok(vals) = evaluate_formula(&formula, &map, row_cnt) {
+                    self.vectors[idx].values = vals;
+                    ready[idx] = true;
+                    progressed = true;
+                } else {
+                    next_remaining.push(idx);
                 }
             }
-            if let Ok(vals) = evaluate_formula(&formula, &map, row_cnt) {
-                self.vectors[idx].values = vals;
+            remaining = next_remaining;
+            if !progressed {
+                break;
             }
         }
     }
@@ -455,8 +512,15 @@ impl StudioDataset {
     }
 
     /// Compute clean contiguous `[start_sec, end_sec]` intervals after applying enabled
-    /// `IncludeOnly` (union) minus enabled `ExcludeBad` slices!
+    /// GLOBAL `IncludeOnly` (union) minus enabled GLOBAL `ExcludeBad` slices!
     pub fn valid_time_intervals(&self) -> Vec<(f64, f64)> {
+        self.valid_time_intervals_for_vectors(&[])
+    }
+
+    /// Compute clean contiguous `[start_sec, end_sec]` intervals for a specific set of vectors:
+    /// applies ALL Global slices (`vector_names.is_empty()`) PLUS any vector-scoped slice
+    /// matching at least one vector in `vec_names`!
+    pub fn valid_time_intervals_for_vectors(&self, vec_names: &[&str]) -> Vec<(f64, f64)> {
         let dur = self.duration_sec();
         if dur <= 0.0 {
             return Vec::new();
@@ -465,7 +529,12 @@ impl StudioDataset {
         let includes: Vec<(f64, f64)> = self
             .slices
             .iter()
-            .filter(|s| s.enabled && s.kind == SliceKind::IncludeOnly && s.end_sec > s.start_sec)
+            .filter(|s| {
+                s.enabled
+                    && s.kind == SliceKind::IncludeOnly
+                    && s.end_sec > s.start_sec
+                    && s.applies_to_any(vec_names)
+            })
             .map(|s| (s.start_sec.clamp(0.0, dur), s.end_sec.clamp(0.0, dur)))
             .collect();
 
@@ -478,7 +547,12 @@ impl StudioDataset {
         let excludes: Vec<(f64, f64)> = self
             .slices
             .iter()
-            .filter(|s| s.enabled && s.kind == SliceKind::ExcludeBad && s.end_sec > s.start_sec)
+            .filter(|s| {
+                s.enabled
+                    && s.kind == SliceKind::ExcludeBad
+                    && s.end_sec > s.start_sec
+                    && s.applies_to_any(vec_names)
+            })
             .map(|s| (s.start_sec.clamp(0.0, dur), s.end_sec.clamp(0.0, dur)))
             .collect();
 
@@ -500,6 +574,39 @@ impl StudioDataset {
         }
 
         intervals
+    }
+
+    /// Carve `[a, b]` out of overlapping enabled `ExcludeBad` slices (splitting, trimming, or removing them).
+    /// Returns how many bad slices were modified/removed.
+    pub fn clear_bad_slices_in_range(&mut self, a: f64, b: f64) -> usize {
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        if hi <= lo {
+            return 0;
+        }
+        let mut modified = 0usize;
+        let mut next: Vec<DataSlice> = Vec::with_capacity(self.slices.len());
+        for sl in self.slices.drain(..) {
+            if sl.enabled && sl.kind == SliceKind::ExcludeBad && sl.end_sec > lo && sl.start_sec < hi {
+                modified += 1;
+                if sl.start_sec < lo {
+                    let mut left = sl.clone();
+                    left.end_sec = lo;
+                    next.push(left);
+                }
+                if sl.end_sec > hi {
+                    let mut right = sl.clone();
+                    right.start_sec = hi;
+                    if sl.start_sec < lo {
+                        right.name = format!("{}_b", sl.name);
+                    }
+                    next.push(right);
+                }
+            } else {
+                next.push(sl);
+            }
+        }
+        self.slices = next;
+        modified
     }
 
     /// Linearly resample a named vector onto `[t_start, t_end]` at uniform step `dt`.
@@ -915,9 +1022,9 @@ pub struct IdCase {
     pub run_unconstrained: bool,
     pub run_constrained: bool,
 
-    #[serde(skip)]
+    #[serde(default)]
     pub results: Vec<CaseCvBankResult>,
-    #[serde(skip)]
+    #[serde(default)]
     pub last_status: String,
 }
 
@@ -1010,6 +1117,41 @@ impl IdCase {
         self.dataset_indices.retain(|&idx| idx < dataset_count);
         if self.dataset_indices.is_empty() && dataset_count > 0 {
             self.dataset_indices.push(0);
+        }
+        for bank in &mut self.results {
+            if bank.candidates.is_empty() {
+                bank.selected_candidate = 0;
+            } else if bank.selected_candidate >= bank.candidates.len() {
+                bank.selected_candidate = bank.candidates.len() - 1;
+            }
+        }
+    }
+
+    /// Replace any non-finite floats in persisted identification results so JSON serialization
+    /// never emits `null` into an `f64` field.
+    pub fn sanitize_results_for_save(&mut self) {
+        let fix = |x: &mut f64| {
+            if !x.is_finite() {
+                *x = 0.0;
+            }
+        };
+        for bank in &mut self.results {
+            for cand in &mut bank.candidates {
+                fix(&mut cand.ttss_min);
+                fix(&mut cand.dt_sec);
+                fix(&mut cand.r2);
+                fix(&mut cand.rmse);
+                for x in &mut cand.times { fix(x); }
+                for x in &mut cand.measured { fix(x); }
+                for x in &mut cand.predicted { fix(x); }
+                for c in &mut cand.curves {
+                    fix(&mut c.steady_state_gain);
+                    for x in &mut c.step_curve { fix(x); }
+                    if let Some((k, tau, dt)) = &mut c.fopdt_params {
+                        fix(k); fix(tau); fix(dt);
+                    }
+                }
+            }
         }
     }
 
@@ -1133,71 +1275,129 @@ impl IdCase {
 }
 
 fn default_schema_version() -> u32 {
-    2
+    3
 }
 
-/// Top-level AuTHRity Model Studio Workspace (DMCplus Project).
-/// Persists datasets (with sacred raw data, folders, slices, non-destructive interpolations,
-/// and calculated formulas), all Identification Cases, and the Master Model + provenance.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StudioProject {
-    #[serde(default = "default_schema_version")]
-    pub schema_version: u32,
-    pub project_name: String,
+/// Persisted Steady-State Simulator operating point (saved per controller inside `.amsp`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SteadyStateOperatingPoint {
     #[serde(default)]
-    pub last_saved_utc: String,
-    pub datasets: Vec<StudioDataset>,
+    pub mv_meas: Vec<f64>,
+    #[serde(default)]
+    pub mv_on: Vec<bool>,
+    #[serde(default)]
+    pub dv_meas: Vec<f64>,
+    #[serde(default)]
+    pub dv_step: Vec<f64>,
+    #[serde(default)]
+    pub cv_meas: Vec<f64>,
+    #[serde(default)]
+    pub cv_on: Vec<bool>,
+}
+
+impl SteadyStateOperatingPoint {
+    /// Ensure vector lengths match `model` without overwriting any saved engineer measurements.
+    pub fn ensure_synced(&mut self, model: &StudioModel) {
+        let n_mv = model.mvs.len();
+        let n_dv = model.dvs.len();
+        let n_cv = model.cvs.len();
+
+        for j in self.mv_meas.len()..n_mv {
+            let m = &model.mvs[j];
+            self.mv_meas.push(0.5 * (m.low + m.high));
+        }
+        self.mv_meas.truncate(n_mv);
+        self.mv_on.resize(n_mv, true);
+
+        for d in self.dv_meas.len()..n_dv {
+            let dv = &model.dvs[d];
+            self.dv_meas.push(0.5 * (dv.low + dv.high));
+        }
+        self.dv_meas.truncate(n_dv);
+        self.dv_step.resize(n_dv, 0.0);
+
+        for i in self.cv_meas.len()..n_cv {
+            let c = &model.cvs[i];
+            let lo = c.low.min(c.high);
+            let hi = c.low.max(c.high);
+            let v = if c.target.is_finite() {
+                c.target.clamp(lo, hi)
+            } else {
+                0.5 * (lo + hi)
+            };
+            self.cv_meas.push(v);
+        }
+        self.cv_meas.truncate(n_cv);
+        self.cv_on.resize(n_cv, true);
+    }
+}
+
+/// One self-contained APC Controller inside a `StudioProject`.
+/// Multiple controllers share the same project `datasets` (raw step-test data, calculated
+/// vectors, slices, and interpolations), making it effortless to branch/compare alternatives
+/// or preserve controller evolution history inside a single `.amsp` file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StudioController {
     pub master: StudioModel,
     pub cases: Vec<IdCase>,
     /// Named folders for organizing Identification Cases (e.g. "Product Qualities", "Mass Balance")
     #[serde(default)]
     pub case_folders: Vec<String>,
     /// Provenance strings for Master Model cells: `[cv][mv]` and `[cv][dv]`
+    #[serde(default)]
     pub mv_provenance: Vec<Vec<String>>,
+    #[serde(default)]
     pub dv_provenance: Vec<Vec<String>>,
+    /// Persisted Steady-State Simulator starting measurements, service flags & DV steps.
+    #[serde(default)]
+    pub ss_op: SteadyStateOperatingPoint,
 }
 
-impl Default for StudioProject {
+impl Default for StudioController {
     fn default() -> Self {
         let master = StudioModel::default();
-        let mut proj = Self {
-            schema_version: default_schema_version(),
-            project_name: "AuTHRity_DMC_Project".to_string(),
-            last_saved_utc: String::new(),
-            datasets: Vec::new(),
+        let mut ctrl = Self {
             master,
             cases: Vec::new(),
             case_folders: Vec::new(),
             mv_provenance: Vec::new(),
             dv_provenance: Vec::new(),
+            ss_op: SteadyStateOperatingPoint::default(),
         };
-        proj.cases.push(IdCase::new("Case_1_Main".to_string(), &proj.master, 0));
-        proj.sync_all();
-        proj
+        ctrl.cases.push(IdCase::new("Case_1_Main".to_string(), &ctrl.master, 0));
+        ctrl.sync_dimensions(0);
+        ctrl
     }
 }
 
-impl StudioProject {
-    /// Create a completely fresh project (used on startup & File -> New Project).
-    /// Uses standard industrial column timing (Ts = 60s, P = 180 -> 180 min TTSS) and an empty Master Model.
-    pub fn new_blank() -> Self {
-        let mut proj = Self::default();
-        proj.project_name = "Untitled_DMC_Project".to_string();
-        proj.master.kind = ModelKind::StepResponse;
-        proj.master.sample_time = 60.0;
-        proj.master.prediction_horizon = 180;
-        proj.master.control_horizon = 30;
-        proj.master.cvs.clear();
-        proj.master.mvs.clear();
-        proj.master.dvs.clear();
-        proj.master.name = "New_Controller".to_string();
-        proj.cases.clear();
-        proj.cases.push(IdCase::new("Case_1".to_string(), &proj.master, 0));
-        proj.sync_all();
-        proj
+impl StudioController {
+    /// Create a brand-new empty Controller with industrial column timing (Ts=60s, P=180 -> 180m TTSS).
+    pub fn new_blank(name: impl Into<String>, dataset_count: usize) -> Self {
+        let mut master = StudioModel::default();
+        master.name = name.into();
+        master.kind = ModelKind::StepResponse;
+        master.sample_time = 60.0;
+        master.prediction_horizon = 180;
+        master.control_horizon = 30;
+        master.cvs.clear();
+        master.mvs.clear();
+        master.dvs.clear();
+        let mut ctrl = Self {
+            master,
+            cases: Vec::new(),
+            case_folders: Vec::new(),
+            mv_provenance: Vec::new(),
+            dv_provenance: Vec::new(),
+            ss_op: SteadyStateOperatingPoint::default(),
+        };
+        ctrl.cases.push(IdCase::new("Case_1".to_string(), &ctrl.master, dataset_count));
+        ctrl.sync_dimensions(dataset_count);
+        ctrl
     }
-    pub fn sync_all(&mut self) {
+
+    pub fn sync_dimensions(&mut self, dataset_count: usize) {
         self.master.sync_dimensions();
+        self.ss_op.ensure_synced(&self.master);
         let n_cv = self.master.cvs.len();
         let n_mv = self.master.mvs.len();
         let n_dv = self.master.dvs.len();
@@ -1210,25 +1410,157 @@ impl StudioProject {
         for row in &mut self.dv_provenance {
             row.resize(n_dv, "Manual".to_string());
         }
-
-        for ds in &mut self.datasets {
-            ds.ensure_raw_values();
-        }
-        let ds_count = self.datasets.len();
         for case in &mut self.cases {
-            case.sync_dimensions(ds_count);
+            case.sync_dimensions(dataset_count);
             if !case.folder.is_empty() && !self.case_folders.contains(&case.folder) {
                 self.case_folders.push(case.folder.clone());
             }
         }
     }
+}
 
-    /// Find or auto-create a Master Model CV by name, seeding units/description/limits from datasets if available.
+/// Top-level AuTHRity Model Studio Workspace (DMCplus Project).
+/// Persists shared datasets (with sacred raw data, folders, slices, non-destructive interpolations,
+/// and calculated formulas) alongside one or more `StudioController`s (each with its own Master Model,
+/// Identification Cases, and provenance).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StudioProject {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    pub project_name: String,
+    #[serde(default)]
+    pub last_saved_utc: String,
+    pub datasets: Vec<StudioDataset>,
+    /// One or more APC Controllers sharing `datasets` (always non-empty).
+    pub controllers: Vec<StudioController>,
+    #[serde(default)]
+    pub active_controller: usize,
+}
+
+impl Default for StudioProject {
+    fn default() -> Self {
+        let mut proj = Self {
+            schema_version: default_schema_version(),
+            project_name: "AuTHRity_DMC_Project".to_string(),
+            last_saved_utc: String::new(),
+            datasets: Vec::new(),
+            controllers: vec![StudioController::default()],
+            active_controller: 0,
+        };
+        proj.sync_all();
+        proj
+    }
+}
+
+impl StudioProject {
+    /// Create a completely fresh project (used on startup & File -> New Project).
+    /// Uses standard industrial column timing (Ts = 60s, P = 180 -> 180 min TTSS) and an empty Master Model.
+    pub fn new_blank() -> Self {
+        let mut proj = Self {
+            schema_version: default_schema_version(),
+            project_name: "Untitled_DMC_Project".to_string(),
+            last_saved_utc: String::new(),
+            datasets: Vec::new(),
+            controllers: vec![StudioController::new_blank("New_Controller", 0)],
+            active_controller: 0,
+        };
+        proj.sync_all();
+        proj
+    }
+
+    pub fn active_controller_idx(&self) -> usize {
+        if self.controllers.is_empty() {
+            0
+        } else {
+            self.active_controller.min(self.controllers.len() - 1)
+        }
+    }
+
+    pub fn ctrl(&self) -> &StudioController {
+        let idx = self.active_controller_idx();
+        &self.controllers[idx]
+    }
+
+    pub fn ctrl_mut(&mut self) -> &mut StudioController {
+        if self.controllers.is_empty() {
+            self.controllers.push(StudioController::new_blank("New_Controller", self.datasets.len()));
+        }
+        let idx = self.active_controller_idx();
+        self.active_controller = idx;
+        &mut self.controllers[idx]
+    }
+
+    /// Add a new blank Controller sharing the project's datasets, and make it active.
+    pub fn add_controller(&mut self, base_name: &str) -> usize {
+        let name = self.unique_controller_name(base_name);
+        let ctrl = StudioController::new_blank(name, self.datasets.len());
+        self.controllers.push(ctrl);
+        let idx = self.controllers.len() - 1;
+        self.active_controller = idx;
+        idx
+    }
+
+    /// Deep-clone an existing Controller (Master Model, Cases, Folders, Results & Provenance)
+    /// into a new Controller in the same project, and make it active.
+    pub fn duplicate_controller(&mut self, src_idx: usize) -> Option<usize> {
+        let src = self.controllers.get(src_idx)?.clone();
+        let mut cloned = src;
+        let base = format!("{}_Copy", cloned.master.name.trim());
+        cloned.master.name = self.unique_controller_name(&base);
+        self.controllers.push(cloned);
+        let idx = self.controllers.len() - 1;
+        self.active_controller = idx;
+        Some(idx)
+    }
+
+    /// Delete a Controller by index. Refuses to delete the last remaining Controller.
+    pub fn delete_controller(&mut self, idx: usize) -> bool {
+        if self.controllers.len() <= 1 || idx >= self.controllers.len() {
+            return false;
+        }
+        self.controllers.remove(idx);
+        if self.active_controller >= self.controllers.len() {
+            self.active_controller = self.controllers.len() - 1;
+        }
+        true
+    }
+
+    fn unique_controller_name(&self, base: &str) -> String {
+        let clean = if base.trim().is_empty() { "Controller" } else { base.trim() };
+        if !self.controllers.iter().any(|c| c.master.name == clean) {
+            return clean.to_string();
+        }
+        for n in 2..1000 {
+            let cand = format!("{}_{}", clean, n);
+            if !self.controllers.iter().any(|c| c.master.name == cand) {
+                return cand;
+            }
+        }
+        format!("{}_New", clean)
+    }
+
+    pub fn sync_all(&mut self) {
+        for ds in &mut self.datasets {
+            ds.ensure_raw_values();
+        }
+        let ds_count = self.datasets.len();
+        if self.controllers.is_empty() {
+            self.controllers.push(StudioController::new_blank("New_Controller", ds_count));
+        }
+        self.active_controller = self.active_controller.min(self.controllers.len() - 1);
+        for ctrl in &mut self.controllers {
+            ctrl.sync_dimensions(ds_count);
+        }
+    }
+
+    /// Find or auto-create a Master Model CV in the active Controller by name,
+    /// seeding units/description/limits from datasets if available.
     fn ensure_master_cv(&mut self, name: &str) -> usize {
-        if let Some(pos) = self.master.cvs.iter().position(|c| c.name == name) {
+        let ci = self.active_controller_idx();
+        if let Some(pos) = self.controllers[ci].master.cvs.iter().position(|c| c.name == name) {
             return pos;
         }
-        let mut cv = StudioCv::new(self.master.cvs.len() + 1);
+        let mut cv = StudioCv::new(self.controllers[ci].master.cvs.len() + 1);
         cv.name = name.to_string();
         if let Some(vec) = self.datasets.iter().find_map(|ds| ds.find_vector(name)) {
             cv.description = vec.description.clone();
@@ -1244,17 +1576,19 @@ impl StudioProject {
             cv.dyn_ece_high = cv.ece_high;
             cv.dyn_ece_low = cv.ece_low;
         }
-        self.master.cvs.push(cv);
+        self.controllers[ci].master.cvs.push(cv);
         self.sync_all();
-        self.master.cvs.len() - 1
+        self.controllers[ci].master.cvs.len() - 1
     }
 
-    /// Find or auto-create a Master Model MV by name, seeding units/description/limits from datasets if available.
+    /// Find or auto-create a Master Model MV in the active Controller by name,
+    /// seeding units/description/limits from datasets if available.
     fn ensure_master_mv(&mut self, name: &str) -> usize {
-        if let Some(pos) = self.master.mvs.iter().position(|m| m.name == name) {
+        let ci = self.active_controller_idx();
+        if let Some(pos) = self.controllers[ci].master.mvs.iter().position(|m| m.name == name) {
             return pos;
         }
-        let mut mv = StudioMv::new(self.master.mvs.len() + 1);
+        let mut mv = StudioMv::new(self.controllers[ci].master.mvs.len() + 1);
         mv.name = name.to_string();
         if let Some(vec) = self.datasets.iter().find_map(|ds| ds.find_vector(name)) {
             mv.description = vec.description.clone();
@@ -1267,17 +1601,19 @@ impl StudioProject {
             mv.max_move = (st.std * 0.25).max(0.5);
             mv.typical_move = (st.std * 0.5).max(1.0);
         }
-        self.master.mvs.push(mv);
+        self.controllers[ci].master.mvs.push(mv);
         self.sync_all();
-        self.master.mvs.len() - 1
+        self.controllers[ci].master.mvs.len() - 1
     }
 
-    /// Find or auto-create a Master Model DV by name, seeding units/description/limits from datasets if available.
+    /// Find or auto-create a Master Model DV in the active Controller by name,
+    /// seeding units/description/limits from datasets if available.
     fn ensure_master_dv(&mut self, name: &str) -> usize {
-        if let Some(pos) = self.master.dvs.iter().position(|d| d.name == name) {
+        let ci = self.active_controller_idx();
+        if let Some(pos) = self.controllers[ci].master.dvs.iter().position(|d| d.name == name) {
             return pos;
         }
-        let mut dv = StudioDv::new(self.master.dvs.len() + 1);
+        let mut dv = StudioDv::new(self.controllers[ci].master.dvs.len() + 1);
         dv.name = name.to_string();
         if let Some(vec) = self.datasets.iter().find_map(|ds| ds.find_vector(name)) {
             dv.description = vec.description.clone();
@@ -1287,12 +1623,12 @@ impl StudioProject {
             dv.high = st.max;
             dv.typical_move = (st.std * 0.5).max(1.0);
         }
-        self.master.dvs.push(dv);
+        self.controllers[ci].master.dvs.push(dv);
         self.sync_all();
-        self.master.dvs.len() - 1
+        self.controllers[ci].master.dvs.len() - 1
     }
 
-    /// Promote an identified curve from a Case candidate into the Master Model by variable name.
+    /// Promote an identified curve from a Case candidate into the active Controller's Master Model.
     /// Automatically time-resamples from `(curve_dt_sec, curve.step_curve.len())` onto Master Model's `(Ts, P)`,
     /// and creates any new CV / MV / DV in `master` if it does not exist yet!
     /// Respects cell lock: returns `false` without overwriting if the target Master cell is locked.
@@ -1308,9 +1644,10 @@ impl StudioProject {
         as_dv: Option<bool>,
     ) -> bool {
         let master_cv_idx = self.ensure_master_cv(cv_name);
+        let ci = self.active_controller_idx();
         let is_dv = match as_dv {
             Some(v) => v,
-            None => self.master.dvs.iter().any(|d| d.name == curve.input_name),
+            None => self.controllers[ci].master.dvs.iter().any(|d| d.name == curve.input_name),
         };
         let master_in_idx = if is_dv {
             self.ensure_master_dv(&curve.input_name)
@@ -1318,23 +1655,23 @@ impl StudioProject {
             self.ensure_master_mv(&curve.input_name)
         };
 
-        // Respect Master cell lock so accidental "Promote All" never overwrites a locked/tuned curve!
+        let ctrl = &mut self.controllers[ci];
         let is_locked = if is_dv {
-            self.master.dv_cell_meta[master_cv_idx][master_in_idx].locked
+            ctrl.master.dv_cell_meta[master_cv_idx][master_in_idx].locked
         } else {
-            self.master.mv_cell_meta[master_cv_idx][master_in_idx].locked
+            ctrl.master.mv_cell_meta[master_cv_idx][master_in_idx].locked
         };
         if is_locked {
             return false;
         }
 
-        let p = self.master.prediction_horizon;
-        let master_ts = self.master.sample_time.max(0.1);
+        let p = ctrl.master.prediction_horizon;
+        let master_ts = ctrl.master.sample_time.max(0.1);
         let src_dt = if curve_dt_sec > 0.05 { curve_dt_sec } else { master_ts };
         if curve.is_integrating {
-            self.master.cvs[master_cv_idx].is_integrating = true;
+            ctrl.master.cvs[master_cv_idx].is_integrating = true;
         }
-        if let Some(xf) = self
+        if let Some(xf) = ctrl
             .cases
             .iter()
             .find(|c| c.name == case_name)
@@ -1342,63 +1679,91 @@ impl StudioProject {
             .filter(|xf| xf.is_active())
             .cloned()
         {
-            self.master.cvs[master_cv_idx].transform = xf;
+            ctrl.master.cvs[master_cv_idx].transform = xf;
         }
-        let is_int = self.master.cvs[master_cv_idx].is_integrating;
+        let is_int = ctrl.master.cvs[master_cv_idx].is_integrating;
         let adapted = crate::model::resample_step_curve(&curve.step_curve, src_dt, master_ts, p, is_int);
 
         let prov = format!("{} | {} | R²={:.3}", case_name, candidate_label, r2);
 
-        if self.master.kind == ModelKind::Parametric {
-            self.master.materialize_fopdt_to_step_coefficients();
-            self.master.kind = ModelKind::StepResponse;
+        if ctrl.master.kind == ModelKind::Parametric {
+            ctrl.master.materialize_fopdt_to_step_coefficients();
+            ctrl.master.kind = ModelKind::StepResponse;
         }
 
         if is_dv {
-            self.master.dv_coefficients[master_cv_idx][master_in_idx] = adapted.clone();
-            self.master.dv_cell_meta[master_cv_idx][master_in_idx].base_curve = adapted;
-            self.master.dv_cell_meta[master_cv_idx][master_in_idx].ops.clear();
-            self.dv_provenance[master_cv_idx][master_in_idx] = prov;
+            ctrl.master.dv_coefficients[master_cv_idx][master_in_idx] = adapted.clone();
+            ctrl.master.dv_cell_meta[master_cv_idx][master_in_idx].base_curve = adapted;
+            ctrl.master.dv_cell_meta[master_cv_idx][master_in_idx].ops.clear();
+            ctrl.dv_provenance[master_cv_idx][master_in_idx] = prov;
             if let Some((k, tau, theta)) = curve.fopdt_params {
-                self.master.gain_dv[master_cv_idx][master_in_idx] = k;
-                self.master.tau_dv[master_cv_idx][master_in_idx] = tau;
-                self.master.dead_time_dv[master_cv_idx][master_in_idx] = theta;
+                ctrl.master.gain_dv[master_cv_idx][master_in_idx] = k;
+                ctrl.master.tau_dv[master_cv_idx][master_in_idx] = tau;
+                ctrl.master.dead_time_dv[master_cv_idx][master_in_idx] = theta;
             }
         } else {
-            self.master.step_coefficients[master_cv_idx][master_in_idx] = adapted.clone();
-            self.master.mv_cell_meta[master_cv_idx][master_in_idx].base_curve = adapted;
-            self.master.mv_cell_meta[master_cv_idx][master_in_idx].ops.clear();
-            self.mv_provenance[master_cv_idx][master_in_idx] = prov;
+            ctrl.master.step_coefficients[master_cv_idx][master_in_idx] = adapted.clone();
+            ctrl.master.mv_cell_meta[master_cv_idx][master_in_idx].base_curve = adapted;
+            ctrl.master.mv_cell_meta[master_cv_idx][master_in_idx].ops.clear();
+            ctrl.mv_provenance[master_cv_idx][master_in_idx] = prov;
             if let Some((k, tau, theta)) = curve.fopdt_params {
-                self.master.gain[master_cv_idx][master_in_idx] = k;
-                self.master.tau[master_cv_idx][master_in_idx] = tau;
-                self.master.dead_time[master_cv_idx][master_in_idx] = theta;
+                ctrl.master.gain[master_cv_idx][master_in_idx] = k;
+                ctrl.master.tau[master_cv_idx][master_in_idx] = tau;
+                ctrl.master.dead_time[master_cv_idx][master_in_idx] = theta;
             }
         }
         true
     }
 
-    /// Crash-safe atomic save (`write temp file -> rename`) using compact JSON so
-    /// multi-week projects with 20k+ row datasets save rapidly and never corrupt on power loss.
+    /// Crash-safe atomic save (`write temp file -> rename`) using fast gzip-compressed JSON so
+    /// multi-week projects with 20k+ row datasets, multiple Controllers, and persisted Case
+    /// identification results stay compact (~5-8x smaller), save rapidly, and never corrupt.
     pub fn save_to_file(&mut self, path: &Path) -> Result<()> {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+
         for ds in &mut self.datasets {
             ds.ensure_raw_values();
+        }
+        for ctrl in &mut self.controllers {
+            for case in &mut ctrl.cases {
+                case.sanitize_results_for_save();
+            }
         }
         self.schema_version = default_schema_version();
         self.last_saved_utc = chrono::Utc::now().to_rfc3339();
 
-        let bytes = serde_json::to_vec(self).context("Failed to serialize project")?;
+        let json_bytes = serde_json::to_vec(self).context("Failed to serialize project")?;
+        let mut encoder = GzEncoder::new(Vec::with_capacity(json_bytes.len() / 4), Compression::fast());
+        encoder
+            .write_all(&json_bytes)
+            .context("Failed to compress project")?;
+        let compressed = encoder.finish().context("Failed to finalize gzip project")?;
+
         let tmp_path = path.with_extension("amsp.tmp");
-        std::fs::write(&tmp_path, &bytes)
+        std::fs::write(&tmp_path, &compressed)
             .with_context(|| format!("Failed to write temp file {}", tmp_path.display()))?;
         std::fs::rename(&tmp_path, path)
             .with_context(|| format!("Failed to atomically save {}", path.display()))
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self> {
-        let bytes = std::fs::read(path)
+        use flate2::read::GzDecoder;
+        use std::io::Read;
+
+        let raw_bytes = std::fs::read(path)
             .with_context(|| format!("Failed to read {}", path.display()))?;
-        let mut proj: Self = serde_json::from_slice(&bytes)
+        let json_bytes = if raw_bytes.len() >= 2 && raw_bytes[0] == 0x1f && raw_bytes[1] == 0x8b {
+            let mut decoder = GzDecoder::new(&raw_bytes[..]);
+            let mut out = Vec::new();
+            decoder
+                .read_to_end(&mut out)
+                .context("Failed to decompress gzip AuTHRity project file")?;
+            out
+        } else {
+            raw_bytes
+        };
+        let mut proj: Self = serde_json::from_slice(&json_bytes)
             .context("Failed to parse AuTHRity Model Studio project file")?;
         for ds in &mut proj.datasets {
             ds.recompute_effective_vectors();

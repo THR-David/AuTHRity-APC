@@ -15,6 +15,7 @@ pub use authrity_apc_engine::config::{VariableTransform, WatchdogConfig};
 use nalgebra::DMatrix;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModelKind {
@@ -27,42 +28,6 @@ impl ModelKind {
         match self {
             ModelKind::Parametric => "parametric",
             ModelKind::StepResponse => "step_response",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CvModeChoice {
-    Target,
-    Zone,
-    Maximize,
-    Minimize,
-}
-
-impl CvModeChoice {
-    pub fn label(&self) -> &'static str {
-        match self {
-            CvModeChoice::Target => "Target",
-            CvModeChoice::Zone => "Zone",
-            CvModeChoice::Maximize => "Maximize",
-            CvModeChoice::Minimize => "Minimize",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MvModeChoice {
-    Target,
-    Maximize,
-    Minimize,
-}
-
-impl MvModeChoice {
-    pub fn label(&self) -> &'static str {
-        match self {
-            MvModeChoice::Target => "Target",
-            MvModeChoice::Maximize => "Maximize",
-            MvModeChoice::Minimize => "Minimize",
         }
     }
 }
@@ -190,7 +155,6 @@ pub struct StudioCv {
     /// Optional nonlinear transform (Piecewise Linear valve/composition linearization or Log).
     #[serde(default)]
     pub transform: VariableTransform,
-    pub mode: CvModeChoice,
     pub low_low: f64,
     pub low: f64,
     pub target: f64,
@@ -224,7 +188,6 @@ impl StudioCv {
             validity_low: None,
             validity_high: None,
             transform: VariableTransform::None,
-            mode: CvModeChoice::Target,
             low_low: 0.0,
             low: 10.0,
             target: 50.0,
@@ -258,6 +221,30 @@ impl StudioCv {
     }
 }
 
+/// Steady-state MV optimization objective type (DMC3-style `Min Cost` vs `Min Movement` vs `Target`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MvOptType {
+    /// Minimize linear economic LP cost (`lp_cost * u_ss`) inside the feasible constraint region.
+    #[default]
+    MinCost,
+    /// Minimize steady-state movement (`Δu_ss²`) — MV only moves to keep CVs inside limits.
+    MinMove,
+    /// Track an explicit ideal resting value (`target` with `target_weight`).
+    Target,
+}
+
+impl MvOptType {
+    pub const ALL: &'static [MvOptType] = &[MvOptType::MinCost, MvOptType::MinMove, MvOptType::Target];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MvOptType::MinCost => "Min Cost",
+            MvOptType::MinMove => "Min Move",
+            MvOptType::Target => "Target",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudioMv {
     pub name: String,
@@ -280,9 +267,10 @@ pub struct StudioMv {
     pub validity_high: Option<f64>,
     #[serde(default = "default_typical_move")]
     pub typical_move: f64,
+    #[serde(default)]
+    pub opt_type: MvOptType,
     pub lp_cost: f64,
     pub lp_quad_cost: f64,
-    pub mode: MvModeChoice,
     pub target: Option<f64>,
     pub target_weight: f64,
     pub low_low: f64,
@@ -292,6 +280,28 @@ pub struct StudioMv {
 }
 
 impl StudioMv {
+    pub fn effective_lp_cost(&self) -> f64 {
+        match self.opt_type {
+            MvOptType::MinCost => self.lp_cost,
+            MvOptType::MinMove | MvOptType::Target => 0.0,
+        }
+    }
+
+    pub fn effective_quad_cost(&self) -> f64 {
+        match self.opt_type {
+            MvOptType::MinCost => self.lp_quad_cost.max(1e-6),
+            MvOptType::MinMove => self.lp_quad_cost.max(1.0),
+            MvOptType::Target => self.lp_quad_cost.max(1e-6),
+        }
+    }
+
+    pub fn effective_target_weight(&self) -> f64 {
+        match self.opt_type {
+            MvOptType::Target => self.target_weight.max(1.0),
+            MvOptType::MinCost | MvOptType::MinMove => 0.0,
+        }
+    }
+
     pub fn new(index: usize) -> Self {
         Self {
             name: format!("MV{}", index),
@@ -305,9 +315,9 @@ impl StudioMv {
             validity_low: None,
             validity_high: None,
             typical_move: 5.0,
+            opt_type: MvOptType::MinCost,
             lp_cost: 0.0,
             lp_quad_cost: 1e-4,
-            mode: MvModeChoice::Target,
             target: None,
             target_weight: 0.0,
             low_low: 0.0,
@@ -348,6 +358,168 @@ impl StudioDv {
     }
 }
 
+fn default_separator() -> String {
+    ":".to_string()
+}
+
+/// Persisted OPC UA server naming & per-node override settings for Deployment.
+/// AuTHRity acts as the OPC UA Server; the plant DCS connects as an OPC UA Client (Pure RCAS).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeployConfig {
+    /// Optional custom OPC UA namespace URI (blank = `urn:authrity:plant:<clean_name>`).
+    #[serde(default)]
+    pub namespace_uri: String,
+    /// Optional global NodeId prefix (e.g. `"DC4."` or `"Unit2/"`). Blank = variable name directly.
+    #[serde(default)]
+    pub node_prefix: String,
+    /// Separator between variable name and parameter suffix (default `":"`, e.g. `TC_REBOIL_SP:PV`).
+    #[serde(default = "default_separator")]
+    pub separator: String,
+    /// Optional per-node NodeId overrides keyed by logical key (e.g. `"SYS:WhyOff"`, `"MV:TC_REBOIL_SP:SP"`).
+    #[serde(default)]
+    pub io_overrides: BTreeMap<String, String>,
+}
+
+impl Default for DeployConfig {
+    fn default() -> Self {
+        Self {
+            namespace_uri: String::new(),
+            node_prefix: String::new(),
+            separator: ":".to_string(),
+            io_overrides: BTreeMap::new(),
+        }
+    }
+}
+
+impl DeployConfig {
+    pub fn effective_namespace(&self, clean_name: &str) -> String {
+        let trimmed = self.namespace_uri.trim();
+        if trimmed.is_empty() {
+            format!("urn:authrity:plant:{}", clean_name)
+        } else {
+            trimmed.to_string()
+        }
+    }
+
+    pub fn effective_separator(&self) -> &str {
+        if self.separator.is_empty() {
+            ":"
+        } else {
+            self.separator.as_str()
+        }
+    }
+
+    pub fn default_object_id(&self, base: &str) -> String {
+        format!("{}{}", self.node_prefix.trim(), base)
+    }
+
+    pub fn default_node_id(&self, base: &str, suffix: &str) -> String {
+        format!(
+            "{}{}{}{}",
+            self.node_prefix.trim(),
+            base,
+            self.effective_separator(),
+            suffix
+        )
+    }
+
+    pub fn resolve(&self, logical_key: &str, base: &str, suffix: &str) -> String {
+        if let Some(custom) = self.io_overrides.get(logical_key) {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        self.default_node_id(base, suffix)
+    }
+
+    pub fn is_overridden(&self, logical_key: &str) -> bool {
+        self.io_overrides
+            .get(logical_key)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+    }
+
+    pub fn set_override(&mut self, logical_key: &str, raw_value: &str, default_id: &str) {
+        let trimmed = raw_value.trim();
+        if trimmed.is_empty() || trimmed == default_id {
+            self.io_overrides.remove(logical_key);
+        } else {
+            self.io_overrides
+                .insert(logical_key.to_string(), trimmed.to_string());
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IoCategory {
+    System,
+    Mv,
+    Dv,
+    Cv,
+}
+
+impl IoCategory {
+    pub fn label(self) -> &'static str {
+        match self {
+            IoCategory::System => "System",
+            IoCategory::Mv => "MV",
+            IoCategory::Dv => "DV",
+            IoCategory::Cv => "CV",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IoDirection {
+    /// DCS Client writes measurement / mode into AuTHRity OPC UA Server.
+    DcsToApc,
+    /// AuTHRity APC Engine publishes target / diagnostic / status for DCS or HMI to read.
+    ApcToDcs,
+    /// Shared setpoint / operator limit / mode request tag.
+    Bidirectional,
+}
+
+impl IoDirection {
+    pub fn label(self) -> &'static str {
+        match self {
+            IoDirection::DcsToApc => "DCS -> APC",
+            IoDirection::ApcToDcs => "APC -> DCS",
+            IoDirection::Bidirectional => "DCS <-> APC",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct IoRow {
+    pub variable: String,
+    pub category: IoCategory,
+    pub parameter: String,
+    pub direction: IoDirection,
+    pub is_dcs_interface: bool,
+    pub data_type: &'static str,
+    pub logical_key: String,
+    pub default_node_id: String,
+    pub effective_node_id: String,
+    pub is_overridden: bool,
+    pub initial_value: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeployCheckSeverity {
+    Ok,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeployCheck {
+    pub severity: DeployCheckSeverity,
+    pub title: String,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudioModel {
     pub name: String,
@@ -364,6 +536,8 @@ pub struct StudioModel {
     pub terminal_weight_factor: f64,
     #[serde(default)]
     pub watchdog: WatchdogConfig,
+    #[serde(default)]
+    pub deploy: DeployConfig,
 
     // Variables
     pub cvs: Vec<StudioCv>,
@@ -404,6 +578,7 @@ impl Default for StudioModel {
             max_iterations: 100,
             terminal_weight_factor: 1.0,
             watchdog: WatchdogConfig::default(),
+            deploy: DeployConfig::default(),
             cvs: vec![
                 StudioCv {
                     name: "Top_Comp".to_string(),
@@ -429,7 +604,6 @@ impl Default for StudioModel {
                     validity_low: None,
                     validity_high: None,
                     transform: VariableTransform::None,
-                    mode: CvModeChoice::Zone,
                     low_low: 90.0,
                     low: 94.0,
                     target: 96.0,
@@ -460,7 +634,6 @@ impl Default for StudioModel {
                     validity_low: None,
                     validity_high: None,
                     transform: VariableTransform::None,
-                    mode: CvModeChoice::Target,
                     low_low: 100.0,
                     low: 115.0,
                     target: 125.0,
@@ -481,9 +654,9 @@ impl Default for StudioModel {
                     validity_low: None,
                     validity_high: None,
                     typical_move: 10.0,
+                    opt_type: MvOptType::MinCost,
                     lp_cost: 0.5,
                     lp_quad_cost: 1e-4,
-                    mode: MvModeChoice::Target,
                     target: None,
                     target_weight: 0.0,
                     low_low: 20.0,
@@ -503,9 +676,9 @@ impl Default for StudioModel {
                     validity_low: None,
                     validity_high: None,
                     typical_move: 5.0,
+                    opt_type: MvOptType::MinCost,
                     lp_cost: 2.0,
                     lp_quad_cost: 1e-4,
-                    mode: MvModeChoice::Target,
                     target: None,
                     target_weight: 0.0,
                     low_low: 10.0,
@@ -979,11 +1152,10 @@ impl StudioModel {
                 rank_low: Some(cv.rank_low.max(1)),
                 lp_cost: cv.lp_cost,
                 bias_filter: cv.bias_filter.clamp(0.01, 1.0),
-                optimization_mode: match cv.mode {
-                    CvModeChoice::Target => OptimizationMode::Target { value: cv.target },
-                    CvModeChoice::Zone => OptimizationMode::Zone,
-                    CvModeChoice::Maximize => OptimizationMode::Maximize,
-                    CvModeChoice::Minimize => OptimizationMode::Minimize,
+                optimization_mode: if (cv.high - cv.low).abs() < 1e-6 {
+                    OptimizationMode::Target { value: cv.low }
+                } else {
+                    OptimizationMode::Zone
                 },
                 slack_weight: cv.slack_weight,
                 is_integrating: cv.is_integrating,
@@ -1003,14 +1175,34 @@ impl StudioModel {
                     high_high: cv.high_high,
                 },
                 node_ids: CvNodes {
-                    pv: format!("{}:PV", cv.name),
-                    target: format!("{}:Target", cv.name),
-                    prediction: format!("{}:Prediction", cv.name),
+                    pv: self.deploy.resolve(&format!("CV:{}:PV", cv.name), &cv.name, "PV"),
+                    target: self.deploy.resolve(&format!("CV:{}:Target", cv.name), &cv.name, "Target"),
+                    prediction: self.deploy.resolve(
+                        &format!("CV:{}:Prediction", cv.name),
+                        &cv.name,
+                        "Prediction",
+                    ),
                     limits: LimitNodes {
-                        high: format!("{}:HighLimit", cv.name),
-                        low: format!("{}:LowLimit", cv.name),
-                        hh: format!("{}:HighHighLimit", cv.name),
-                        ll: format!("{}:LowLowLimit", cv.name),
+                        high: self.deploy.resolve(
+                            &format!("CV:{}:HighLimit", cv.name),
+                            &cv.name,
+                            "HighLimit",
+                        ),
+                        low: self.deploy.resolve(
+                            &format!("CV:{}:LowLimit", cv.name),
+                            &cv.name,
+                            "LowLimit",
+                        ),
+                        hh: self.deploy.resolve(
+                            &format!("CV:{}:HighHighLimit", cv.name),
+                            &cv.name,
+                            "HighHighLimit",
+                        ),
+                        ll: self.deploy.resolve(
+                            &format!("CV:{}:LowLowLimit", cv.name),
+                            &cv.name,
+                            "LowLowLimit",
+                        ),
                     },
                 },
             })
@@ -1030,17 +1222,25 @@ impl StudioModel {
                 mv_pv_tol: mv.mv_pv_tol,
                 validity_low: mv.validity_low,
                 validity_high: mv.validity_high,
-                optimization_mode: match mv.mode {
-                    MvModeChoice::Target => MvOptimizationMode::Target {
+                optimization_mode: match mv.opt_type {
+                    MvOptType::MinCost => {
+                        if mv.lp_cost < -1e-12 {
+                            MvOptimizationMode::Maximize
+                        } else if mv.lp_cost > 1e-12 {
+                            MvOptimizationMode::Minimize
+                        } else {
+                            MvOptimizationMode::Target { value: 0.0 }
+                        }
+                    }
+                    MvOptType::MinMove => MvOptimizationMode::Target { value: 0.0 },
+                    MvOptType::Target => MvOptimizationMode::Target {
                         value: mv.target.unwrap_or(0.0),
                     },
-                    MvModeChoice::Maximize => MvOptimizationMode::Maximize,
-                    MvModeChoice::Minimize => MvOptimizationMode::Minimize,
                 },
                 target: mv.target,
-                target_weight: mv.target_weight,
-                lp_cost: mv.lp_cost,
-                lp_quad_cost: mv.lp_quad_cost,
+                target_weight: mv.effective_target_weight(),
+                lp_cost: mv.effective_lp_cost(),
+                lp_quad_cost: mv.effective_quad_cost(),
                 limits: MvLimits {
                     low_low: mv.low_low,
                     low: mv.low,
@@ -1048,20 +1248,46 @@ impl StudioModel {
                     high_high: mv.high_high,
                 },
                 node_ids: MvNodes {
-                    pv: format!("{}:PV", mv.name),
-                    sp: format!("{}:SP", mv.name),
-                    op: format!("{}:OP", mv.name),
-                    mode: format!("{}:Mode", mv.name),
+                    pv: self.deploy.resolve(&format!("MV:{}:PV", mv.name), &mv.name, "PV"),
+                    sp: self.deploy.resolve(&format!("MV:{}:SP", mv.name), &mv.name, "SP"),
+                    op: self.deploy.resolve(&format!("MV:{}:OP", mv.name), &mv.name, "OP"),
+                    mode: self.deploy.resolve(&format!("MV:{}:Mode", mv.name), &mv.name, "Mode"),
                     target: mv
                         .target
                         .filter(|_| mv.target_weight > 0.0)
-                        .map(|_| format!("{}:Target", mv.name)),
-                    future_plan: format!("{}:FuturePlan", mv.name),
+                        .map(|_| {
+                            self.deploy.resolve(
+                                &format!("MV:{}:Target", mv.name),
+                                &mv.name,
+                                "Target",
+                            )
+                        }),
+                    future_plan: self.deploy.resolve(
+                        &format!("MV:{}:FuturePlan", mv.name),
+                        &mv.name,
+                        "FuturePlan",
+                    ),
                     limits: LimitNodes {
-                        high: format!("{}:HighLimit", mv.name),
-                        low: format!("{}:LowLimit", mv.name),
-                        hh: format!("{}:HighHighLimit", mv.name),
-                        ll: format!("{}:LowLowLimit", mv.name),
+                        high: self.deploy.resolve(
+                            &format!("MV:{}:HighLimit", mv.name),
+                            &mv.name,
+                            "HighLimit",
+                        ),
+                        low: self.deploy.resolve(
+                            &format!("MV:{}:LowLimit", mv.name),
+                            &mv.name,
+                            "LowLimit",
+                        ),
+                        hh: self.deploy.resolve(
+                            &format!("MV:{}:HighHighLimit", mv.name),
+                            &mv.name,
+                            "HighHighLimit",
+                        ),
+                        ll: self.deploy.resolve(
+                            &format!("MV:{}:LowLowLimit", mv.name),
+                            &mv.name,
+                            "LowLowLimit",
+                        ),
                     },
                 },
             })
@@ -1081,10 +1307,18 @@ impl StudioModel {
                     high: dv.high,
                 },
                 node_ids: DvNodes {
-                    pv: format!("{}:PV", dv.name),
+                    pv: self.deploy.resolve(&format!("DV:{}:PV", dv.name), &dv.name, "PV"),
                     limits: DvLimitNodes {
-                        high: format!("{}:HighLimit", dv.name),
-                        low: format!("{}:LowLimit", dv.name),
+                        high: self.deploy.resolve(
+                            &format!("DV:{}:HighLimit", dv.name),
+                            &dv.name,
+                            "HighLimit",
+                        ),
+                        low: self.deploy.resolve(
+                            &format!("DV:{}:LowLimit", dv.name),
+                            &dv.name,
+                            "LowLimit",
+                        ),
                     },
                 },
             })
@@ -1158,7 +1392,15 @@ impl StudioModel {
                 ece_low: cv.effective_ece_low(),
                 dyn_ece_high: cv.effective_dyn_ece_high(),
                 dyn_ece_low: cv.effective_dyn_ece_low(),
-                lp_cost: cv.lp_cost,
+                lp_cost: if cv.lp_cost.abs() > 1e-12 {
+                    cv.lp_cost
+                } else {
+                    match cv.optimization_mode {
+                        OptimizationMode::Maximize => -1.0,
+                        OptimizationMode::Minimize => 1.0,
+                        _ => 0.0,
+                    }
+                },
                 bias_filter: cv.bias_filter,
                 slack_weight: cv.slack_weight,
                 is_integrating: cv.is_integrating,
@@ -1170,16 +1412,16 @@ impl StudioModel {
                 validity_low: cv.validity_low,
                 validity_high: cv.validity_high,
                 transform: cv.transform.clone(),
-                mode: match cv.optimization_mode {
-                    OptimizationMode::Target { .. } => CvModeChoice::Target,
-                    OptimizationMode::Zone => CvModeChoice::Zone,
-                    OptimizationMode::Maximize => CvModeChoice::Maximize,
-                    OptimizationMode::Minimize => CvModeChoice::Minimize,
-                },
                 low_low: cv.limits.low_low,
-                low: cv.limits.low,
+                low: match cv.optimization_mode {
+                    OptimizationMode::Target { value } => value,
+                    _ => cv.limits.low,
+                },
                 target: cv.limits.target,
-                high: cv.limits.high,
+                high: match cv.optimization_mode {
+                    OptimizationMode::Target { value } => value,
+                    _ => cv.limits.high,
+                },
                 high_high: cv.limits.high_high,
             })
             .collect();
@@ -1188,31 +1430,44 @@ impl StudioModel {
             .variables
             .mvs
             .iter()
-            .map(|mv| StudioMv {
-                name: mv.name.clone(),
-                description: mv.description.clone(),
-                units: mv.units.clone(),
-                weight_r: mv.weight_r,
-                max_move: mv.max_move,
-                max_ss_move: mv.max_ss_move,
-                min_move: mv.min_move,
-                mv_pv_tol: mv.mv_pv_tol,
-                validity_low: mv.validity_low,
-                validity_high: mv.validity_high,
-                typical_move: (mv.max_move * 2.0).max(1.0),
-                lp_cost: mv.lp_cost,
-                lp_quad_cost: mv.lp_quad_cost,
-                mode: match mv.optimization_mode {
-                    MvOptimizationMode::Target { .. } => MvModeChoice::Target,
-                    MvOptimizationMode::Maximize => MvModeChoice::Maximize,
-                    MvOptimizationMode::Minimize => MvModeChoice::Minimize,
-                },
-                target: mv.target,
-                target_weight: mv.target_weight,
-                low_low: mv.limits.low_low,
-                low: mv.limits.low,
-                high: mv.limits.high,
-                high_high: mv.limits.high_high,
+            .map(|mv| {
+                let eff_lp = if mv.lp_cost.abs() > 1e-12 {
+                    mv.lp_cost
+                } else {
+                    match mv.optimization_mode {
+                        MvOptimizationMode::Maximize => -1.0,
+                        MvOptimizationMode::Minimize => 1.0,
+                        MvOptimizationMode::Target { .. } => 0.0,
+                    }
+                };
+                StudioMv {
+                    name: mv.name.clone(),
+                    description: mv.description.clone(),
+                    units: mv.units.clone(),
+                    weight_r: mv.weight_r,
+                    max_move: mv.max_move,
+                    max_ss_move: mv.max_ss_move,
+                    min_move: mv.min_move,
+                    mv_pv_tol: mv.mv_pv_tol,
+                    validity_low: mv.validity_low,
+                    validity_high: mv.validity_high,
+                    typical_move: (mv.max_move * 2.0).max(1.0),
+                    opt_type: if mv.target.is_some() && mv.target_weight > 0.0 {
+                        MvOptType::Target
+                    } else if eff_lp.abs() < 1e-12 && mv.lp_quad_cost >= 0.5 {
+                        MvOptType::MinMove
+                    } else {
+                        MvOptType::MinCost
+                    },
+                    lp_cost: eff_lp,
+                    lp_quad_cost: mv.lp_quad_cost,
+                    target: mv.target,
+                    target_weight: mv.target_weight,
+                    low_low: mv.limits.low_low,
+                    low: mv.limits.low,
+                    high: mv.limits.high,
+                    high_high: mv.limits.high_high,
+                }
             })
             .collect();
 
@@ -1244,6 +1499,7 @@ impl StudioModel {
             max_iterations: u.tuning.max_iterations,
             terminal_weight_factor: u.tuning.terminal_weight_factor,
             watchdog: u.tuning.watchdog,
+            deploy: DeployConfig::default(),
             cvs,
             mvs,
             dvs,
@@ -1317,6 +1573,7 @@ impl StudioModel {
                         "pv": cv.node_ids.pv,
                         "target": cv.node_ids.target,
                         "prediction": cv.node_ids.prediction,
+                        "status": self.deploy.resolve(&format!("CV:{}:Status", cv.name), &cv.name, "Status"),
                         "limits": {
                             "high": cv.node_ids.limits.high,
                             "low": cv.node_ids.limits.low,
@@ -1363,6 +1620,7 @@ impl StudioModel {
                         "sp": mv.node_ids.sp,
                         "op": mv.node_ids.op,
                         "mode": mv.node_ids.mode,
+                        "why_off": self.deploy.resolve(&format!("MV:{}:WhyOff", mv.name), &mv.name, "WhyOff"),
                         "future_plan": mv.node_ids.future_plan,
                         "limits": {
                             "high": mv.node_ids.limits.high,
@@ -1405,12 +1663,34 @@ impl StudioModel {
             })
             .collect();
 
+        let sys = self.clean_name();
+        let sys_node = |param: &str| {
+            self.deploy
+                .resolve(&format!("SYS:{}", param), &sys, param)
+        };
+
         let root = json!({
             "metadata": {
                 "name": u.metadata.name,
                 "description": u.metadata.description,
                 "version": u.metadata.version,
                 "model_type": u.metadata.model_type
+            },
+            "system_nodes": {
+                "namespace": self.deploy.effective_namespace(&sys),
+                "operating_mode": sys_node("OperatingMode"),
+                "heartbeat": sys_node("Heartbeat"),
+                "controller_status": sys_node("ControllerStatus"),
+                "why_off": sys_node("WhyOff"),
+                "last_run_time": sys_node("LastRunTime"),
+                "execution_time_ms": sys_node("ExecutionTimeMs"),
+                "next_run": sys_node("NextRun"),
+                "solver_status": sys_node("SolverStatus"),
+                "feasible": sys_node("Feasible"),
+                "active_constraints": sys_node("ActiveConstraints"),
+                "objective_function": sys_node("ObjectiveFunction"),
+                "save_configuration": sys_node("SaveConfiguration"),
+                "configuration_status": sys_node("ConfigurationStatus")
             },
             "tuning": {
                 "prediction_horizon": u.tuning.prediction_horizon,
@@ -1441,37 +1721,803 @@ impl StudioModel {
         serde_json::to_string_pretty(&root).context("Failed to serialize model JSON")
     }
 
+    /// Build the complete OPC UA IO contract table (System + MVs + DVs + CVs).
+    /// Pure native DCS RCAS — never emits `ModeTarget`.
+    pub fn build_io_rows(&self) -> Vec<IoRow> {
+        let mut rows = Vec::new();
+        let sys = self.clean_name();
+
+        let mut push_row = |variable: &str,
+                            category: IoCategory,
+                            parameter: &str,
+                            direction: IoDirection,
+                            is_dcs_interface: bool,
+                            data_type: &'static str,
+                            logical_key: String,
+                            initial_value: String,
+                            description: &str| {
+            let default_node_id = self.deploy.default_node_id(variable, parameter);
+            let effective_node_id = self.deploy.resolve(&logical_key, variable, parameter);
+            let is_overridden = self.deploy.is_overridden(&logical_key);
+            rows.push(IoRow {
+                variable: variable.to_string(),
+                category,
+                parameter: parameter.to_string(),
+                direction,
+                is_dcs_interface,
+                data_type,
+                logical_key,
+                default_node_id,
+                effective_node_id,
+                is_overridden,
+                initial_value,
+                description: description.to_string(),
+            });
+        };
+
+        // 1. Controller System & Watchdog Diagnostics
+        for (param, dir, dcs, dtype, init, desc) in [
+            (
+                "OperatingMode",
+                IoDirection::Bidirectional,
+                true,
+                "Int32",
+                "0",
+                "Controller master mode (0=Off, 1=Monitor, 2=Active Control)",
+            ),
+            (
+                "Heartbeat",
+                IoDirection::ApcToDcs,
+                true,
+                "Int32",
+                "0",
+                "Rolling watchdog counter incremented every scan (DCS monitors timeout)",
+            ),
+            (
+                "ControllerStatus",
+                IoDirection::ApcToDcs,
+                true,
+                "String",
+                "Off",
+                "Human-readable controller state (Off / Monitor / Active / Shed / Fault)",
+            ),
+            (
+                "WhyOff",
+                IoDirection::ApcToDcs,
+                true,
+                "String",
+                "OK",
+                "Diagnostic reason when controller drops from Active or sheds MVs",
+            ),
+            (
+                "LastRunTime",
+                IoDirection::ApcToDcs,
+                true,
+                "String",
+                "",
+                "ISO-8601 UTC timestamp of last completed APC execution cycle",
+            ),
+            (
+                "SolverStatus",
+                IoDirection::ApcToDcs,
+                true,
+                "Int32",
+                "0",
+                "Clarabel LP/QP solver status code (0=Optimal)",
+            ),
+            (
+                "Feasible",
+                IoDirection::ApcToDcs,
+                true,
+                "Boolean",
+                "true",
+                "True when Stage-1 SS & Stage-2 Dynamic QP converged feasibly",
+            ),
+            (
+                "ActiveConstraints",
+                IoDirection::ApcToDcs,
+                true,
+                "Int32",
+                "0",
+                "Number of active or binding CV/MV constraints on current scan",
+            ),
+            (
+                "ExecutionTimeMs",
+                IoDirection::ApcToDcs,
+                false,
+                "Double",
+                "0.0",
+                "Total scan solve + IO turnaround time (ms)",
+            ),
+            (
+                "NextRun",
+                IoDirection::ApcToDcs,
+                false,
+                "Double",
+                "0.0",
+                "Countdown seconds until next scheduled control scan",
+            ),
+            (
+                "ObjectiveFunction",
+                IoDirection::ApcToDcs,
+                false,
+                "Double",
+                "0.0",
+                "Current Stage-1 steady-state economic objective value",
+            ),
+            (
+                "SaveConfiguration",
+                IoDirection::Bidirectional,
+                false,
+                "Boolean",
+                "false",
+                "Trigger flag to snapshot live OPC UA tuning back to disk",
+            ),
+            (
+                "ConfigurationStatus",
+                IoDirection::ApcToDcs,
+                false,
+                "String",
+                "Ready",
+                "Result of last live configuration save or reload",
+            ),
+        ] {
+            push_row(
+                &sys,
+                IoCategory::System,
+                param,
+                dir,
+                dcs,
+                dtype,
+                format!("SYS:{}", param),
+                init.to_string(),
+                desc,
+            );
+        }
+
+        // 2. Manipulated Variables (MVs — Pure Native DCS RCAS, zero ModeTarget)
+        for mv in &self.mvs {
+            let desc_tag = if mv.description.trim().is_empty() {
+                mv.name.as_str()
+            } else {
+                mv.description.as_str()
+            };
+            let pv_desc = format!("{} — MV process value ({})", desc_tag, mv.units);
+            let sp_desc = format!(
+                "{} — MV setpoint (APC writes only when DCS Mode == 3 RCAS)",
+                desc_tag
+            );
+            let op_desc = format!(
+                "{} — DCS valve/output feedback for windup & saturation checks",
+                desc_tag
+            );
+            let mode_desc = "Native DCS Mode (0=Operator, 1=Auto, 2=Cascade, 3=RemoteCascade)";
+            let why_desc = "Per-MV availability diagnostic (OK / Not RCAS / Bad Quality / Windup)";
+
+            push_row(
+                &mv.name,
+                IoCategory::Mv,
+                "PV",
+                IoDirection::DcsToApc,
+                true,
+                "Double",
+                format!("MV:{}:PV", mv.name),
+                "0.0".to_string(),
+                &pv_desc,
+            );
+            push_row(
+                &mv.name,
+                IoCategory::Mv,
+                "SP",
+                IoDirection::Bidirectional,
+                true,
+                "Double",
+                format!("MV:{}:SP", mv.name),
+                "0.0".to_string(),
+                &sp_desc,
+            );
+            push_row(
+                &mv.name,
+                IoCategory::Mv,
+                "OP",
+                IoDirection::DcsToApc,
+                true,
+                "Double",
+                format!("MV:{}:OP", mv.name),
+                "0.0".to_string(),
+                &op_desc,
+            );
+            push_row(
+                &mv.name,
+                IoCategory::Mv,
+                "Mode",
+                IoDirection::DcsToApc,
+                true,
+                "Int32",
+                format!("MV:{}:Mode", mv.name),
+                "0".to_string(),
+                mode_desc,
+            );
+            push_row(
+                &mv.name,
+                IoCategory::Mv,
+                "WhyOff",
+                IoDirection::ApcToDcs,
+                true,
+                "String",
+                format!("MV:{}:WhyOff", mv.name),
+                "OK".to_string(),
+                why_desc,
+            );
+            for (param, val, desc) in [
+                ("LowLimit", mv.low, "Operator low limit"),
+                ("HighLimit", mv.high, "Operator high limit"),
+                ("LowLowLimit", mv.low_low, "Engineering low-low limit"),
+                ("HighHighLimit", mv.high_high, "Engineering high-high limit"),
+                ("Weight", mv.weight_r, "Move suppression weight (R)"),
+            ] {
+                push_row(
+                    &mv.name,
+                    IoCategory::Mv,
+                    param,
+                    IoDirection::Bidirectional,
+                    false,
+                    "Double",
+                    format!("MV:{}:{}", mv.name, param),
+                    format!("{}", val),
+                    desc,
+                );
+            }
+            if let Some(t) = mv.target {
+                if mv.target_weight > 0.0 {
+                    push_row(
+                        &mv.name,
+                        IoCategory::Mv,
+                        "Target",
+                        IoDirection::Bidirectional,
+                        false,
+                        "Double",
+                        format!("MV:{}:Target", mv.name),
+                        format!("{}", t),
+                        "MV resting target setpoint",
+                    );
+                }
+            }
+            push_row(
+                &mv.name,
+                IoCategory::Mv,
+                "LastMove",
+                IoDirection::ApcToDcs,
+                false,
+                "Double",
+                format!("MV:{}:LastMove", mv.name),
+                "0.0".to_string(),
+                "Most recent calculated MV move (dU)",
+            );
+            push_row(
+                &mv.name,
+                IoCategory::Mv,
+                "SteadyState",
+                IoDirection::ApcToDcs,
+                false,
+                "Double",
+                format!("MV:{}:SteadyState", mv.name),
+                "0.0".to_string(),
+                "Stage-1 optimal steady-state MV target",
+            );
+            push_row(
+                &mv.name,
+                IoCategory::Mv,
+                "FuturePlan",
+                IoDirection::ApcToDcs,
+                false,
+                "DoubleArray",
+                format!("MV:{}:FuturePlan", mv.name),
+                format!("[{} pts]", self.control_horizon.max(1)),
+                "Planned MV trajectory across control horizon M",
+            );
+        }
+
+        // 3. Disturbance Variables (DVs)
+        for dv in &self.dvs {
+            let desc_tag = if dv.description.trim().is_empty() {
+                dv.name.as_str()
+            } else {
+                dv.description.as_str()
+            };
+            let pv_desc = format!("{} — DV feedforward measurement ({})", desc_tag, dv.units);
+            push_row(
+                &dv.name,
+                IoCategory::Dv,
+                "PV",
+                IoDirection::DcsToApc,
+                true,
+                "Double",
+                format!("DV:{}:PV", dv.name),
+                "0.0".to_string(),
+                &pv_desc,
+            );
+            push_row(
+                &dv.name,
+                IoCategory::Dv,
+                "LowLimit",
+                IoDirection::Bidirectional,
+                false,
+                "Double",
+                format!("DV:{}:LowLimit", dv.name),
+                format!("{}", dv.low),
+                "DV expected low operating range",
+            );
+            push_row(
+                &dv.name,
+                IoCategory::Dv,
+                "HighLimit",
+                IoDirection::Bidirectional,
+                false,
+                "Double",
+                format!("DV:{}:HighLimit", dv.name),
+                format!("{}", dv.high),
+                "DV expected high operating range",
+            );
+            push_row(
+                &dv.name,
+                IoCategory::Dv,
+                "SteadyState",
+                IoDirection::ApcToDcs,
+                false,
+                "Double",
+                format!("DV:{}:SteadyState", dv.name),
+                "0.0".to_string(),
+                "Current DV steady-state value",
+            );
+        }
+
+        // 4. Controlled Variables (CVs)
+        for cv in &self.cvs {
+            let desc_tag = if cv.description.trim().is_empty() {
+                cv.name.as_str()
+            } else {
+                cv.description.as_str()
+            };
+            let pv_desc = format!("{} — CV measurement ({})", desc_tag, cv.units);
+            push_row(
+                &cv.name,
+                IoCategory::Cv,
+                "PV",
+                IoDirection::DcsToApc,
+                true,
+                "Double",
+                format!("CV:{}:PV", cv.name),
+                "0.0".to_string(),
+                &pv_desc,
+            );
+            push_row(
+                &cv.name,
+                IoCategory::Cv,
+                "Status",
+                IoDirection::ApcToDcs,
+                true,
+                "String",
+                format!("CV:{}:Status", cv.name),
+                "Normal".to_string(),
+                "CV constraint/quality status (Normal / HighLimit / LowLimit / Violation / BadQuality)",
+            );
+            for (param, val, desc) in [
+                ("Target", cv.target, "CV target setpoint"),
+                ("LowLimit", cv.low, "Operator low limit"),
+                ("HighLimit", cv.high, "Operator high limit"),
+                ("LowLowLimit", cv.low_low, "Engineering low-low limit"),
+                ("HighHighLimit", cv.high_high, "Engineering high-high limit"),
+                ("Weight", cv.weight, "Dynamic CV error weight"),
+                ("Alpha", cv.alpha, "Reference trajectory smoothing factor"),
+            ] {
+                push_row(
+                    &cv.name,
+                    IoCategory::Cv,
+                    param,
+                    IoDirection::Bidirectional,
+                    false,
+                    "Double",
+                    format!("CV:{}:{}", cv.name, param),
+                    format!("{}", val),
+                    desc,
+                );
+            }
+            push_row(
+                &cv.name,
+                IoCategory::Cv,
+                "Bias",
+                IoDirection::ApcToDcs,
+                false,
+                "Double",
+                format!("CV:{}:Bias", cv.name),
+                "0.0".to_string(),
+                "Filtered model-plant mismatch bias",
+            );
+            push_row(
+                &cv.name,
+                IoCategory::Cv,
+                "SteadyState",
+                IoDirection::ApcToDcs,
+                false,
+                "Double",
+                format!("CV:{}:SteadyState", cv.name),
+                "0.0".to_string(),
+                "Stage-1 optimal steady-state CV prediction",
+            );
+            push_row(
+                &cv.name,
+                IoCategory::Cv,
+                "Prediction",
+                IoDirection::ApcToDcs,
+                false,
+                "DoubleArray",
+                format!("CV:{}:Prediction", cv.name),
+                format!("[{} pts]", self.prediction_horizon.max(1)),
+                "Closed-loop CV prediction trajectory across horizon P",
+            );
+        }
+
+        rows
+    }
+
+    /// Generate a clean RFC-4180 DCS handoff CSV of all OPC UA server tags.
+    pub fn to_dcs_io_csv(&self) -> String {
+        fn csv_escape(s: &str) -> String {
+            if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+                format!("\"{}\"", s.replace('"', "\"\""))
+            } else {
+                s.to_string()
+            }
+        }
+        let mut out = String::from(
+            "Variable,Category,Parameter,Direction,DCS_Interface,DataType,NodeId,InitialValue,Description\n",
+        );
+        for row in self.build_io_rows() {
+            out.push_str(&format!(
+                "{},{},{},{},{},{},{},{},{}\n",
+                csv_escape(&row.variable),
+                row.category.label(),
+                csv_escape(&row.parameter),
+                row.direction.label(),
+                if row.is_dcs_interface { "Yes" } else { "No" },
+                row.data_type,
+                csv_escape(&row.effective_node_id),
+                csv_escape(&row.initial_value),
+                csv_escape(&row.description),
+            ));
+        }
+        out
+    }
+
+    /// Run engineering & OPC UA pre-deploy readiness checks before pushing to Supervisor / OPC Server.
+    pub fn pre_deploy_checks(&self) -> Vec<DeployCheck> {
+        let mut checks = Vec::new();
+
+        // 1. Dimensions
+        if self.cvs.is_empty() || self.mvs.is_empty() {
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Error,
+                title: "Controller Dimensions".to_string(),
+                detail: format!(
+                    "Need at least 1 CV and 1 MV (currently {} CV, {} MV).",
+                    self.cvs.len(),
+                    self.mvs.len()
+                ),
+            });
+        } else {
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Ok,
+                title: "Controller Dimensions".to_string(),
+                detail: format!(
+                    "{} CVs × {} MVs + {} DVs configured.",
+                    self.cvs.len(),
+                    self.mvs.len(),
+                    self.dvs.len()
+                ),
+            });
+        }
+
+        // 2. Horizons & sample time
+        if !self.sample_time.is_finite()
+            || self.sample_time <= 0.0
+            || self.prediction_horizon == 0
+            || self.control_horizon == 0
+            || self.control_horizon > self.prediction_horizon
+        {
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Error,
+                title: "Horizons & Sample Time".to_string(),
+                detail: format!(
+                    "Invalid timing: Ts={}s, P={}, M={} (require Ts > 0 and 1 <= M <= P).",
+                    self.sample_time, self.prediction_horizon, self.control_horizon
+                ),
+            });
+        } else {
+            let ttss_min = (self.prediction_horizon as f64 * self.sample_time) / 60.0;
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Ok,
+                title: "Horizons & Sample Time".to_string(),
+                detail: format!(
+                    "Ts = {}s, P = {} ({:.1} min TTSS), M = {}.",
+                    self.sample_time, self.prediction_horizon, ttss_min, self.control_horizon
+                ),
+            });
+        }
+
+        // 3. Step response curves finite & valid
+        let mv_curves = self.active_mv_curves();
+        let dv_curves = self.active_dv_curves();
+        let mut bad_curves = 0usize;
+        for row in &mv_curves {
+            for curve in row {
+                if curve.len() != self.prediction_horizon
+                    || curve.iter().any(|v| !v.is_finite())
+                {
+                    bad_curves += 1;
+                }
+            }
+        }
+        for row in &dv_curves {
+            for curve in row {
+                if curve.len() != self.prediction_horizon
+                    || curve.iter().any(|v| !v.is_finite())
+                {
+                    bad_curves += 1;
+                }
+            }
+        }
+        if bad_curves > 0 {
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Error,
+                title: "Step-Response Curves".to_string(),
+                detail: format!(
+                    "{} step-response curve(s) contain NaN/Inf or mismatched horizon length.",
+                    bad_curves
+                ),
+            });
+        } else {
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Ok,
+                title: "Step-Response Curves".to_string(),
+                detail: "All MV and DV step curves are finite and aligned to horizon P.".to_string(),
+            });
+        }
+
+        // 4. Duplicate OPC UA NodeId check
+        let io_rows = self.build_io_rows();
+        let mut seen: HashMap<String, Vec<String>> = HashMap::new();
+        for r in &io_rows {
+            seen.entry(r.effective_node_id.clone())
+                .or_default()
+                .push(format!("{}.{}", r.variable, r.parameter));
+        }
+        let dups: Vec<(String, Vec<String>)> = seen
+            .into_iter()
+            .filter(|(_, refs)| refs.len() > 1)
+            .collect();
+        if !dups.is_empty() {
+            let preview: Vec<String> = dups
+                .iter()
+                .take(3)
+                .map(|(id, refs)| format!("'{}' ({})", id, refs.join(", ")))
+                .collect();
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Error,
+                title: "OPC UA NodeId Uniqueness".to_string(),
+                detail: format!(
+                    "{} duplicate NodeId collision(s): {}.",
+                    dups.len(),
+                    preview.join("; ")
+                ),
+            });
+        } else {
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Ok,
+                title: "OPC UA NodeId Uniqueness".to_string(),
+                detail: format!(
+                    "All {} OPC UA Variable nodes have unique NodeIds.",
+                    io_rows.len()
+                ),
+            });
+        }
+
+        // 5. Limit ordering
+        let mut inverted_limits = Vec::new();
+        let mut eng_bounds_warn = Vec::new();
+        for cv in &self.cvs {
+            if cv.low > cv.high + 1e-9 || cv.low_low > cv.high_high + 1e-9 {
+                inverted_limits.push(cv.name.clone());
+            } else if cv.low_low > cv.low + 1e-9 || cv.high > cv.high_high + 1e-9 {
+                eng_bounds_warn.push(cv.name.clone());
+            }
+        }
+        for mv in &self.mvs {
+            if mv.low > mv.high + 1e-9 || mv.low_low > mv.high_high + 1e-9 {
+                inverted_limits.push(mv.name.clone());
+            } else if mv.low_low > mv.low + 1e-9 || mv.high > mv.high_high + 1e-9 {
+                eng_bounds_warn.push(mv.name.clone());
+            }
+        }
+        if !inverted_limits.is_empty() {
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Error,
+                title: "Operator & Engineering Limits".to_string(),
+                detail: format!(
+                    "Inverted Low > High limit on: {}.",
+                    inverted_limits.join(", ")
+                ),
+            });
+        } else if !eng_bounds_warn.is_empty() {
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Warn,
+                title: "Operator & Engineering Limits".to_string(),
+                detail: format!(
+                    "Operator limits exceed LL/HH clamp on: {}.",
+                    eng_bounds_warn.join(", ")
+                ),
+            });
+        } else {
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Ok,
+                title: "Operator & Engineering Limits".to_string(),
+                detail: "All CV and MV limit bounds are consistently ordered.".to_string(),
+            });
+        }
+
+        // 6. Unconnected CVs / MVs (all-zero MV gain rows or columns)
+        let mut dead_cvs = Vec::new();
+        for (i, cv) in self.cvs.iter().enumerate() {
+            let has_link = mv_curves
+                .get(i)
+                .map(|row| {
+                    row.iter()
+                        .any(|c| c.iter().any(|v| v.abs() > 1e-9))
+                })
+                .unwrap_or(false);
+            if !has_link {
+                dead_cvs.push(cv.name.clone());
+            }
+        }
+        let mut dead_mvs = Vec::new();
+        for (j, mv) in self.mvs.iter().enumerate() {
+            let has_link = (0..self.cvs.len()).any(|i| {
+                mv_curves
+                    .get(i)
+                    .and_then(|r| r.get(j))
+                    .map(|c| c.iter().any(|v| v.abs() > 1e-9))
+                    .unwrap_or(false)
+            });
+            if !has_link {
+                dead_mvs.push(mv.name.clone());
+            }
+        }
+        if !dead_cvs.is_empty() || !dead_mvs.is_empty() {
+            let mut parts = Vec::new();
+            if !dead_cvs.is_empty() {
+                parts.push(format!("Uncontrolled CVs: {}", dead_cvs.join(", ")));
+            }
+            if !dead_mvs.is_empty() {
+                parts.push(format!("Unconnected MVs: {}", dead_mvs.join(", ")));
+            }
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Warn,
+                title: "Model Connectivity".to_string(),
+                detail: parts.join(" | "),
+            });
+        } else if !self.cvs.is_empty() && !self.mvs.is_empty() {
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Ok,
+                title: "Model Connectivity".to_string(),
+                detail: "Every CV and MV has at least one non-zero dynamic model curve.".to_string(),
+            });
+        }
+
+        // 7. Active CV constraint ranks
+        let active_cv_count = self
+            .cvs
+            .iter()
+            .filter(|cv| cv.rank < 9999 || cv.rank_low < 9999)
+            .count();
+        if !self.cvs.is_empty() && active_cv_count == 0 {
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Warn,
+                title: "CV Constraint Ranks".to_string(),
+                detail: "All CVs have High & Low ranks disabled (9999 / off) — controller has no active CV constraints.".to_string(),
+            });
+        } else {
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Ok,
+                title: "CV Constraint Ranks".to_string(),
+                detail: format!(
+                    "{}/{} CVs have active constraint priority ranks.",
+                    active_cv_count,
+                    self.cvs.len()
+                ),
+            });
+        }
+
+        // 8. Watchdog health settings
+        if self.watchdog.heartbeat_sec <= 0.0 || self.watchdog.max_solver_failures == 0 {
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Warn,
+                title: "Watchdog & Heartbeat".to_string(),
+                detail: format!(
+                    "Watchdog weakened (heartbeat={}s, max_solver_failures={}). Recommend > 0.",
+                    self.watchdog.heartbeat_sec, self.watchdog.max_solver_failures
+                ),
+            });
+        } else {
+            checks.push(DeployCheck {
+                severity: DeployCheckSeverity::Ok,
+                title: "Watchdog & Heartbeat".to_string(),
+                detail: format!(
+                    "Heartbeat {}s, max solver fails {}, max missed cycles {}, min {} CV / {} MV.",
+                    self.watchdog.heartbeat_sec,
+                    self.watchdog.max_solver_failures,
+                    self.watchdog.max_missed_cycles,
+                    self.watchdog.min_good_cvs,
+                    self.watchdog.min_good_mvs
+                ),
+            });
+        }
+
+        // 9. Pure Native DCS RCAS guarantee
+        checks.push(DeployCheck {
+            severity: DeployCheckSeverity::Ok,
+            title: "Pure Native DCS RCAS".to_string(),
+            detail: "DCS acts as OPC UA Client; zero ModeTarget nodes emitted (MV engagement gated on DCS Mode == 3).".to_string(),
+        });
+
+        checks
+    }
+
     /// Generate OPC UA node map YAML (pure RCAS — no ModeTarget node).
     pub fn to_opcua_yaml(&self) -> String {
-        let sys_node = self.clean_name();
+        let sys_name = self.clean_name();
+        let sys_obj = self.deploy.default_object_id(&sys_name);
+        let ns_uri = self.deploy.effective_namespace(&sys_name);
         let pred_zeros = vec!["0.0"; self.prediction_horizon.max(1)].join(",");
         let plan_zeros = vec!["0.0"; self.control_horizon.max(1)].join(",");
 
         let mut y = format!(
-            "namespace: \"urn:authrity:plant:{}\"\nnodes:\n  # System Control\n  - nodeId: \"{}\"\n    nodeClass: \"Object\"\n",
-            sys_node, sys_node
+            "namespace: \"{}\"\nnodes:\n  # System Control & Watchdog Diagnostics\n  - nodeId: \"{}\"\n    nodeClass: \"Object\"\n",
+            ns_uri.replace('"', "\\\""),
+            sys_obj.replace('"', "\\\"")
         );
         for (name, dtype, init) in [
             ("OperatingMode", "Int32", "0"),
+            ("Heartbeat", "Int32", "0"),
+            ("ControllerStatus", "String", "\"Off\""),
+            ("WhyOff", "String", "\"OK\""),
+            ("LastRunTime", "String", "\"\""),
             ("ExecutionTimeMs", "Double", "0.0"),
             ("NextRun", "Double", "0.0"),
             ("SolverStatus", "Int32", "0"),
-            ("Heartbeat", "Int32", "0"),
+            ("Feasible", "Boolean", "true"),
+            ("ActiveConstraints", "Int32", "0"),
             ("ObjectiveFunction", "Double", "0.0"),
             ("SaveConfiguration", "Boolean", "false"),
             ("ConfigurationStatus", "String", "\"Ready\""),
         ] {
+            let nid = self
+                .deploy
+                .resolve(&format!("SYS:{}", name), &sys_name, name);
             y.push_str(&format!(
-                "  - nodeId: \"{}:{}\"\n    nodeClass: \"Variable\"\n    dataType: \"{}\"\n    initialValue: {}\n",
-                sys_node, name, dtype, init
+                "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"{}\"\n    initialValue: {}\n",
+                nid.replace('"', "\\\""),
+                dtype,
+                init
             ));
         }
         y.push('\n');
 
         for cv in &self.cvs {
+            let obj_id = self.deploy.default_object_id(&cv.name);
             y.push_str(&format!(
                 "  # CV: {}\n  - nodeId: \"{}\"\n    nodeClass: \"Object\"\n",
-                cv.name, cv.name
+                cv.name,
+                obj_id.replace('"', "\\\"")
             ));
             if !cv.description.trim().is_empty() {
                 y.push_str(&format!(
@@ -1491,21 +2537,40 @@ impl StudioModel {
                 ("Bias", 0.0),
                 ("SteadyState", 0.0),
             ] {
+                let nid = self
+                    .deploy
+                    .resolve(&format!("CV:{}:{}", cv.name, suffix), &cv.name, suffix);
                 y.push_str(&format!(
-                    "  - nodeId: \"{}:{}\"\n    nodeClass: \"Variable\"\n    dataType: \"Double\"\n    initialValue: {}\n",
-                    cv.name, suffix, val
+                    "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"Double\"\n    initialValue: {}\n",
+                    nid.replace('"', "\\\""),
+                    val
                 ));
             }
+            let status_nid = self
+                .deploy
+                .resolve(&format!("CV:{}:Status", cv.name), &cv.name, "Status");
             y.push_str(&format!(
-                "  - nodeId: \"{}:Prediction\"\n    nodeClass: \"Variable\"\n    dataType: \"DoubleArray\"\n    initialValue: [{}]\n\n",
-                cv.name, pred_zeros
+                "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"String\"\n    initialValue: \"Normal\"\n",
+                status_nid.replace('"', "\\\"")
+            ));
+            let pred_nid = self.deploy.resolve(
+                &format!("CV:{}:Prediction", cv.name),
+                &cv.name,
+                "Prediction",
+            );
+            y.push_str(&format!(
+                "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"DoubleArray\"\n    initialValue: [{}]\n\n",
+                pred_nid.replace('"', "\\\""),
+                pred_zeros
             ));
         }
 
         for mv in &self.mvs {
+            let obj_id = self.deploy.default_object_id(&mv.name);
             y.push_str(&format!(
                 "  # MV: {}\n  - nodeId: \"{}\"\n    nodeClass: \"Object\"\n",
-                mv.name, mv.name
+                mv.name,
+                obj_id.replace('"', "\\\"")
             ));
             if !mv.description.trim().is_empty() {
                 y.push_str(&format!(
@@ -1525,33 +2590,61 @@ impl StudioModel {
                 ("LastMove", 0.0),
                 ("SteadyState", 0.0),
             ] {
+                let nid = self
+                    .deploy
+                    .resolve(&format!("MV:{}:{}", mv.name, suffix), &mv.name, suffix);
                 y.push_str(&format!(
-                    "  - nodeId: \"{}:{}\"\n    nodeClass: \"Variable\"\n    dataType: \"Double\"\n    initialValue: {}\n",
-                    mv.name, suffix, val
+                    "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"Double\"\n    initialValue: {}\n",
+                    nid.replace('"', "\\\""),
+                    val
                 ));
             }
             if let Some(t) = mv.target {
                 if mv.target_weight > 0.0 {
+                    let target_nid = self.deploy.resolve(
+                        &format!("MV:{}:Target", mv.name),
+                        &mv.name,
+                        "Target",
+                    );
                     y.push_str(&format!(
-                        "  - nodeId: \"{}:Target\"\n    nodeClass: \"Variable\"\n    dataType: \"Double\"\n    initialValue: {}\n",
-                        mv.name, t
+                        "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"Double\"\n    initialValue: {}\n",
+                        target_nid.replace('"', "\\\""),
+                        t
                     ));
                 }
             }
+            let mode_nid = self
+                .deploy
+                .resolve(&format!("MV:{}:Mode", mv.name), &mv.name, "Mode");
             y.push_str(&format!(
-                "  - nodeId: \"{}:Mode\"\n    nodeClass: \"Variable\"\n    dataType: \"Int32\"\n    initialValue: 0\n    comment: \"0=Operator, 1=Auto, 2=Cascade, 3=RemoteCascade\"\n",
-                mv.name
+                "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"Int32\"\n    initialValue: 0\n    comment: \"0=Operator, 1=Auto, 2=Cascade, 3=RemoteCascade\"\n",
+                mode_nid.replace('"', "\\\"")
             ));
+            let why_nid = self
+                .deploy
+                .resolve(&format!("MV:{}:WhyOff", mv.name), &mv.name, "WhyOff");
             y.push_str(&format!(
-                "  - nodeId: \"{}:FuturePlan\"\n    nodeClass: \"Variable\"\n    dataType: \"DoubleArray\"\n    initialValue: [{}]\n\n",
-                mv.name, plan_zeros
+                "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"String\"\n    initialValue: \"OK\"\n",
+                why_nid.replace('"', "\\\"")
+            ));
+            let plan_nid = self.deploy.resolve(
+                &format!("MV:{}:FuturePlan", mv.name),
+                &mv.name,
+                "FuturePlan",
+            );
+            y.push_str(&format!(
+                "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"DoubleArray\"\n    initialValue: [{}]\n\n",
+                plan_nid.replace('"', "\\\""),
+                plan_zeros
             ));
         }
 
         for dv in &self.dvs {
+            let obj_id = self.deploy.default_object_id(&dv.name);
             y.push_str(&format!(
                 "  # DV: {}\n  - nodeId: \"{}\"\n    nodeClass: \"Object\"\n",
-                dv.name, dv.name
+                dv.name,
+                obj_id.replace('"', "\\\"")
             ));
             if !dv.description.trim().is_empty() {
                 y.push_str(&format!(
@@ -1565,9 +2658,13 @@ impl StudioModel {
                 ("HighLimit", dv.high),
                 ("SteadyState", 0.0),
             ] {
+                let nid = self
+                    .deploy
+                    .resolve(&format!("DV:{}:{}", dv.name, suffix), &dv.name, suffix);
                 y.push_str(&format!(
-                    "  - nodeId: \"{}:{}\"\n    nodeClass: \"Variable\"\n    dataType: \"Double\"\n    initialValue: {}\n",
-                    dv.name, suffix, val
+                    "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"Double\"\n    initialValue: {}\n",
+                    nid.replace('"', "\\\""),
+                    val
                 ));
             }
             y.push('\n');
@@ -1740,6 +2837,7 @@ impl StudioModel {
             max_iterations: 100,
             terminal_weight_factor: 1.0,
             watchdog: WatchdogConfig::default(),
+            deploy: DeployConfig::default(),
             cvs,
             mvs,
             dvs: Vec::new(),

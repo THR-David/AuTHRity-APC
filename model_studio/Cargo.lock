@@ -574,6 +574,7 @@ dependencies = [
  "eframe",
  "egui_extras",
  "egui_plot",
+ "flate2",
  "nalgebra",
  "reqwest",
  "rfd",

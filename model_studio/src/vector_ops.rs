@@ -30,10 +30,13 @@ pub const REGISTERED_FUNCTIONS: &[FunctionDoc] = &[
     FunctionDoc { signature: "max(a, b)", description: "Element-wise maximum", template: "max([A], [B])" },
     FunctionDoc { signature: "ema(x, alpha)", description: "1st-order exponential filter (alpha in 0..1)", template: "ema([Tag], 0.25)" },
     FunctionDoc { signature: "ma(x, n)", description: "Causal moving average over n samples", template: "ma([Tag], 5)" },
+    FunctionDoc { signature: "cav(x, n)", description: "Centered moving average over n samples (zero-phase)", template: "cav([Tag], 19)" },
     FunctionDoc { signature: "despike(x, k)", description: "Rolling median despike (threshold k * MAD)", template: "despike([Tag], 3.5)" },
+    FunctionDoc { signature: "shift(x, steps)", description: "Time-shift by N samples (+ delay, - lead)", template: "shift([Tag], -36)" },
     FunctionDoc { signature: "delay(x, steps)", description: "Delay (shift right) by N samples", template: "delay([Tag], 2)" },
     FunctionDoc { signature: "lead(x, steps)", description: "Lead (shift left) by N samples", template: "lead([Tag], 2)" },
     FunctionDoc { signature: "diff(x)", description: "First difference x[k] - x[k-1]", template: "diff([Tag])" },
+    FunctionDoc { signature: "pwl(x, x0, y0, ...)", description: "Piecewise-linear transform through (xi, yi) pairs", template: "pwl([Tag], 0, 0, 50, 70, 100, 100)" },
     FunctionDoc { signature: "norm(x)", description: "Normalize to zero-mean, unit-std", template: "norm([Tag])" },
 ];
 
@@ -571,11 +574,50 @@ fn eval_function(name: &str, args: Vec<Value>, n_rows: usize) -> Result<Value> {
             }
             Ok(Value::Vector(out))
         }
+        "cav" => {
+            expect(2)?;
+            let v = args[0].clone().into_vec(n_rows);
+            let win = (args[1].as_scalar()?.round() as usize).clamp(1, v.len().max(1));
+            let left_half = win / 2;
+            let right_half = win - 1 - left_half;
+            let mut prefix = Vec::with_capacity(v.len() + 1);
+            prefix.push(0.0);
+            for &x in &v {
+                prefix.push(prefix[prefix.len() - 1] + if x.is_finite() { x } else { 0.0 });
+            }
+            let mut out = Vec::with_capacity(v.len());
+            for i in 0..v.len() {
+                let lo = i.saturating_sub(left_half);
+                let hi = (i + right_half).min(v.len() - 1);
+                let count = (hi - lo + 1) as f64;
+                out.push((prefix[hi + 1] - prefix[lo]) / count);
+            }
+            Ok(Value::Vector(out))
+        }
         "despike" => {
             expect(2)?;
             let v = args[0].clone().into_vec(n_rows);
             let k_thresh = args[1].as_scalar()?.max(0.5);
             Ok(Value::Vector(despike_median_mad(&v, 7, k_thresh)))
+        }
+        "shift" => {
+            expect(2)?;
+            let v = args[0].clone().into_vec(n_rows);
+            let signed = args[1].as_scalar()?.round() as isize;
+            if v.is_empty() || signed == 0 {
+                return Ok(Value::Vector(v));
+            }
+            let n = v.len();
+            let first = v[0];
+            let last = v[n - 1];
+            let out: Vec<f64> = if signed > 0 {
+                let steps = signed as usize;
+                (0..n).map(|i| if i >= steps { v[i - steps] } else { first }).collect()
+            } else {
+                let steps = (-signed) as usize;
+                (0..n).map(|i| if i + steps < n { v[i + steps] } else { last }).collect()
+            };
+            Ok(Value::Vector(out))
         }
         "delay" => {
             expect(2)?;
@@ -604,6 +646,43 @@ fn eval_function(name: &str, args: Vec<Value>, n_rows: usize) -> Result<Value> {
                 .map(|i| if i == 0 { 0.0 } else { v[i] - v[i - 1] })
                 .collect();
             Ok(Value::Vector(out))
+        }
+        "pwl" => {
+            if args.len() < 5 || (args.len() - 1) % 2 != 0 {
+                return Err(anyhow!(
+                    "Function 'pwl()' expects (x, x0, y0, x1, y1, ...) with at least 2 breakpoint pairs"
+                ));
+            }
+            let v = args[0].clone().into_vec(n_rows);
+            let mut pts: Vec<(f64, f64)> = Vec::with_capacity((args.len() - 1) / 2);
+            for pair in args[1..].chunks_exact(2) {
+                pts.push((pair[0].as_scalar()?, pair[1].as_scalar()?));
+            }
+            pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            let eval_pt = |x: f64| -> f64 {
+                if !x.is_finite() {
+                    return x;
+                }
+                let m = pts.len();
+                let seg = if x <= pts[0].0 {
+                    0
+                } else if x >= pts[m - 1].0 {
+                    m - 2
+                } else {
+                    pts.windows(2)
+                        .position(|w| x >= w[0].0 && x <= w[1].0)
+                        .unwrap_or(m - 2)
+                };
+                let (x0, y0) = pts[seg];
+                let (x1, y1) = pts[seg + 1];
+                let dx = x1 - x0;
+                if dx.abs() < 1e-12 {
+                    y0
+                } else {
+                    y0 + (x - x0) / dx * (y1 - y0)
+                }
+            };
+            Ok(Value::Vector(v.into_iter().map(eval_pt).collect()))
         }
         "norm" => {
             expect(1)?;
@@ -692,4 +771,87 @@ pub fn unpack_formula_to_bindings(formula: &str) -> (String, Vec<(String, String
     }
 
     (out, bindings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cav_shift_pwl_ops() {
+        let mut map = HashMap::new();
+        map.insert("X".to_string(), vec![0.0, 0.0, 10.0, 10.0, 10.0, 0.0]);
+        let cav_res = evaluate_formula("cav([X], 3)", &map, 6).unwrap();
+        assert!((cav_res[2] - 20.0 / 3.0).abs() < 1e-9);
+        assert!((cav_res[3] - 10.0).abs() < 1e-9);
+
+        let sh_lead = evaluate_formula("shift([X], -2)", &map, 6).unwrap();
+        assert_eq!(sh_lead, vec![10.0, 10.0, 10.0, 0.0, 0.0, 0.0]);
+
+        let sh_delay = evaluate_formula("shift([X], 2)", &map, 6).unwrap();
+        assert_eq!(sh_delay, vec![0.0, 0.0, 0.0, 0.0, 10.0, 10.0]);
+
+        let pwl_res = evaluate_formula("pwl([X], 0, 0, 5, 10, 10, 15)", &map, 6).unwrap();
+        assert!((pwl_res[0] - 0.0).abs() < 1e-9);
+        assert!((pwl_res[2] - 15.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_dc4_amsp_calculated_vectors_and_edits() {
+        let path = std::path::Path::new("../resources/dc4.amsp");
+        if !path.exists() {
+            return;
+        }
+        let proj = crate::project::StudioProject::load_from_file(path)
+            .expect("dc4.amsp should load cleanly");
+        let ds = &proj.datasets[0];
+        assert_eq!(ds.vectors.len(), 30, "21 raw + 9 calculated vectors");
+        assert_eq!(ds.interpolations.len(), 25, "25 AI_DISTC5_PV spike interpolations");
+        assert_eq!(ds.slices.len(), 6, "6 vector-scoped bad slices");
+        assert_eq!(proj.ctrl().cases.len(), 19, "19 DC4 identification cases");
+        assert_eq!(proj.ctrl().master.cvs.len(), 9);
+        assert_eq!(proj.ctrl().master.mvs.len(), 4);
+        assert_eq!(proj.ctrl().master.dvs.len(), 1);
+
+        // Verify sacred raw_values on AI_DISTC5_PV still hold the original spike (>0.99),
+        // while effective values were cleanly interpolated down (~0.635)!
+        let c5 = ds.vectors.iter().find(|v| v.name == "AI_DISTC5_PV").unwrap();
+        let raw_peak = c5.raw_values[1571..1597].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let eff_peak = c5.values[1571..1597].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(raw_peak > 0.98, "raw spike must remain sacred: {}", raw_peak);
+        assert!(eff_peak < 0.66, "interpolated peak must be smooth: {}", eff_peak);
+
+        // Verify every calculated vector evaluated to 21,526 finite samples and matches exact reference math
+        let get_v = |name: &str| -> &[f64] {
+            &ds.vectors.iter().find(|v| v.name == name).unwrap().values
+        };
+        for cname in [
+            "DP_DEBUT_F", "FI_FEED_F", "RVP_SHiFT",
+            "AI_DIST_C5_CAV", "AI_DIST_C5_IS", "AI_DIST_C5_IST",
+            "AYc5", "PCT_Calc", "LI_Accum_DIFF",
+        ] {
+            let vals = get_v(cname);
+            assert_eq!(vals.len(), 21526, "{} length mismatch", cname);
+            assert!(vals.iter().all(|x| x.is_finite()), "{} has non-finite values", cname);
+        }
+        assert!((get_v("DP_DEBUT_F")[0] - 4.00344).abs() < 1e-4);
+        assert!((get_v("RVP_SHiFT")[0] - 10.00707).abs() < 1e-4);
+        assert!((get_v("AI_DIST_C5_CAV")[0] - 0.31748).abs() < 1e-4);
+        assert!((get_v("AI_DIST_C5_IS")[0] - 0.97511).abs() < 1e-3);
+        assert!((get_v("AYc5")[0] - 1.28774).abs() < 1e-4);
+        assert!((get_v("PCT_Calc")[0] - 159.92814).abs() < 1e-4);
+        assert!((get_v("LI_Accum_DIFF")[500] - (-0.2325)).abs() < 1e-4);
+
+        // Verify AI_DIST_C5_IST differs from AI_DIST_C5_IS via the 10-point PWL transform
+        let is_val = get_v("AI_DIST_C5_IS")[0];
+        let ist_val = get_v("AI_DIST_C5_IST")[0];
+        assert!(ist_val > is_val + 0.15, "PWL transform should lift ~0.975 to ~1.27 (got {} vs {})", ist_val, is_val);
+
+        // Verify PC_TOP_OP saturation slices are strictly vector-scoped (NOT global!)
+        let sat = ds.slices.iter().find(|s| s.name == "op saturation").unwrap();
+        assert!(!sat.is_global());
+        assert!(sat.applies_to_vector("PC_TOP_OP"));
+        assert!(sat.applies_to_vector("PC_TOP_SP"));
+        assert!(!sat.applies_to_vector("DP_DEBUT_PV"));
+    }
 }

@@ -156,3 +156,95 @@ fn test_integrating_cv_stage1_zero_slope_and_nonlinear_pwl_and_intermittent() {
         r_xf.cv_ss_targets[0]
     );
 }
+
+#[test]
+fn test_disabled_rank_9999_and_ece_1e6_ignored_and_rank_tiers_preserved() {
+    use authrity_apc_engine::steady_state::{solve_steady_state, SteadyStateInput, ECE_DISABLED, RANK_DISABLED};
+    use nalgebra::DMatrix;
+
+    // 2 CVs, 1 MV (gain = +1.0 for both CVs).
+    // CV0: Indication-only (Rank = 9999, high = 55.0) — MUST NOT block MV economics!
+    // CV1: Active High Limit (Rank = 30, ECE = 0.5, high = 75.0), Disabled Low Limit (Rank = 9999, ECE = 1e6).
+    // MV: LP cost = -10.0 (maximize MV), bounds [0, 100], starting at u = 50, y_free = [50, 50].
+    let g = DMatrix::from_row_slice(2, 1, &[1.0, 1.0]);
+    let res = solve_steady_state(&SteadyStateInput {
+        gain_matrix: &g,
+        y_ss_free: &[50.0, 50.0],
+        u_curr: &[50.0],
+        mv_low: &[0.0],
+        mv_high: &[100.0],
+        mv_available: &[true],
+        mv_max_ss_move: &[0.0],
+        mv_lp_costs: &[-10.0],
+        mv_quad_costs: &[1e-4],
+        mv_target_weights: &[0.0],
+        mv_targets: &[50.0],
+        cv_low: &[0.0, 60.0],
+        cv_high: &[55.0, 75.0],
+        cv_ranks_high: &[RANK_DISABLED, 30],
+        cv_ranks_low: &[RANK_DISABLED, RANK_DISABLED],
+        cv_ece_high: &[ECE_DISABLED, 0.5],
+        cv_ece_low: &[ECE_DISABLED, ECE_DISABLED],
+        cv_lp_costs: &[0.0, 0.0],
+        solver_tolerance: 1e-6,
+        max_iterations: 100,
+    });
+
+    assert!(res.solved, "Stage 1 must solve cleanly");
+    assert!(
+        res.feasible,
+        "Indication CV0 exceeding nominal 55.0 must NOT mark controller infeasible"
+    );
+    assert!(
+        (res.mv_targets[0] - 75.0).abs() < 0.05,
+        "MV must push past CV0's disabled high=55.0 up to active CV1 high=75.0, got {:.3}",
+        res.mv_targets[0]
+    );
+    assert!(res.slack_high[0].abs() < 1e-6, "Disabled CV0 slack must be 0.0");
+    assert!(res.cv_shadow_high[0].abs() < 1e-6, "Disabled CV0 shadow price must be 0.0");
+    assert!(
+        res.cv_shadow_high[1] > 1.0,
+        "Binding active CV1 high limit must carry positive shadow price, got {:.3}",
+        res.cv_shadow_high[1]
+    );
+
+    // Stage 2 test: non-contiguous ranks (5 vs 50) + disabled Indication CV (9999 / 1e6).
+    // Even though CV0 is at PV = 200 (far above its nominal high = 55), because it is Rank 9999 / ECE 1e6,
+    // the controller must NOT pull MV down for CV0.
+    let mut model = test_helpers::create_simple_1x1_model();
+    model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
+    model.variables.cvs[0].rank = RANK_DISABLED;
+    model.variables.cvs[0].rank_low = Some(RANK_DISABLED);
+    model.variables.cvs[0].ece_high = Some(ECE_DISABLED);
+    model.variables.cvs[0].ece_low = Some(ECE_DISABLED);
+    model.variables.cvs[0].dyn_ece_high = Some(ECE_DISABLED);
+    model.variables.cvs[0].dyn_ece_low = Some(ECE_DISABLED);
+    model.variables.mvs[0].lp_cost = -5.0; // maximize MV
+
+    let mut ctrl = DmcController::new_from_coefficients(
+        model.physics.step_coefficients.clone(),
+        vec![],
+        &model,
+    );
+    let r = ctrl.next_move(
+        &[200.0], // current_pvs: far above nominal high=55, but disabled!
+        &[50.0],  // cv targets
+        &[50.0],  // current_mvs
+        &[],      // current_dvs
+        &[50.0],  // mv_targets
+        &[0.0],   // mv_min
+        &[100.0], // mv_max
+        &[0.0],   // cv_min
+        &[55.0],  // cv_max
+        &[1.0],   // cv_weights
+        &[0.0],   // cv_alphas
+        &[0.1],   // mv_weights
+        true,
+    );
+    assert!(matches!(r.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
+    assert!(
+        r.next_move[0] > 0.1,
+        "Indication CV (Rank 9999 / ECE 1e6) must NOT block MV from moving up for economics; got du={:.4}, ss_mv={:?}, ss_cv={:?}, status={:?}",
+        r.next_move[0], r.mv_ss_targets, r.cv_ss_targets, r.status
+    );
+}
