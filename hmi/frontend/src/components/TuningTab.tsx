@@ -25,7 +25,6 @@ const CVTuningRow: React.FC<{
   wsRef: React.RefObject<WebSocket | null>;
 }> = ({ cv, description, wsRef }) => {
   const weight = useTagStore(s => s.tags[`${cv}:Weight`]?.value);
-  const alpha = useTagStore(s => s.tags[`${cv}:Alpha`]?.value);
   const lowLimit = useTagStore(s => s.tags[`${cv}:LowLimit`]?.value);
   const highLimit = useTagStore(s => s.tags[`${cv}:HighLimit`]?.value);
   const lowLowLimit = useTagStore(s => s.tags[`${cv}:LowLowLimit`]?.value);
@@ -63,15 +62,6 @@ const CVTuningRow: React.FC<{
             className="inline-block cursor-pointer transition-all duration-150 hover:text-emerald-400 hover:scale-105 font-mono text-slate-300"
           >
             {formatValue(weight)}
-          </span>
-        </td>
-
-        <td className="px-2 py-1 text-right text-xs">
-          <span
-            onClick={() => handleFieldClick(`${cv}:Alpha`, `${cv} - Alpha Factor`, Number(alpha))}
-            className="inline-block cursor-pointer transition-all duration-150 hover:text-emerald-400 hover:scale-105 font-mono text-slate-300"
-          >
-            {formatValue(alpha)}
           </span>
         </td>
 
@@ -278,7 +268,6 @@ export const TuningTab: React.FC<TuningTabProps> = ({
                 <th className="px-3 py-2 font-extrabold uppercase tracking-wider text-[13px] w-24">Tag</th>
                 <th className="px-2 py-2 font-extrabold uppercase tracking-wider text-left text-[13px] w-40">Description</th>
                 <th className="px-2 py-2 font-extrabold uppercase tracking-wider text-right text-[13px]">Weight</th>
-                <th className="px-2 py-2 font-extrabold uppercase tracking-wider text-right text-[13px]">Alpha</th>
                 <th className="px-2 py-2 font-extrabold uppercase tracking-wider text-right text-[13px]">Low Limit</th>
                 <th className="px-2 py-2 font-extrabold uppercase tracking-wider text-right text-[13px]">High Limit</th>
                 <th className="px-2 py-2 font-extrabold uppercase tracking-wider text-right text-[13px]">Low Low</th>

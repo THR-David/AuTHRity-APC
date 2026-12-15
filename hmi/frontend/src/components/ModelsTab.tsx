@@ -21,7 +21,6 @@ interface CVModel {
   description?: string;
   units?: string;
   weight?: number;
-  alpha?: number;
   limits?: {
     low_low?: number;
     low?: number;

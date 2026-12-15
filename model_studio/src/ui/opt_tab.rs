@@ -238,6 +238,7 @@ pub fn compute_steady_state_snapshot(
         mv_low: &mv_low,
         mv_high: &mv_high,
         mv_available: mv_on,
+        mv_windup: &[],
         mv_max_ss_move: &mv_max_ss_move,
         mv_lp_costs: &mv_lp_costs,
         mv_quad_costs: &mv_quad_costs,

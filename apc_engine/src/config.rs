@@ -30,6 +30,8 @@ pub struct SystemNodes {
     #[serde(default)]
     pub active_constraints: Option<String>,
     #[serde(default)]
+    pub robustness: Option<String>,
+    #[serde(default)]
     pub objective_function: Option<String>,
     #[serde(default)]
     pub save_configuration: Option<String>,
@@ -262,6 +264,14 @@ pub struct Tuning {
     pub max_iterations: usize,
     #[serde(default = "default_terminal_weight")]
     pub terminal_weight_factor: f64, // Multiply last step weight (default 1.0 = classic DMC)
+    /// Master dynamic detuning / robustness factor (0.0 = nominal, 10.0 = ultra-conservative).
+    /// Scales MV move suppression R and damps prediction-error feedback without altering Stage-1 SS targets.
+    #[serde(default)]
+    pub robustness: f64,
+    /// Non-uniform logarithmic move blocking across the prediction horizon (DMC3 / RMPCT / PACE standard).
+    /// Reduces Stage-2 QP size ~3x while planning smooth moves over slow analyzer & level horizons.
+    #[serde(default)]
+    pub move_blocking: bool,
     #[serde(default)]
     pub watchdog: WatchdogConfig,
 }
@@ -308,9 +318,8 @@ pub struct CvConfig {
     pub name: String,
     pub description: String,
     pub units: String,
+    #[serde(default = "default_one")]
     pub weight: f64,
-    #[serde(default)] // Default to 0.0 if missing (Backwards Compat)
-    pub alpha: f64,
     #[serde(default = "default_ece_factor")] // Default to 1.0 if missing (legacy fallback)
     pub ece_factor: f64, // Equal Concern Error in engineering units (fallback for high/low)
     #[serde(default)]
@@ -462,13 +471,60 @@ impl Default for MvOptimizationMode {
     }
 }
 
+/// Directional MV Anti-Windup / Saturation Status (DMC3 / RMPCT / PACE standard).
+/// Allows clamping only the saturated direction while still permitting recovery moves in the opposite direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MvWindupStatus {
+    /// MV is free to move both Up and Down (subject to `max_move` / `max_move_down`).
+    #[default]
+    Free,
+    /// Saturated High (e.g. valve OP >= 99.5% or SP > PV + tol): block upward moves (`Δu <= 0`), allow moving Down.
+    High,
+    /// Saturated Low (e.g. valve OP <= 0.5% or SP < PV - tol): block downward moves (`Δu >= 0`), allow moving Up.
+    Low,
+    /// Saturated / Clamped Both directions (`Δu == 0`).
+    Both,
+}
+
+impl MvWindupStatus {
+    #[allow(dead_code)]
+    pub const ALL: &'static [MvWindupStatus] = &[
+        MvWindupStatus::Free,
+        MvWindupStatus::High,
+        MvWindupStatus::Low,
+        MvWindupStatus::Both,
+    ];
+
+    #[allow(dead_code)]
+    pub fn label(self) -> &'static str {
+        match self {
+            MvWindupStatus::Free => "Free",
+            MvWindupStatus::High => "Hi Clamp",
+            MvWindupStatus::Low => "Lo Clamp",
+            MvWindupStatus::Both => "Frozen",
+        }
+    }
+
+    pub fn blocks_up(self) -> bool {
+        matches!(self, MvWindupStatus::High | MvWindupStatus::Both)
+    }
+
+    pub fn blocks_down(self) -> bool {
+        matches!(self, MvWindupStatus::Low | MvWindupStatus::Both)
+    }
+}
+
 #[derive(Debug, Deserialize, Clone)]
 pub struct MvConfig {
     pub name: String,
     pub description: String, //
     pub units: String,
     pub weight_r: f64,
+    /// Maximum upward move per scan (`+Δu_max`). Also used as downward fallback when `max_move_down` is `None`.
     pub max_move: f64,
+    /// Optional asymmetric downward move limit per scan (`-Δu_max`; `None` or `<= 0` inherits `max_move`).
+    #[serde(default)]
+    pub max_move_down: Option<f64>,
     /// Optional Steady-State move travel limit from current MV (0.0 = unlimited within [low, high]).
     #[serde(default)]
     pub max_ss_move: f64,
@@ -494,6 +550,19 @@ pub struct MvConfig {
     pub lp_quad_cost: f64,          // Small quadratic tie-breaker for unique steady-state LP solution
     pub limits: MvLimits,
     pub node_ids: MvNodes,
+}
+
+impl MvConfig {
+    pub fn effective_max_move_up(&self) -> f64 {
+        self.max_move.max(0.0)
+    }
+
+    pub fn effective_max_move_down(&self) -> f64 {
+        match self.max_move_down {
+            Some(v) if v.is_finite() && v > 0.0 => v,
+            _ => self.max_move.max(0.0),
+        }
+    }
 }
 
 fn default_lp_quad_cost() -> f64 {

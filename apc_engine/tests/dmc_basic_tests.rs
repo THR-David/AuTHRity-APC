@@ -35,9 +35,7 @@ fn test_basic_control_move() {
         &[90.0],      // dynamic_max
         &[20.0],      // cv_min
         &[80.0],      // cv_max
-        &[1.0],       // cv_weights
-        &[0.0],       // cv_alphas
-        &[0.1],       // mv_weights
+        &[1.0],        &[0.1],       // mv_weights
         true,         // commit
     );
     
@@ -67,9 +65,7 @@ fn test_2x2_mimo_control() {
         &[90.0, 90.0],    // dynamic_max
         &[20.0, 20.0],    // cv_min
         &[80.0, 80.0],    // cv_max
-        &[1.0, 1.0],      // cv_weights
-        &[0.0, 0.0],      // cv_alphas
-        &[0.1, 0.1],      // mv_weights
+        &[1.0, 1.0],        &[0.1, 0.1],      // mv_weights
         true,
     );
     
@@ -103,9 +99,7 @@ fn test_dv_feedforward() {
         &[90.0],       // MV high
         &[20.0],       // CV min
         &[80.0],       // CV max
-        &[1.0],        // CV weight
-        &[0.0],        // CV alpha
-        &[0.1],        // MV weight
+        &[1.0],        &[0.1],        // MV weight
         true,          // Commit to store DV state
     );
     
@@ -122,9 +116,7 @@ fn test_dv_feedforward() {
         &[90.0],       // MV high
         &[20.0],       // CV min
         &[80.0],       // CV max
-        &[1.0],        // CV weight
-        &[0.0],        // CV alpha
-        &[0.1],        // MV weight
+        &[1.0],        &[0.1],        // MV weight
         false,         // Don't commit
     );
     
@@ -160,9 +152,7 @@ fn test_infeasible_problem() {
         &[90.0],       // MV high limit (only 0.1% headroom)
         &[20.0],       // CV min
         &[80.0],       // CV max
-        &[1.0],        // CV weight
-        &[0.0],        // CV alpha
-        &[0.1],        // MV weight
+        &[1.0],        &[0.1],        // MV weight
         true,
     );
     
@@ -200,9 +190,7 @@ fn test_cv_maximize_mode_raises_mv() {
         &[90.0],
         &[20.0],
         &[80.0],
-        &[1.0],
-        &[0.0],
-        &[0.1],
+        &[1.0],        &[0.1],
         true,
     );
 
@@ -229,9 +217,7 @@ fn test_cv_minimize_mode_lowers_mv() {
         &[90.0],
         &[20.0],
         &[80.0],
-        &[1.0],
-        &[0.0],
-        &[0.1],
+        &[1.0],        &[0.1],
         true,
     );
 
@@ -258,9 +244,7 @@ fn test_cv_zone_mode_inside_zone_holds_mv() {
         &[90.0],
         &[40.0],
         &[60.0],
-        &[1.0],
-        &[0.0],
-        &[0.1],
+        &[1.0],        &[0.1],
         true,
     );
 
@@ -287,9 +271,7 @@ fn test_cv_zone_mode_above_zone_lowers_mv() {
         &[90.0],
         &[40.0],
         &[60.0],
-        &[1.0],
-        &[0.0],
-        &[0.1],
+        &[1.0],        &[0.1],
         true,
     );
 
@@ -317,9 +299,7 @@ fn test_mv_maximize_mode_raises_mv() {
         &[90.0],
         &[20.0],
         &[80.0],
-        &[0.0],
-        &[0.0],
-        &[0.1],
+        &[0.0],        &[0.1],
         true,
     );
 
@@ -347,9 +327,7 @@ fn test_mv_minimize_mode_lowers_mv() {
         &[90.0],
         &[20.0],
         &[80.0],
-        &[0.0],
-        &[0.0],
-        &[0.1],
+        &[0.0],        &[0.1],
         true,
     );
 
@@ -378,9 +356,7 @@ fn test_mv_target_mode_keeps_legacy_target_weight_behavior() {
         &[90.0],
         &[20.0],
         &[80.0],
-        &[0.0],
-        &[0.0],
-        &[0.1],
+        &[0.0],        &[0.1],
         true,
     );
 
@@ -414,9 +390,7 @@ fn test_cv_constraint_overrides_mv_maximize_strategy() {
         &[90.0],
         &[40.0],      // CV low zone
         &[60.0],      // CV high zone
-        &[10.0],      // Strong CV priority
-        &[0.0],
-        &[0.1],
+        &[10.0],        &[0.1],
         true,
     );
 
@@ -448,9 +422,7 @@ fn test_dynamic_mv_weight_changes_move_aggressiveness() {
         &[90.0],
         &[20.0],
         &[80.0],
-        &[0.0],
-        &[0.0],
-        &[0.01],      // very low move suppression
+        &[0.0],        &[0.01],      // very low move suppression
         true,
     );
 
@@ -464,9 +436,7 @@ fn test_dynamic_mv_weight_changes_move_aggressiveness() {
         &[90.0],
         &[20.0],
         &[80.0],
-        &[0.0],
-        &[0.0],
-        &[10.0],      // very high move suppression
+        &[0.0],        &[10.0],      // very high move suppression
         true,
     );
 
@@ -505,9 +475,7 @@ fn test_ece_factor_does_not_shift_target_or_overshoot() {
             &[100.0],
             &[0.0],
             &[100.0],
-            &[100.0],
-            &[0.0],
-            &[1e-6],
+            &[100.0],            &[1e-6],
             true,
         );
 
@@ -545,9 +513,7 @@ fn test_dynamic_cv_weight_updates_both_hessian_and_gradient() {
         &[100.0],
         &[0.0],
         &[100.0],
-        &[10.0],
-        &[0.0],
-        &[1e-5],
+        &[10.0],        &[1e-5],
         true,
     );
 
@@ -595,9 +561,7 @@ fn test_receding_horizon_exact_plant_tracks_with_zero_bias() {
             &[90.0],
             &[20.0],
             &[80.0],
-            &[1.0],
-            &[0.0],
-            &[0.05],
+            &[1.0],            &[0.05],
             true,
         );
         assert_eq!(result.status, SolverStatus::Solved);
@@ -657,9 +621,7 @@ fn test_non_rcas_mv_is_frozen_and_active_mv_compensates() {
         &[90.0, 90.0],
         &[20.0, 20.0],
         &[80.0, 80.0],
-        &[1.0, 1.0],
-        &[0.0, 0.0],
-        &[0.1, 0.1],
+        &[1.0, 1.0],        &[0.1, 0.1],
         &[false, true],
         true,
     );
@@ -701,9 +663,7 @@ fn test_violated_mv_limit_ramps_back_without_infeasibility() {
         &[88.0],
         &[20.0],
         &[80.0],
-        &[1.0],
-        &[0.0],
-        &[0.1],
+        &[1.0],        &[0.1],
         true,
     );
 
@@ -747,9 +707,7 @@ fn test_true_zone_control_allows_mv_maximize_until_cv_high_limit() {
         &[90.0],
         &[40.0],
         &[60.0],
-        &[10.0],
-        &[0.0],
-        &[0.1],
+        &[10.0],        &[0.1],
         true,
     );
 
@@ -804,9 +762,7 @@ fn test_integrating_cv_rejects_unmeasured_ramp_disturbance() {
             &[100.0],
             &[10.0],
             &[90.0],
-            &[5.0],
-            &[0.0],
-            &[0.5],
+            &[5.0],            &[0.5],
             true,
         );
         assert_eq!(result.status, SolverStatus::Solved);
@@ -871,9 +827,7 @@ fn test_cv_rank_strictly_protects_rank_1_over_rank_2_on_conflict() {
         &[100.0],
         &[0.0, 55.0],  // CV1 wants >= 55
         &[45.0, 100.0], // CV0 MUST stay <= 45
-        &[1.0, 1.0],
-        &[0.0, 0.0],
-        &[0.05],
+        &[1.0, 1.0],        &[0.05],
         true,
     );
 
@@ -939,9 +893,7 @@ fn test_asymmetric_ece_high_low_governs_same_rank_conflict() {
         &[100.0],
         &[0.0, 55.0],
         &[45.0, 100.0],
-        &[1.0, 1.0],
-        &[0.0, 0.0],
-        &[0.05],
+        &[1.0, 1.0],        &[0.05],
         true,
     );
 
@@ -1000,9 +952,7 @@ fn test_lp_cost_economic_optimization_finds_optimal_constraint_vertex() {
         &[90.0, 90.0],
         &[0.0],
         &[60.0],
-        &[1.0],
-        &[0.0],
-        &[0.1, 0.1],
+        &[1.0],        &[0.1, 0.1],
         true,
     );
 
@@ -1037,7 +987,6 @@ fn test_bias_filter_stabilizes_severe_gain_mismatch() {
     model.tuning.prediction_horizon = 20;
     model.tuning.control_horizon = 10;
     model.tuning.sample_time = 10.0;
-    model.variables.cvs[0].alpha = 0.0;
     model.variables.cvs[0].bias_filter = 0.25;
     model.variables.mvs[0].weight_r = 0.01;
     model.variables.mvs[0].max_move = 1.0;
@@ -1065,7 +1014,7 @@ fn test_bias_filter_stabilizes_severe_gain_mismatch() {
         let res = controller.next_move(
             &[cv], &[0.0], &[mv], &[], &[],
             &[-15.0], &[15.0], &[-10.0], &[10.0],
-            &[1.0], &[0.0], &[0.01], true,
+            &[1.0], &[0.01], true,
         );
         assert_eq!(res.status, SolverStatus::Solved);
         let du = res.next_move[0];

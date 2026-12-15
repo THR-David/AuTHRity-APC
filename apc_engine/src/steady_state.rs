@@ -8,6 +8,7 @@
 //   2. Within the rank-optimal feasible region, minimizes linear economic LP Cost
 //      (c_mv^T * u_ss + c_cv^T * y_ss) plus a small quadratic tie-breaker for unique targets.
 
+use crate::config::MvWindupStatus;
 use clarabel::algebra::CscMatrix;
 use clarabel::solver::{DefaultSettings, DefaultSolver, IPSolver, SolverStatus, SupportedConeT};
 use nalgebra::DMatrix;
@@ -59,6 +60,9 @@ pub struct SteadyStateInput<'a> {
     pub mv_high: &'a [f64],
     /// Per-MV availability (true = RCAS active, false = frozen at Δu_ss = 0)
     pub mv_available: &'a [bool],
+    /// Optional directional anti-windup clamp per MV (empty slice = all `Free`).
+    /// `High` blocks upward SS travel (`Δu_ss <= 0`), `Low` blocks downward SS travel (`Δu_ss >= 0`).
+    pub mv_windup: &'a [MvWindupStatus],
     /// Optional per-MV steady-state travel limit (0.0 = unlimited within [mv_low, mv_high])
     pub mv_max_ss_move: &'a [f64],
     /// Linear economic LP cost per MV ($/unit: <0 maximize, >0 minimize)
@@ -197,18 +201,21 @@ pub fn solve_steady_state(input: &SteadyStateInput) -> SteadyStateResult {
     let mut b = vec![0.0; n_con];
     for j in 0..num_mv {
         let avail = input.mv_available.get(j).copied().unwrap_or(true);
+        let windup = input.mv_windup.get(j).copied().unwrap_or(MvWindupStatus::Free);
         if avail {
             let ss_cap = input.mv_max_ss_move.get(j).copied().unwrap_or(0.0);
             let ub = input.mv_high[j] - input.u_curr[j];
             let lb = input.u_curr[j] - input.mv_low[j];
-            if ss_cap > 1e-9 {
-                // Clamp steady-state travel symmetrically when inside limits (never make current position infeasible!)
-                b[row_mv_ub + j] = if ub > 0.0 { ub.min(ss_cap) } else { ub };
-                b[row_mv_lb + j] = if lb > 0.0 { lb.min(ss_cap) } else { lb };
-            } else {
-                b[row_mv_ub + j] = ub;
-                b[row_mv_lb + j] = lb;
+            let mut eff_ub = if ss_cap > 1e-9 && ub > 0.0 { ub.min(ss_cap) } else { ub };
+            let mut eff_lb = if ss_cap > 1e-9 && lb > 0.0 { lb.min(ss_cap) } else { lb };
+            if windup.blocks_up() {
+                eff_ub = eff_ub.min(0.0);
             }
+            if windup.blocks_down() {
+                eff_lb = eff_lb.min(0.0);
+            }
+            b[row_mv_ub + j] = eff_ub;
+            b[row_mv_lb + j] = eff_lb;
         } else {
             b[row_mv_ub + j] = 0.0;
             b[row_mv_lb + j] = 0.0;

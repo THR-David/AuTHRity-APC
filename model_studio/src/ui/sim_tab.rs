@@ -12,6 +12,7 @@ use crate::project::StudioController;
 use crate::simulator::{SimHorizonSnapshot, SimSession};
 use crate::theme::ThemeTokens;
 use crate::ui::{num_ece, num_f64, num_usize};
+use authrity_apc_engine::config::MvWindupStatus;
 use authrity_apc_engine::steady_state::is_limit_active;
 use clarabel::solver::SolverStatus;
 use eframe::egui::{self, Color32, RichText};
@@ -105,6 +106,7 @@ pub struct SimTabState {
     pub pinned_mvs: Vec<bool>,
     pub pinned_dvs: Vec<bool>,
     pub pinned_cvs: Vec<bool>,
+    pub mv_windup: Vec<MvWindupStatus>,
 
     // Deferred action flags (triggered from ribbon or pop-out window)
     pub pending_solve: bool,
@@ -135,6 +137,7 @@ impl Default for SimTabState {
             pinned_mvs: Vec::new(),
             pinned_dvs: Vec::new(),
             pinned_cvs: Vec::new(),
+            mv_windup: Vec::new(),
             pending_solve: false,
             pending_init: false,
             pending_step_one: false,
@@ -158,6 +161,7 @@ impl SimTabState {
         self.pinned_mvs.clear();
         self.pinned_dvs.clear();
         self.pinned_cvs.clear();
+        self.mv_windup.clear();
     }
 
     pub fn ensure_pins_synced(&mut self, ctrl: &StudioController) {
@@ -167,6 +171,9 @@ impl SimTabState {
 
         if self.pinned_mvs.len() != n_mv {
             self.pinned_mvs = vec![true; n_mv];
+        }
+        if self.mv_windup.len() != n_mv {
+            self.mv_windup = vec![MvWindupStatus::Free; n_mv];
         }
         if self.pinned_dvs.len() != n_dv {
             self.pinned_dvs = vec![false; n_dv];
@@ -199,6 +206,7 @@ impl SimTabState {
         sess.gain_mismatch_factor = self.gain_mismatch_factor;
         sess.extra_dead_steps = self.extra_dead_steps;
         sess.noise_std = self.noise_std;
+        sess.mv_windup = self.mv_windup.clone();
         self.display.sync_from(&sess);
 
         let mut ctrl_clone = ctrl.clone();
@@ -386,21 +394,87 @@ pub fn show(
                 .range(1..=max_m)
                 .enabled(!busy)
                 .show()
-                .on_hover_text("Control Horizon M (scans of active future MV moves)")
+                .on_hover_text("Control Horizon M (scans in dense mode, or target block count up to 12 with Move Blocking)")
                 .changed()
             {
                 dirty = true;
             }
-            ui.label(
-                RichText::new(format!(
+            let (blk_times, blk_spans) = authrity_apc_engine::dmc::DmcController::build_move_block_schedule(
+                ctrl.master.prediction_horizon,
+                ctrl.master.control_horizon,
+                ctrl.master.move_blocking,
+            );
+            let blk_end_min = blk_times
+                .last()
+                .zip(blk_spans.last())
+                .map(|(&t, &s)| ((t + s) as f64) * ctrl.master.sample_time / 60.0)
+                .unwrap_or(0.0);
+            let blk_tip = if ctrl.master.move_blocking {
+                format!(
+                    "Non-uniform logarithmic move blocking: {} blocks spanning {:.0} min (moves at {:?})",
+                    blk_times.len(),
+                    blk_end_min,
+                    blk_times
+                )
+            } else {
+                "Enable DMC3 / PACE logarithmic Move Blocking (~5x faster solve & smooth moves over slow horizons)".to_string()
+            };
+            if ui
+                .add_enabled(!busy, egui::Checkbox::new(&mut ctrl.master.move_blocking, "Block"))
+                .on_hover_text(blk_tip)
+                .changed()
+            {
+                dirty = true;
+            }
+            let horiz_lbl = if ctrl.master.move_blocking {
+                format!(
+                    "P={} ({:.0}m · {} blk→{:.0}m)",
+                    ctrl.master.prediction_horizon,
+                    ctrl.master.tss_minutes(),
+                    blk_times.len(),
+                    blk_end_min
+                )
+            } else {
+                format!(
                     "P={} ({:.0}m @ {:.0}s)",
                     ctrl.master.prediction_horizon,
                     ctrl.master.tss_minutes(),
                     ctrl.master.sample_time
-                ))
-                .small()
-                .monospace()
-                .color(tokens.text_muted),
+                )
+            };
+            ui.label(
+                RichText::new(horiz_lbl)
+                    .small()
+                    .monospace()
+                    .color(tokens.text_muted),
+            );
+
+            ui.separator();
+            ui.label(RichText::new("Robustness:").small().strong().color(tokens.teal))
+                .on_hover_text("Master dynamic detuning dial (0 = Nominal .. 10 = Conservative). Scales MV R by 10^(0.2*Rob) and damps feedback without altering Stage-1 SS targets.");
+            if ui
+                .add_enabled(
+                    !busy,
+                    egui::Slider::new(&mut ctrl.master.robustness, 0.0..=10.0)
+                        .step_by(0.5)
+                        .fixed_decimals(1)
+                        .show_value(true),
+                )
+                .changed()
+            {
+                dirty = true;
+            }
+            let r_mult = authrity_apc_engine::dmc::DmcController::robustness_r_scale(ctrl.master.robustness);
+            let rob_badge = if ctrl.master.robustness <= 1e-6 {
+                "Nominal".to_string()
+            } else {
+                format!("R×{:.1}", r_mult)
+            };
+            ui.label(
+                RichText::new(rob_badge)
+                    .small()
+                    .monospace()
+                    .color(if ctrl.master.robustness > 1e-6 { tokens.warn } else { tokens.text_muted }),
             );
 
             ui.separator();
@@ -476,21 +550,23 @@ pub fn show(
                 .resizable(true)
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                 .column(Column::initial(36.0))  // Plot pin
-                .column(Column::initial(126.0)) // Input
-                .column(Column::initial(36.0))  // Type
-                .column(Column::initial(58.0))  // Service
-                .column(Column::initial(84.0))  // Measurement
-                .column(Column::initial(66.0))  // Op Low
-                .column(Column::initial(66.0))  // Op High
-                .column(Column::initial(62.0))  // R-Wt
-                .column(Column::initial(68.0))  // Max Move
-                .column(Column::initial(88.0))  // Current Move
-                .column(Column::initial(82.0))  // SS Value
-                .column(Column::remainder().at_least(92.0)) // Status
+                .column(Column::initial(122.0)) // Input
+                .column(Column::initial(34.0))  // Type
+                .column(Column::initial(54.0))  // Service
+                .column(Column::initial(80.0))  // Windup
+                .column(Column::initial(80.0))  // Measurement
+                .column(Column::initial(62.0))  // Op Low
+                .column(Column::initial(62.0))  // Op High
+                .column(Column::initial(56.0))  // R-Wt
+                .column(Column::initial(60.0))  // Max Up
+                .column(Column::initial(60.0))  // Max Dn
+                .column(Column::initial(84.0))  // Current Move
+                .column(Column::initial(78.0))  // SS Value
+                .column(Column::remainder().at_least(96.0)) // Status
                 .header(22.0, |mut h| {
                     for title in [
-                        "Plot", "Input", "Type", "Service", "Measurement", "Op Low", "Op High",
-                        "R-Wt", "MaxMove", "Curr Move", "SS Value", "Status",
+                        "Plot", "Input", "Type", "Service", "Windup", "Measurement", "Op Low",
+                        "Op High", "R-Wt", "MaxUp", "MaxDn", "Curr Move", "SS Value", "Status",
                     ] {
                         h.col(|ui| {
                             ui.label(RichText::new(title).small().strong().color(tokens.text_muted));
@@ -518,8 +594,28 @@ pub fn show(
                                 }
                             });
                             row.col(|ui| {
+                                let w = &mut state.mv_windup[j];
+                                let w_color = match *w {
+                                    MvWindupStatus::Free => tokens.text_secondary,
+                                    MvWindupStatus::High | MvWindupStatus::Low => tokens.warn,
+                                    MvWindupStatus::Both => tokens.danger,
+                                };
+                                ui.add_enabled_ui(!busy && ctrl.ss_op.mv_on[j], |ui| {
+                                    egui::ComboBox::from_id_salt(("sim_mv_windup", j))
+                                        .width(72.0)
+                                        .selected_text(RichText::new(w.label()).small().color(w_color))
+                                        .show_ui(ui, |ui| {
+                                            for &opt in MvWindupStatus::ALL {
+                                                if ui.selectable_value(w, opt, opt.label()).changed() {
+                                                    dirty = true;
+                                                }
+                                            }
+                                        });
+                                });
+                            });
+                            row.col(|ui| {
                                 let mut val = state.display.current_mvs.get(j).copied().unwrap_or(ctrl.ss_op.mv_meas[j]);
-                                if num_f64(ui, &mut val).width(72.0).decimals(3).enabled(!busy).show().changed() {
+                                if num_f64(ui, &mut val).width(70.0).decimals(3).enabled(!busy).show().changed() {
                                     if let Some(sess) = state.session.as_mut() {
                                         sess.set_mv_measurement(ctrl, j, val);
                                         state.display.sync_from(sess);
@@ -528,18 +624,18 @@ pub fn show(
                                 }
                             });
                             row.col(|ui| {
-                                if num_f64(ui, &mut ctrl.master.mvs[j].low).width(56.0).decimals(2).enabled(!busy).show().changed() {
+                                if num_f64(ui, &mut ctrl.master.mvs[j].low).width(54.0).decimals(2).enabled(!busy).show().changed() {
                                     dirty = true;
                                 }
                             });
                             row.col(|ui| {
-                                if num_f64(ui, &mut ctrl.master.mvs[j].high).width(56.0).decimals(2).enabled(!busy).show().changed() {
+                                if num_f64(ui, &mut ctrl.master.mvs[j].high).width(54.0).decimals(2).enabled(!busy).show().changed() {
                                     dirty = true;
                                 }
                             });
                             row.col(|ui| {
                                 if num_f64(ui, &mut ctrl.master.mvs[j].weight_r)
-                                    .width(52.0)
+                                    .width(48.0)
                                     .range(0.0..=1e5)
                                     .decimals(3)
                                     .enabled(!busy)
@@ -550,14 +646,40 @@ pub fn show(
                                 }
                             });
                             row.col(|ui| {
+                                let old_up = ctrl.master.mvs[j].max_move;
+                                let was_sym = ctrl.master.mvs[j].max_move_down <= 0.0
+                                    || (ctrl.master.mvs[j].max_move_down - old_up).abs() < 1e-9;
                                 if num_f64(ui, &mut ctrl.master.mvs[j].max_move)
-                                    .width(56.0)
+                                    .width(52.0)
                                     .range(0.0..=1e5)
                                     .decimals(3)
                                     .enabled(!busy)
                                     .show()
+                                    .on_hover_text("Max upward move per scan")
                                     .changed()
                                 {
+                                    if was_sym {
+                                        ctrl.master.mvs[j].max_move_down = 0.0;
+                                    }
+                                    dirty = true;
+                                }
+                            });
+                            row.col(|ui| {
+                                let mut dn = ctrl.master.mvs[j].effective_max_move_down();
+                                if num_f64(ui, &mut dn)
+                                    .width(52.0)
+                                    .range(0.0..=1e5)
+                                    .decimals(3)
+                                    .enabled(!busy)
+                                    .show()
+                                    .on_hover_text("Max downward move per scan (asymmetric rate limit)")
+                                    .changed()
+                                {
+                                    ctrl.master.mvs[j].max_move_down = if (dn - ctrl.master.mvs[j].max_move).abs() < 1e-9 {
+                                        0.0
+                                    } else {
+                                        dn
+                                    };
                                     dirty = true;
                                 }
                             });
@@ -572,6 +694,8 @@ pub fn show(
                                 .and_then(|h| h.mv_ss_targets.get(j).copied())
                                 .unwrap_or(cur_u);
                             let mv = &ctrl.master.mvs[j];
+                            let max_dn = mv.effective_max_move_down();
+                            let w_stat = state.mv_windup.get(j).copied().unwrap_or(MvWindupStatus::Free);
 
                             row.col(|ui| {
                                 if hor_clone.is_some() {
@@ -590,10 +714,18 @@ pub fn show(
                             row.col(|ui| {
                                 let (lbl, bg, fg) = if !ctrl.ss_op.mv_on[j] {
                                     ("Off (Manual)", Color32::from_rgba_unmultiplied(128, 128, 128, 32), tokens.text_muted)
+                                } else if w_stat == MvWindupStatus::Both {
+                                    ("Windup Frozen", Color32::from_rgba_unmultiplied(239, 68, 68, 42), tokens.danger)
+                                } else if w_stat == MvWindupStatus::High {
+                                    ("Windup Hi", Color32::from_rgba_unmultiplied(245, 158, 11, 42), tokens.warn)
+                                } else if w_stat == MvWindupStatus::Low {
+                                    ("Windup Lo", Color32::from_rgba_unmultiplied(245, 158, 11, 42), tokens.warn)
                                 } else if hor_clone.is_none() {
                                     ("Ready", Color32::TRANSPARENT, tokens.text_muted)
-                                } else if mv.max_move > 1e-6 && (cur_du.abs() - mv.max_move).abs() <= 1e-3 {
-                                    ("MaxMove Clamp", Color32::from_rgba_unmultiplied(245, 158, 11, 36), tokens.warn)
+                                } else if mv.max_move > 1e-6 && cur_du > 0.0 && (cur_du - mv.max_move).abs() <= 1e-3 {
+                                    ("MaxUp Clamp", Color32::from_rgba_unmultiplied(245, 158, 11, 36), tokens.warn)
+                                } else if max_dn > 1e-6 && cur_du < 0.0 && (cur_du.abs() - max_dn).abs() <= 1e-3 {
+                                    ("MaxDn Clamp", Color32::from_rgba_unmultiplied(245, 158, 11, 36), tokens.warn)
                                 } else if (ss_val - mv.high).abs() <= 1e-2 {
                                     ("High Limit", Color32::from_rgba_unmultiplied(59, 130, 246, 36), tokens.info)
                                 } else if (ss_val - mv.low).abs() <= 1e-2 {
@@ -621,9 +753,10 @@ pub fn show(
                             row.col(|ui| {
                                 ui.label(RichText::new("FF").small().color(tokens.text_muted));
                             });
+                            row.col(|_| {}); // Windup
                             row.col(|ui| {
                                 let mut val = state.display.current_dvs.get(d).copied().unwrap_or(ctrl.ss_op.dv_meas[d]);
-                                if num_f64(ui, &mut val).width(72.0).decimals(2).enabled(!busy).show().changed() {
+                                if num_f64(ui, &mut val).width(70.0).decimals(2).enabled(!busy).show().changed() {
                                     if let Some(sess) = state.session.as_mut() {
                                         sess.set_dv_measurement(ctrl, d, val);
                                         state.display.sync_from(sess);
@@ -637,8 +770,9 @@ pub fn show(
                             row.col(|ui| {
                                 ui.label(RichText::new(format!("{:.1}", ctrl.master.dvs[d].high)).small().color(tokens.text_muted));
                             });
-                            row.col(|_| {});
-                            row.col(|_| {});
+                            row.col(|_| {}); // R-Wt
+                            row.col(|_| {}); // MaxUp
+                            row.col(|_| {}); // MaxDn
                             row.col(|ui| {
                                 ui.label(RichText::new("—").small().color(tokens.text_muted));
                             });
@@ -660,7 +794,7 @@ pub fn show(
         tokens.card_block(ui, |ui| {
             tokens.section_micro_label(
                 ui,
-                &format!("Outputs — CVs ({})  (Dynamic Concern, Alpha & Horizon Predictions)", ctrl.master.cvs.len()),
+                &format!("Outputs — CVs ({})  (Dynamic Concern & Horizon Predictions)", ctrl.master.cvs.len()),
                 tokens.ok,
             );
             ui.add_space(4.0);
@@ -677,7 +811,6 @@ pub fn show(
                 .column(Column::initial(64.0))  // Op Low
                 .column(Column::initial(64.0))  // Op High
                 .column(Column::initial(114.0)) // Dyn ECE Lo/Hi
-                .column(Column::initial(56.0))  // Alpha
                 .column(Column::initial(76.0))  // Prediction
                 .column(Column::initial(72.0))  // Pred Error
                 .column(Column::initial(78.0))  // SS Value
@@ -685,7 +818,7 @@ pub fn show(
                 .header(22.0, |mut h| {
                     for title in [
                         "Plot", "CV", "Service", "Measurement", "Op Low", "Op High",
-                        "Dyn ECE Lo/Hi", "Alpha", "Prediction", "Pred Err", "SS Value", "Status",
+                        "Dyn ECE Lo/Hi", "Prediction", "Pred Err", "SS Value", "Status",
                     ] {
                         h.col(|ui| {
                             ui.label(RichText::new(title).small().strong().color(tokens.text_muted));
@@ -739,18 +872,6 @@ pub fn show(
                                         dirty = true;
                                     }
                                 });
-                            });
-                            row.col(|ui| {
-                                if num_f64(ui, &mut ctrl.master.cvs[i].alpha)
-                                    .width(46.0)
-                                    .range(0.0..=0.98)
-                                    .decimals(2)
-                                    .enabled(!busy)
-                                    .show()
-                                    .changed()
-                                {
-                                    dirty = true;
-                                }
                             });
 
                             let pv_now = state.display.current_pvs.get(i).copied().unwrap_or(ctrl.ss_op.cv_meas[i]);

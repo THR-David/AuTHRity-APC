@@ -112,7 +112,6 @@ pub struct StudioCv {
     pub description: String,
     pub units: String,
     pub weight: f64,
-    pub alpha: f64,
     /// High-limit priority rank (1 = highest priority; preserved as `rank` for backward compatibility).
     pub rank: u32,
     /// Low-limit priority rank (1 = highest priority; 0 on legacy load syncs to `rank`).
@@ -169,7 +168,6 @@ impl StudioCv {
             description: String::new(),
             units: "degC".to_string(),
             weight: 1.0,
-            alpha: 0.7,
             rank: 1,
             rank_low: 1,
             ece_high: 2.0,
@@ -252,6 +250,9 @@ pub struct StudioMv {
     pub units: String,
     pub weight_r: f64,
     pub max_move: f64,
+    /// Optional asymmetric downward rate limit per scan (0.0 = symmetric = `max_move`).
+    #[serde(default)]
+    pub max_move_down: f64,
     /// Optional Steady-State move travel limit from current MV (0.0 = unlimited within [low, high]).
     #[serde(default)]
     pub max_ss_move: f64,
@@ -302,6 +303,14 @@ impl StudioMv {
         }
     }
 
+    pub fn effective_max_move_down(&self) -> f64 {
+        if self.max_move_down.is_finite() && self.max_move_down > 0.0 {
+            self.max_move_down
+        } else {
+            self.max_move.max(0.0)
+        }
+    }
+
     pub fn new(index: usize) -> Self {
         Self {
             name: format!("MV{}", index),
@@ -309,6 +318,7 @@ impl StudioMv {
             units: "%".to_string(),
             weight_r: 1.0,
             max_move: 5.0,
+            max_move_down: 0.0,
             max_ss_move: 0.0,
             min_move: 0.0,
             mv_pv_tol: 0.0,
@@ -535,6 +545,10 @@ pub struct StudioModel {
     pub max_iterations: usize,
     pub terminal_weight_factor: f64,
     #[serde(default)]
+    pub robustness: f64,
+    #[serde(default)]
+    pub move_blocking: bool,
+    #[serde(default)]
     pub watchdog: WatchdogConfig,
     #[serde(default)]
     pub deploy: DeployConfig,
@@ -577,6 +591,8 @@ impl Default for StudioModel {
             solver_tolerance: 1e-5,
             max_iterations: 100,
             terminal_weight_factor: 1.0,
+            robustness: 0.0,
+            move_blocking: true,
             watchdog: WatchdogConfig::default(),
             deploy: DeployConfig::default(),
             cvs: vec![
@@ -585,7 +601,6 @@ impl Default for StudioModel {
                     description: "Top Product Composition".to_string(),
                     units: "mol%".to_string(),
                     weight: 1.0,
-                    alpha: 0.7,
                     rank: 1,
                     rank_low: 1,
                     ece_high: 0.5,
@@ -615,7 +630,6 @@ impl Default for StudioModel {
                     description: "Bottom Tray Temperature".to_string(),
                     units: "degC".to_string(),
                     weight: 1.0,
-                    alpha: 0.7,
                     rank: 2,
                     rank_low: 2,
                     ece_high: 1.5,
@@ -648,6 +662,7 @@ impl Default for StudioModel {
                     units: "m3/h".to_string(),
                     weight_r: 0.5,
                     max_move: 3.0,
+                    max_move_down: 0.0,
                     max_ss_move: 0.0,
                     min_move: 0.0,
                     mv_pv_tol: 0.0,
@@ -670,6 +685,7 @@ impl Default for StudioModel {
                     units: "t/h".to_string(),
                     weight_r: 0.5,
                     max_move: 2.0,
+                    max_move_down: 0.0,
                     max_ss_move: 0.0,
                     min_move: 0.0,
                     mv_pv_tol: 0.0,
@@ -1598,7 +1614,10 @@ impl StudioModel {
                     push_t(&mv.name, "MV", "Move Weight R", format!("{:.4}", mv.weight_r), format!("{:.4}", rmv.weight_r));
                 }
                 if (mv.max_move - rmv.max_move).abs() > 1e-6 {
-                    push_t(&mv.name, "MV", "Max Move", format!("{:.4}", mv.max_move), format!("{:.4}", rmv.max_move));
+                    push_t(&mv.name, "MV", "Max Move Up", format!("{:.4}", mv.max_move), format!("{:.4}", rmv.max_move));
+                }
+                if (mv.effective_max_move_down() - rmv.effective_max_move_down()).abs() > 1e-6 {
+                    push_t(&mv.name, "MV", "Max Move Down", format!("{:.4}", mv.effective_max_move_down()), format!("{:.4}", rmv.effective_max_move_down()));
                 }
                 if (mv.max_ss_move - rmv.max_ss_move).abs() > 1e-6 {
                     push_t(&mv.name, "MV", "SS Move Limit", format!("{:.4}", mv.max_ss_move), format!("{:.4}", rmv.max_ss_move));
@@ -1722,7 +1741,6 @@ impl StudioModel {
                 description: cv.description.clone(),
                 units: cv.units.clone(),
                 weight: cv.weight,
-                alpha: cv.alpha,
                 ece_factor: cv.ece_high,
                 ece_high: Some(cv.ece_high),
                 ece_low: Some(cv.ece_low),
@@ -1802,6 +1820,10 @@ impl StudioModel {
                 units: mv.units.clone(),
                 weight_r: mv.weight_r,
                 max_move: mv.max_move,
+                max_move_down: (mv.max_move_down.is_finite()
+                    && mv.max_move_down > 0.0
+                    && (mv.max_move_down - mv.max_move).abs() > 1e-9)
+                    .then_some(mv.max_move_down),
                 max_ss_move: mv.max_ss_move,
                 min_move: mv.min_move,
                 mv_pv_tol: mv.mv_pv_tol,
@@ -1952,6 +1974,7 @@ impl StudioModel {
             solver_status: sys_n("SolverStatus"),
             feasible: sys_n("Feasible"),
             active_constraints: sys_n("ActiveConstraints"),
+            robustness: sys_n("Robustness"),
             objective_function: sys_n("ObjectiveFunction"),
             save_configuration: sys_n("SaveConfiguration"),
             configuration_status: sys_n("ConfigurationStatus"),
@@ -1972,6 +1995,8 @@ impl StudioModel {
                 solver_tolerance: self.solver_tolerance,
                 max_iterations: self.max_iterations,
                 terminal_weight_factor: self.terminal_weight_factor,
+                robustness: self.robustness.clamp(0.0, 10.0),
+                move_blocking: self.move_blocking,
                 watchdog: self.watchdog.clone(),
             },
             variables: Variables { cvs, mvs, dvs },
@@ -1996,7 +2021,6 @@ impl StudioModel {
                 description: cv.description.clone(),
                 units: cv.units.clone(),
                 weight: cv.weight,
-                alpha: cv.alpha,
                 rank: cv.effective_rank_high(),
                 rank_low: cv.effective_rank_low(),
                 ece_high: cv.effective_ece_high(),
@@ -2057,6 +2081,7 @@ impl StudioModel {
                     units: mv.units.clone(),
                     weight_r: mv.weight_r,
                     max_move: mv.max_move,
+                    max_move_down: mv.max_move_down.unwrap_or(0.0),
                     max_ss_move: mv.max_ss_move,
                     min_move: mv.min_move,
                     mv_pv_tol: mv.mv_pv_tol,
@@ -2109,6 +2134,8 @@ impl StudioModel {
             solver_tolerance: u.tuning.solver_tolerance,
             max_iterations: u.tuning.max_iterations,
             terminal_weight_factor: u.tuning.terminal_weight_factor,
+            robustness: u.tuning.robustness.clamp(0.0, 10.0),
+            move_blocking: u.tuning.move_blocking,
             watchdog: u.tuning.watchdog,
             deploy: DeployConfig::default(),
             cvs,
@@ -2147,7 +2174,6 @@ impl StudioModel {
                     "description": cv.description,
                     "units": cv.units,
                     "weight": cv.weight,
-                    "alpha": cv.alpha,
                     "ece_factor": cv.ece_factor,
                     "ece_high": cv.effective_ece_high(),
                     "ece_low": cv.effective_ece_low(),
@@ -2207,6 +2233,7 @@ impl StudioModel {
                     "units": mv.units,
                     "weight_r": mv.weight_r,
                     "max_move": mv.max_move,
+                    "max_move_down": mv.max_move_down,
                     "max_ss_move": mv.max_ss_move,
                     "min_move": mv.min_move,
                     "mv_pv_tol": mv.mv_pv_tol,
@@ -2299,6 +2326,7 @@ impl StudioModel {
                 "solver_status": sys_node("SolverStatus"),
                 "feasible": sys_node("Feasible"),
                 "active_constraints": sys_node("ActiveConstraints"),
+                "robustness": sys_node("Robustness"),
                 "objective_function": sys_node("ObjectiveFunction"),
                 "save_configuration": sys_node("SaveConfiguration"),
                 "configuration_status": sys_node("ConfigurationStatus")
@@ -2310,6 +2338,8 @@ impl StudioModel {
                 "solver_tolerance": u.tuning.solver_tolerance,
                 "max_iterations": u.tuning.max_iterations,
                 "terminal_weight_factor": u.tuning.terminal_weight_factor,
+                "robustness": u.tuning.robustness,
+                "move_blocking": u.tuning.move_blocking,
                 "watchdog": u.tuning.watchdog
             },
             "variables": {
@@ -2431,6 +2461,14 @@ impl StudioModel {
                 "Int32",
                 "0",
                 "Number of active or binding CV/MV constraints on current scan",
+            ),
+            (
+                "Robustness",
+                IoDirection::Bidirectional,
+                false,
+                "Double",
+                "0.0",
+                "Master dynamic detuning factor (0=Nominal .. 10=Conservative; scales R and damps bias feedback)",
             ),
             (
                 "ExecutionTimeMs",
@@ -2719,8 +2757,6 @@ impl StudioModel {
                 ("HighLimit", cv.high, "Operator high limit"),
                 ("LowLowLimit", cv.low_low, "Engineering low-low limit"),
                 ("HighHighLimit", cv.high_high, "Engineering high-high limit"),
-                ("Weight", cv.weight, "Dynamic CV error weight"),
-                ("Alpha", cv.alpha, "Reference trajectory smoothing factor"),
             ] {
                 push_row(
                     &cv.name,
@@ -3154,6 +3190,7 @@ impl StudioModel {
             ("SolverStatus", "Int32", "0"),
             ("Feasible", "Boolean", "true"),
             ("ActiveConstraints", "Int32", "0"),
+            ("Robustness", "Double", "0.0"),
             ("ObjectiveFunction", "Double", "0.0"),
             ("SaveConfiguration", "Boolean", "false"),
             ("ConfigurationStatus", "String", "\"Ready\""),
@@ -3190,8 +3227,6 @@ impl StudioModel {
                 ("HighLimit", cv.high),
                 ("LowLowLimit", cv.low_low),
                 ("HighHighLimit", cv.high_high),
-                ("Weight", cv.weight),
-                ("Alpha", cv.alpha),
                 ("Bias", 0.0),
                 ("SteadyState", 0.0),
             ] {
@@ -3494,6 +3529,8 @@ impl StudioModel {
             solver_tolerance: 1e-5,
             max_iterations: 100,
             terminal_weight_factor: 1.0,
+            robustness: 0.0,
+            move_blocking: true,
             watchdog: WatchdogConfig::default(),
             deploy: DeployConfig::default(),
             cvs,

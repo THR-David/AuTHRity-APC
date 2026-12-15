@@ -101,9 +101,7 @@ fn test_1x1_setpoint_tracking() {
             &[90.0],      // dynamic_max
             &[20.0],      // cv_min
             &[80.0],      // cv_max
-            &[1.0],       // cv_weights
-            &[0.0],       // cv_alphas
-            &[0.1],       // mv_weights
+            &[1.0],            &[0.1],       // mv_weights
             true,         // commit
         );
 
@@ -146,7 +144,7 @@ fn test_1x1_setpoint_change() {
         let result = controller.next_move(
             &[cv], &[target], &[mv], &[], &[],
             &[10.0], &[90.0], &[20.0], &[80.0],
-            &[1.0], &[0.0], &[0.1], true,
+            &[1.0], &[0.1], true,
         );
 
         mv += result.next_move[0];
@@ -177,7 +175,7 @@ fn test_1x1_mv_constraints() {
         let result = controller.next_move(
             &[cv], &[target], &[mv], &[], &[],
             &[10.0], &[90.0], &[20.0], &[80.0],
-            &[1.0], &[0.0], &[0.1], true,
+            &[1.0], &[0.1], true,
         );
 
         mv += result.next_move[0];
@@ -229,7 +227,7 @@ fn test_1x1_disturbance_rejection() {
         let result = controller.next_move(
             &[cv], &[target], &[mv], &[dv], &[],
             &[10.0], &[90.0], &[20.0], &[80.0],
-            &[1.0], &[0.0], &[0.1], true,
+            &[1.0], &[0.1], true,
         );
 
         mv += result.next_move[0];
@@ -274,7 +272,7 @@ fn test_1x1_stability_long_run() {
         let result = controller.next_move(
             &[cv], &[target], &[mv], &[], &[],
             &[10.0], &[90.0], &[20.0], &[80.0],
-            &[1.0], &[0.0], &[0.1], true,
+            &[1.0], &[0.1], true,
         );
 
         mv += result.next_move[0];
@@ -316,7 +314,7 @@ fn test_1x1_aggressive_target() {
         let result = controller.next_move(
             &[cv], &[target], &[mv], &[], &[],
             &[10.0], &[90.0], &[20.0], &[80.0],
-            &[1.0], &[0.0], &[0.1], true,
+            &[1.0], &[0.1], true,
         );
 
         mv += result.next_move[0];

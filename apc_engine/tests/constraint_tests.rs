@@ -23,9 +23,7 @@ fn test_mv_respects_limits() {
         &[90.0],  // MV high (only 5% headroom)
         &[20.0],  // CV min
         &[80.0],  // CV max
-        &[1.0],   // CV weight
-        &[0.0],   // CV alpha
-        &[0.1],   // MV weight
+        &[1.0],        &[0.1],   // MV weight
         true,
     );
     

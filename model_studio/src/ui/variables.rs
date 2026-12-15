@@ -180,18 +180,36 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                             model.sync_dimensions();
                         }
                         ui.label(RichText::new("Control Horizon (M):").color(tokens.text_secondary));
-                        num_usize(ui, &mut model.control_horizon)
-                            .width(58.0)
-                            .range(1..=model.prediction_horizon)
-                            .show();
+                        ui.horizontal(|ui| {
+                            num_usize(ui, &mut model.control_horizon)
+                                .width(46.0)
+                                .range(1..=model.prediction_horizon)
+                                .show();
+                            ui.checkbox(&mut model.move_blocking, "Move Blocking")
+                                .on_hover_text("Logarithmic non-uniform move blocking (DMC3 / RMPCT / PACE standard): ~5x faster solve & smooth moves across full TTSS");
+                        });
                         ui.end_row();
 
-                        ui.label(RichText::new("Terminal Weight:").color(tokens.text_secondary));
-                        num_f64(ui, &mut model.terminal_weight_factor)
-                            .width(58.0)
-                            .range(1.0..=50.0)
-                            .decimals(2)
-                            .show();
+                        ui.label(RichText::new("Robustness:").color(tokens.text_secondary));
+                        ui.horizontal(|ui| {
+                            num_f64(ui, &mut model.robustness)
+                                .width(58.0)
+                                .range(0.0..=10.0)
+                                .decimals(1)
+                                .show()
+                                .on_hover_text("Master dynamic detuning factor (0.0 = Nominal .. 10.0 = Conservative; scales R and damps bias feedback without altering steady-state optimum)");
+                            let r_mult = 10.0_f64.powf(0.2 * model.robustness.clamp(0.0, 10.0));
+                            ui.label(
+                                RichText::new(if model.robustness <= 1e-6 {
+                                    "Nominal".to_string()
+                                } else {
+                                    format!("R×{:.1}", r_mult)
+                                })
+                                .small()
+                                .monospace()
+                                .color(if model.robustness > 1e-6 { tokens.warn } else { tokens.text_muted }),
+                            );
+                        });
                         ui.label(RichText::new("Solver Tol / Iter:").color(tokens.text_secondary));
                         ui.horizontal(|ui| {
                             num_f64(ui, &mut model.solver_tolerance)
@@ -256,7 +274,6 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                             .column(Column::exact(62.0).clip(true))  // Dyn ECE Hi
                             .column(Column::exact(62.0).clip(true))  // Dyn ECE Lo
                             .column(Column::exact(60.0).clip(true))  // LP Cost
-                            .column(Column::exact(50.0).clip(true))  // Alpha
                             .column(Column::exact(50.0).clip(true))  // Bias Flt
                             .column(Column::exact(68.0).clip(true))  // LL
                             .column(Column::exact(68.0).clip(true))  // Low
@@ -275,7 +292,6 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                                     ("Dyn Hi", tokens.teal),
                                     ("Dyn Lo", tokens.teal),
                                     ("LP Cost", tokens.teal),
-                                    ("Alpha", tokens.accent_master),
                                     ("Bias", tokens.text_secondary),
                                     ("LL", tokens.danger),
                                     ("Low", tokens.ok),
@@ -306,7 +322,6 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                                         row.col(|ui| { num_ece(ui, &mut cv.dyn_ece_high).width(54.0).decimals(3).show(); });
                                         row.col(|ui| { num_ece(ui, &mut cv.dyn_ece_low).width(54.0).decimals(3).show(); });
                                         row.col(|ui| { num_f64(ui, &mut cv.lp_cost).width(52.0).decimals(3).show(); });
-                                        row.col(|ui| { num_f64(ui, &mut cv.alpha).width(42.0).range(0.0..=0.99).decimals(2).show(); });
                                         row.col(|ui| { num_f64(ui, &mut cv.bias_filter).width(42.0).range(0.01..=1.0).decimals(2).show(); });
                                         row.col(|ui| { num_f64(ui, &mut cv.low_low).width(60.0).decimals(3).show(); });
                                         row.col(|ui| { num_f64(ui, &mut cv.low).width(60.0).decimals(3).show(); });
@@ -470,7 +485,8 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                     .column(Column::exact(82.0).clip(true))  // Mode
                     .column(Column::exact(60.0).clip(true))  // LP Cost
                     .column(Column::exact(56.0).clip(true))  // R-Wt
-                    .column(Column::exact(60.0).clip(true))  // MaxMove
+                    .column(Column::exact(58.0).clip(true))  // MaxUp
+                    .column(Column::exact(58.0).clip(true))  // MaxDn
                     .column(Column::exact(60.0).clip(true))  // SS Max
                     .column(Column::exact(60.0).clip(true))  // MinMove
                     .column(Column::exact(62.0).clip(true))  // PV-SP Tol
@@ -489,7 +505,8 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                             ("Opt Type", tokens.info),
                             ("LP Cost", tokens.teal),
                             ("R-Wt", tokens.text_secondary),
-                            ("MaxMove", tokens.warn),
+                            ("MaxUp", tokens.warn),
+                            ("MaxDn", tokens.warn),
                             ("SS Max", tokens.warn),
                             ("MinMove", tokens.purple),
                             ("PV-SP Tol", tokens.purple),
@@ -536,7 +553,34 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                                         .on_hover_text("> 0 minimizes MV, < 0 maximizes MV (used in Min Cost mode)");
                                 });
                                 row.col(|ui| { num_f64(ui, &mut mv.weight_r).width(48.0).range(0.0..=1e5).decimals(3).show(); });
-                                row.col(|ui| { num_f64(ui, &mut mv.max_move).width(52.0).range(0.0..=1e5).decimals(3).show(); });
+                                row.col(|ui| {
+                                    let old_up = mv.max_move;
+                                    let was_sym = mv.max_move_down <= 0.0 || (mv.max_move_down - old_up).abs() < 1e-9;
+                                    if num_f64(ui, &mut mv.max_move)
+                                        .width(50.0)
+                                        .range(0.0..=1e5)
+                                        .decimals(3)
+                                        .show()
+                                        .on_hover_text("Max upward move per scan (symmetric with MaxDn until MaxDn is edited independently)")
+                                        .changed()
+                                        && was_sym
+                                    {
+                                        mv.max_move_down = 0.0;
+                                    }
+                                });
+                                row.col(|ui| {
+                                    let mut dn = mv.effective_max_move_down();
+                                    if num_f64(ui, &mut dn)
+                                        .width(50.0)
+                                        .range(0.0..=1e5)
+                                        .decimals(3)
+                                        .show()
+                                        .on_hover_text("Max downward move per scan (e.g. allow faster emergency cutback than opening)")
+                                        .changed()
+                                    {
+                                        mv.max_move_down = if (dn - mv.max_move).abs() < 1e-9 { 0.0 } else { dn };
+                                    }
+                                });
                                 row.col(|ui| { num_f64(ui, &mut mv.max_ss_move).width(52.0).range(0.0..=1e6).decimals(3).show(); });
                                 row.col(|ui| { num_f64(ui, &mut mv.min_move).width(52.0).range(0.0..=1e4).decimals(3).show(); });
                                 row.col(|ui| { num_f64(ui, &mut mv.mv_pv_tol).width(54.0).range(0.0..=1e5).decimals(3).show(); });

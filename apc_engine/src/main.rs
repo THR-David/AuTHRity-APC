@@ -118,9 +118,6 @@ async fn save_configuration(
         if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:Weight", cv.name))]).await {
             if let Some(&weight) = vals.first() { cv.weight = weight; }
         }
-        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:Alpha", cv.name))]).await {
-            if let Some(&alpha) = vals.first() { cv.alpha = alpha; }
-        }
         // Note: ece_factor is typically static (from model config), not tuned live
         // If needed for live tuning, add OPC UA node read here
         if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:Target", cv.name))]).await {
@@ -179,7 +176,9 @@ async fn save_configuration(
             "sample_time": updated_model.tuning.sample_time,
             "solver_tolerance": updated_model.tuning.solver_tolerance,
             "max_iterations": updated_model.tuning.max_iterations,
-            "terminal_weight_factor": updated_model.tuning.terminal_weight_factor
+            "terminal_weight_factor": updated_model.tuning.terminal_weight_factor,
+            "robustness": updated_model.tuning.robustness,
+            "move_blocking": updated_model.tuning.move_blocking
         },
         "variables": {
             "cvs": updated_model.variables.cvs.iter().map(|cv| json!({
@@ -187,7 +186,6 @@ async fn save_configuration(
                 "description": cv.description,
                 "units": cv.units,
                 "weight": cv.weight,
-                "alpha": cv.alpha,
                 "ece_factor": cv.ece_factor,
                 "ece_high": cv.effective_ece_high(),
                 "ece_low": cv.effective_ece_low(),
@@ -520,6 +518,7 @@ async fn main() -> Result<()> {
         let node_last_run_time = resolve_sys(sys_cfg.and_then(|s| s.last_run_time.as_ref()), "LastRunTime");
         let node_feasible = resolve_sys(sys_cfg.and_then(|s| s.feasible.as_ref()), "Feasible");
         let node_active_constraints = resolve_sys(sys_cfg.and_then(|s| s.active_constraints.as_ref()), "ActiveConstraints");
+        let node_robustness = resolve_sys(sys_cfg.and_then(|s| s.robustness.as_ref()), "Robustness");
 
         // Configuration Management Nodes
         let node_save_config = resolve_sys(sys_cfg.and_then(|s| s.save_configuration.as_ref()), "SaveConfiguration");
@@ -542,12 +541,15 @@ async fn main() -> Result<()> {
             })
             .collect();
 
-        // 2. MVs (Read/Write Setpoint in Remote Cascade + PV feedback for mv_pv_tol anti-windup)
+        // 2. MVs (Read/Write Setpoint in Remote Cascade + PV/OP feedback for directional anti-windup)
         let mv_nodes: Vec<NodeId> = model.variables.mvs.iter()
             .map(|mv| NodeId::new(ns, mv.node_ids.sp.clone()))
             .collect();
         let mv_pv_nodes: Vec<NodeId> = model.variables.mvs.iter()
             .map(|mv| NodeId::new(ns, mv.node_ids.pv.clone()))
+            .collect();
+        let mv_op_nodes: Vec<NodeId> = model.variables.mvs.iter()
+            .map(|mv| NodeId::new(ns, mv.node_ids.op.clone()))
             .collect();
         let mv_why_off_nodes: Vec<NodeId> = model.variables.mvs.iter()
             .map(|mv| {
@@ -621,12 +623,7 @@ async fn main() -> Result<()> {
         let cv_weight_nodes: Vec<NodeId> = model.variables.cvs.iter()
             .map(|cv| NodeId::new(ns, format!("{}:Weight", cv.name)))
             .collect();
-        
-        // CV Alpha nodes
-        let cv_alpha_nodes: Vec<NodeId> = model.variables.cvs.iter()
-            .map(|cv| NodeId::new(ns, format!("{}:Alpha", cv.name)))
-            .collect();
-        
+
         // CV Limit nodes
         let cv_high_nodes: Vec<NodeId> = model.variables.cvs.iter()
             .map(|cv| NodeId::new(ns, format!("{}:HighLimit", cv.name)))
@@ -646,16 +643,18 @@ async fn main() -> Result<()> {
             .map(|mv| NodeId::new(ns, format!("{}:Weight", mv.name)))
             .collect();
         
+        // Push initial controller Robustness factor
+        let _ = opc_interface::write_single(&session, &node_robustness, model.tuning.robustness).await;
+
         // Push CV parameters
         for (i, cv) in model.variables.cvs.iter().enumerate() {
             let _ = opc_interface::write_single(&session, &cv_weight_nodes[i], cv.weight).await;
-            let _ = opc_interface::write_single(&session, &cv_alpha_nodes[i], cv.alpha).await;
             let _ = opc_interface::write_single(&session, &cv_high_nodes[i], cv.limits.high).await;
             let _ = opc_interface::write_single(&session, &cv_low_nodes[i], cv.limits.low).await;
             let _ = opc_interface::write_single(&session, &cv_hh_nodes[i], cv.limits.high_high).await;
             let _ = opc_interface::write_single(&session, &cv_ll_nodes[i], cv.limits.low_low).await;
             let _ = opc_interface::write_single(&session, &target_nodes[i], cv.limits.target).await;
-            println!("   ✅ {}: Weight={:.2}, Alpha={:.2}, Target={:.2}", cv.name, cv.weight, cv.alpha, cv.limits.target);
+            println!("   ✅ {}: Weight={:.2}, Target={:.2}", cv.name, cv.weight, cv.limits.target);
         }
         
         // Push DV limits
@@ -781,14 +780,22 @@ async fn main() -> Result<()> {
             let cv_hh_res = opc_interface::read_bulk(&session, &cv_hh_nodes).await;
             let cv_ll_res = opc_interface::read_bulk(&session, &cv_ll_nodes).await;
             
-            // Tuning Parameters (CV) - Read dynamically for live tuning
-            let cv_weight_res = opc_interface::read_bulk(&session, &cv_weight_nodes).await;
-            let cv_alpha_res = opc_interface::read_bulk(&session, &cv_alpha_nodes).await;
+            // Tuning Parameters (CV) - CV:Weight is optional (modern DMC uses Dyn ECE directly; falls back to 1.0)
+            let cv_weights: Vec<f64> = opc_interface::read_bulk(&session, &cv_weight_nodes)
+                .await
+                .unwrap_or_else(|_| model.variables.cvs.iter().map(|c| c.weight).collect());
+            // Live controller Robustness factor (optional node — falls back to model baseline)
+            if let Ok(rob_vals) = opc_interface::read_bulk(&session, &[node_robustness.clone()]).await {
+                if let Some(&rob) = rob_vals.first() {
+                    controller.set_robustness(rob);
+                }
+            }
             
             // Tuning Parameters (MV) - Read dynamically for live tuning
             let mv_weight_res = opc_interface::read_bulk(&session, &mv_weight_nodes).await;
-            // MV PV feedback (optional — used for mv_pv_tol PV-SP anti-windup guard)
+            // MV PV & OP feedback (optional — used for directional anti-windup clamping)
             let mv_pvs_opt = opc_interface::read_bulk(&session, &mv_pv_nodes).await.ok();
+            let mv_ops_opt = opc_interface::read_bulk(&session, &mv_op_nodes).await.ok();
 
             // Debug: Check which read failed
             if mode_res.is_err() {
@@ -838,12 +845,6 @@ async fn main() -> Result<()> {
             if cv_low_res.is_err() {
                 println!("❌ Failed to read CV Low Limit nodes. First node: {:?}", cv_low_nodes.first());
             }
-            if cv_weight_res.is_err() {
-                println!("❌ Failed to read CV Weight nodes. First node: {:?}", cv_weight_nodes.first());
-            }
-            if cv_alpha_res.is_err() {
-                println!("❌ Failed to read CV Alpha nodes. First node: {:?}", cv_alpha_nodes.first());
-            }
             if mv_weight_res.is_err() {
                 println!("❌ Failed to read MV Weight nodes. First node: {:?}", mv_weight_nodes.first());
             }
@@ -854,8 +855,8 @@ async fn main() -> Result<()> {
                 println!("❌ Failed to read DV Low Limit nodes. First node: {:?}", dv_low_nodes.first());
             }
 
-            match (pvs_res, tgts_res, mvs_res, mv_modes_res, dvs_res, high_res, low_res, hh_res, ll_res, cv_high_res, cv_low_res, cv_hh_res, cv_ll_res, cv_weight_res, cv_alpha_res, mv_weight_res, dv_high_res, dv_low_res, mode_res) {
-                (Ok(pvs), Ok(targets), Ok(current_mvs), Ok(mv_modes), Ok(current_dvs), Ok(lim_h), Ok(lim_l), Ok(lim_hh), Ok(lim_ll), Ok(cv_lim_h), Ok(cv_lim_l), Ok(cv_lim_hh), Ok(cv_lim_ll), Ok(cv_weights), Ok(cv_alphas), Ok(mv_weights), Ok(dv_lim_h), Ok(dv_lim_l), Ok(mode_vec)) => {
+            match (pvs_res, tgts_res, mvs_res, mv_modes_res, dvs_res, high_res, low_res, hh_res, ll_res, cv_high_res, cv_low_res, cv_hh_res, cv_ll_res, mv_weight_res, dv_high_res, dv_low_res, mode_res) {
+                (Ok(pvs), Ok(targets), Ok(current_mvs), Ok(mv_modes), Ok(current_dvs), Ok(lim_h), Ok(lim_l), Ok(lim_hh), Ok(lim_ll), Ok(cv_lim_h), Ok(cv_lim_l), Ok(cv_lim_hh), Ok(cv_lim_ll), Ok(mv_weights), Ok(dv_lim_h), Ok(dv_lim_l), Ok(mode_vec)) => {
                     
                     // 1. DETERMINE MODE
                     // 0 = Idle, 1 = Monitor (Calc but don't write), 2 = Engage
@@ -1016,40 +1017,65 @@ async fn main() -> Result<()> {
                         
                         // === INPUTS VALIDATED - PROCEED WITH CONTROL ===
 
-                        // Determine per-MV availability:
+                        // Determine per-MV availability & directional anti-windup clamp:
                         //   1. Native DCS Remote Cascade gating (`Mode == 3`)
-                        //   2. Optional PV-SP anti-windup / stuck-valve guard (`mv_pv_tol > 0.0`)
+                        //   2. Directional PV-SP tracking guard (`mv_pv_tol > 0`): SP > PV + tol -> High clamp (can still move Down!)
+                        //   3. DCS valve output saturation (`OP >= 99.5` -> High clamp, `OP <= 0.5` -> Low clamp)
                         let mut mv_available: Vec<bool> = Vec::with_capacity(model.variables.mvs.len());
+                        let mut mv_windup: Vec<config::MvWindupStatus> = Vec::with_capacity(model.variables.mvs.len());
                         let mut mv_why_off_reasons: Vec<String> = Vec::with_capacity(model.variables.mvs.len());
                         for (i, mv_cfg) in model.variables.mvs.iter().enumerate() {
                             let mode_i = mv_modes.get(i).copied().unwrap_or(0.0) as i32;
                             if mode_i != 3 {
                                 mv_available.push(false);
+                                mv_windup.push(config::MvWindupStatus::Both);
                                 mv_why_off_reasons.push(format!("Not RCAS (Mode={})", mode_i));
                                 continue;
                             }
+                            let mut block_up = false;
+                            let mut block_dn = false;
+                            let mut reasons: Vec<String> = Vec::new();
                             if mv_cfg.mv_pv_tol > 0.0 {
                                 if let Some(mv_pv) = mv_pvs_opt.as_ref().and_then(|v| v.get(i).copied()) {
                                     let mv_sp = current_mvs[i];
-                                    if mv_pv.is_finite() && (mv_pv - mv_sp).abs() > mv_cfg.mv_pv_tol {
-                                        println!(
-                                            "⚠️ ANTI-WINDUP: MV '{}' |PV-SP| = {:.3} > tol {:.3} — freezing MV this scan.",
-                                            mv_cfg.name,
-                                            (mv_pv - mv_sp).abs(),
-                                            mv_cfg.mv_pv_tol
-                                        );
-                                        mv_available.push(false);
-                                        mv_why_off_reasons.push(format!(
-                                            "PV-SP Windup ({:.2} > {:.2})",
-                                            (mv_pv - mv_sp).abs(),
-                                            mv_cfg.mv_pv_tol
-                                        ));
-                                        continue;
+                                    if mv_pv.is_finite() {
+                                        if mv_sp - mv_pv > mv_cfg.mv_pv_tol {
+                                            block_up = true;
+                                            reasons.push(format!("Windup High (SP-PV={:.2})", mv_sp - mv_pv));
+                                        } else if mv_pv - mv_sp > mv_cfg.mv_pv_tol {
+                                            block_dn = true;
+                                            reasons.push(format!("Windup Low (PV-SP={:.2})", mv_pv - mv_sp));
+                                        }
                                     }
                                 }
                             }
+                            if let Some(op_val) = mv_ops_opt.as_ref().and_then(|v| v.get(i).copied()) {
+                                if op_val.is_finite() {
+                                    if op_val >= 99.5 {
+                                        block_up = true;
+                                        reasons.push(format!("Valve Sat High (OP={:.1}%)", op_val));
+                                    } else if op_val <= 0.5 && op_val >= 0.0 {
+                                        // Only clamp low when OP is an active 0..100% valve reading (ignore 0.0 uninitialized placeholder unless SP != 0)
+                                        if current_mvs[i].abs() > 1e-6 && op_val > 0.0 {
+                                            block_dn = true;
+                                            reasons.push(format!("Valve Sat Low (OP={:.1}%)", op_val));
+                                        }
+                                    }
+                                }
+                            }
+                            let wu = match (block_up, block_dn) {
+                                (false, false) => config::MvWindupStatus::Free,
+                                (true, false) => config::MvWindupStatus::High,
+                                (false, true) => config::MvWindupStatus::Low,
+                                (true, true) => config::MvWindupStatus::Both,
+                            };
                             mv_available.push(true);
-                            mv_why_off_reasons.push("OK".to_string());
+                            mv_windup.push(wu);
+                            if reasons.is_empty() {
+                                mv_why_off_reasons.push("OK".to_string());
+                            } else {
+                                mv_why_off_reasons.push(reasons.join("; "));
+                            }
                         }
 
                         // Watchdog health check: enforce minimum good CVs & active RCAS MVs
@@ -1074,7 +1100,7 @@ async fn main() -> Result<()> {
                         // B. SOLVE
                         let solve_start = tokio::time::Instant::now();
                         
-                        let dmc_result = controller.next_move_with_availability(
+                        let dmc_result = controller.next_move_with_windup(
                             &pvs, 
                             &targets, 
                             &current_mvs,
@@ -1084,10 +1110,10 @@ async fn main() -> Result<()> {
                             &lim_h,        // MV upper limits
                             &cv_lim_l,     // CV lower limits (for soft constraints & rail-riding)
                             &cv_lim_h,     // CV upper limits (for soft constraints & rail-riding)
-                            &cv_weights,   // Dynamic CV weights from OPC UA
-                            &cv_alphas,    // Dynamic CV alphas from OPC UA
+                            &cv_weights,   // Dynamic CV weights (optional; defaults to 1.0)
                             &mv_weights,   // Dynamic MV weights from OPC UA
                             &mv_available, // Freeze non-RCAS MVs inside QP
+                            &mv_windup,    // Directional anti-windup clamp (Free/High/Low/Both)
                             operating_mode == 2  // Commit open-loop state only in Mode 2 (Engage)
                         );
 
@@ -1224,7 +1250,7 @@ async fn main() -> Result<()> {
                                 continue; 
                             }
 
-                            let _ = opc_interface::write_string(&session, &mv_why_off_nodes[i], "OK").await;
+                            let _ = opc_interface::write_string(&session, &mv_why_off_nodes[i], &mv_why_off_reasons[i]).await;
 
                             // 3. WRITE MV (ONLY IN MODE 2 AND RCAS)
                             if operating_mode == 2 && watchdog_shed_reason.is_none() {

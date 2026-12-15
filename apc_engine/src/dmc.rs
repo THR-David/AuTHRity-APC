@@ -1,5 +1,5 @@
 // src/dmc.rs
-use crate::config::UnifiedModel;
+use crate::config::{MvWindupStatus, UnifiedModel};
 use crate::steady_state::{solve_steady_state, SteadyStateInput};
 use clarabel::algebra::CscMatrix;
 use clarabel::solver::{
@@ -35,6 +35,11 @@ pub struct DmcController {
     // Dimensions & active dynamic soft-constraint indices (disabled Rank 9999 / Dyn ECE >= 1e6 sides omitted!)
     p_horizon: usize,
     m_horizon: usize,
+    /// Number of QP move blocks (`== m_horizon` in dense mode, or `<= 12` logarithmic blocks when `move_blocking` is enabled).
+    n_blocks: usize,
+    move_times: Vec<usize>,
+    block_spans: Vec<usize>,
+    plan_horizon: usize,
     num_cv: usize,
     num_mv: usize,
     num_dv: usize,
@@ -51,7 +56,8 @@ pub struct DmcController {
     max_iterations: usize,
 
     // Stored Limits & Execution Guards
-    mv_rate_limits: Vec<f64>,
+    mv_rate_up: Vec<f64>,
+    mv_rate_down: Vec<f64>,
     mv_max_ss_moves: Vec<f64>,
     mv_min_moves: Vec<f64>,
     #[allow(dead_code)] // Stored for diagnostics/future dynamic limit updates
@@ -74,8 +80,6 @@ pub struct DmcController {
     sample_time_sec: f64,
 
     // CV Configuration (Split Ranks, SS vs Dyn ECE, LP Cost, Bias Filter, Intermittent, Ramps, Transforms)
-    #[allow(dead_code)]
-    cv_alphas: Vec<f64>,
     cv_ece_high: Vec<f64>,
     cv_ece_low: Vec<f64>,
     cv_dyn_ece_high: Vec<f64>,
@@ -93,6 +97,8 @@ pub struct DmcController {
     cv_intermittent_timeout_scans: Vec<usize>,
     cv_transforms: Vec<crate::config::VariableTransform>,
     terminal_weight_factor: f64,
+    /// Master dynamic robustness detuning dial (`0.0` = nominal .. `10.0` = conservative).
+    robustness: f64,
 
     // DV (Disturbance Variable) Support
     dv_coefficients: Vec<Vec<Vec<f64>>>, // [cv][dv][time]
@@ -100,6 +106,57 @@ pub struct DmcController {
 }
 
 impl DmcController {
+    /// Build the Stage-2 MV move schedule `(move_times, block_spans)`.
+    /// - When `move_blocking == false` (or tiny horizon `P <= 12` / `M <= 3`): classic dense `[0, 1, ..., M-1]`, spans `[1; M]`.
+    /// - When `move_blocking == true`: keeps first 3 scans exact (`[0, 1, 2]`) and places remaining blocks logarithmically
+    ///   across `~65%` of `P` (at most 12 blocks total), giving ~5-8x faster QP solves and smooth long-horizon moves.
+    pub fn build_move_block_schedule(
+        p_horizon: usize,
+        m_horizon: usize,
+        move_blocking: bool,
+    ) -> (Vec<usize>, Vec<usize>) {
+        let p = p_horizon.max(1);
+        let m = m_horizon.clamp(1, p);
+        if !move_blocking || p <= 12 || m <= 3 {
+            return ((0..m).collect(), vec![1; m]);
+        }
+        let n_blocks = m.clamp(4, 12).min(p);
+        let t_end = ((p as f64 * 0.65).round() as usize)
+            .max(n_blocks)
+            .min(p - 1);
+
+        let mut times = Vec::with_capacity(n_blocks);
+        times.push(0);
+        times.push(1);
+        times.push(2);
+        let rem = n_blocks - 3;
+        let t_start_f = 3.0_f64;
+        let t_end_f = (t_end as f64).max(t_start_f + rem as f64);
+        for k in 0..rem {
+            let frac = if rem <= 1 {
+                1.0
+            } else {
+                (k as f64) / ((rem - 1) as f64)
+            };
+            let raw = (t_start_f * (t_end_f / t_start_f).powf(frac)).round() as usize;
+            let prev = *times.last().unwrap();
+            let max_allowed = p - 1 - (rem - 1 - k);
+            times.push(raw.max(prev + 1).min(max_allowed));
+        }
+
+        let mut spans = Vec::with_capacity(n_blocks);
+        for b in 0..n_blocks {
+            if b + 1 < n_blocks {
+                spans.push((times[b + 1] - times[b]).max(1));
+            } else {
+                let prev_span = spans.last().copied().unwrap_or(1);
+                let tail_avail = p.saturating_sub(times[b]).max(1);
+                spans.push((tail_avail / 3).clamp(1, prev_span).min(tail_avail));
+            }
+        }
+        (times, spans)
+    }
+
     /// Create a new DMC Controller from pre-computed step response coefficients
     /// step_coefficients[cv_idx][mv_idx][time_step]
     /// dv_coefficients[cv_idx][dv_idx][time_step]
@@ -114,11 +171,20 @@ impl DmcController {
         let num_mv = model.variables.mvs.len();
         let num_dv = model.variables.dvs.len();
         let p_horizon = model.tuning.prediction_horizon.max(1);
-        let m_horizon = model.tuning.control_horizon.max(1);
-        let n_delta_u = num_mv * m_horizon;
+        let m_horizon = model.tuning.control_horizon.clamp(1, p_horizon);
+        let (move_times, block_spans) =
+            Self::build_move_block_schedule(p_horizon, m_horizon, model.tuning.move_blocking);
+        let n_blocks = move_times.len();
+        let plan_horizon = move_times
+            .last()
+            .zip(block_spans.last())
+            .map(|(&t, &s)| (t + s).min(p_horizon))
+            .unwrap_or(m_horizon)
+            .max(m_horizon)
+            .min(p_horizon);
+        let n_delta_u = num_mv * n_blocks;
 
         let sample_time_sec = model.tuning.sample_time.max(0.1);
-        let cv_alphas: Vec<f64> = model.variables.cvs.iter().map(|cv| cv.alpha).collect();
         let cv_ece_high: Vec<f64> = model.variables.cvs.iter().map(|cv| cv.effective_ece_high()).collect();
         let cv_ece_low: Vec<f64> = model.variables.cvs.iter().map(|cv| cv.effective_ece_low()).collect();
         let cv_dyn_ece_high: Vec<f64> = model.variables.cvs.iter().map(|cv| cv.effective_dyn_ece_high()).collect();
@@ -191,7 +257,7 @@ impl DmcController {
         // For self-regulating CVs: G[i,j] = S[P-1].
         // For integrating (ramp) CVs: G[i,j] = per-scan tail ramp slope (S[P-1] - S[P-2]) for Stage-1 zero-slope balance!
         let rows = num_cv * p_horizon;
-        let cols = num_mv * m_horizon;
+        let cols = num_mv * n_blocks;
         let mut matrix_a = DMatrix::zeros(rows, cols);
         let mut gain_matrix = DMatrix::zeros(num_cv, num_mv);
 
@@ -207,13 +273,19 @@ impl DmcController {
                     curve.last().copied().unwrap_or(0.0)
                 };
 
-                for col_step in 0..m_horizon {
-                    for row_step in col_step..p_horizon {
-                        let effect_time_idx = row_step - col_step;
-                        let val = curve.get(effect_time_idx).copied().unwrap_or(0.0);
+                for b in 0..n_blocks {
+                    let t_b = move_times[b];
+                    let span_b = block_spans[b].max(1);
+                    let c = (b * num_mv) + mv_idx;
+                    for row_step in t_b..p_horizon {
+                        let steps_active = (row_step - t_b + 1).min(span_b);
+                        let mut acc = 0.0;
+                        for s in 0..steps_active {
+                            let lag = row_step - (t_b + s);
+                            acc += curve.get(lag).copied().unwrap_or(0.0);
+                        }
                         let r = (row_step * num_cv) + cv_idx;
-                        let c = (col_step * num_mv) + mv_idx;
-                        matrix_a[(r, c)] = val;
+                        matrix_a[(r, c)] = acc / (span_b as f64);
                     }
                 }
             }
@@ -236,33 +308,34 @@ impl DmcController {
         let mut values = Vec::with_capacity(row_val.capacity());
         col_ptr.push(0);
 
-        // Columns 0..n_delta_u (ΔU columns, strictly ascending row order per column)
-        for step_j in 0..m_horizon {
+        // Columns 0..n_delta_u (ΔU block columns, strictly ascending row order per column)
+        for step_j in 0..n_blocks {
+            let t_start = move_times[step_j];
             for mv_i in 0..num_mv {
                 let col_idx = (step_j * num_mv) + mv_i;
 
-                // Block 1: ΔU <= max_move
+                // Block 1: ΔU_b <= span_b * max_move
                 row_val.push(col_idx);
                 values.push(1.0);
 
-                // Block 2: -ΔU <= max_move
+                // Block 2: -ΔU_b <= span_b * max_move
                 row_val.push(n_delta_u + col_idx);
                 values.push(-1.0);
 
-                // Block 3: cumsum(ΔU) <= high - u0
-                for step_k in step_j..m_horizon {
+                // Block 3: cumsum(ΔU_b) <= high - u0
+                for step_k in step_j..n_blocks {
                     row_val.push((2 * n_delta_u) + (step_k * num_mv) + mv_i);
                     values.push(1.0);
                 }
 
-                // Block 4: -cumsum(ΔU) <= u0 - low
-                for step_k in step_j..m_horizon {
+                // Block 4: -cumsum(ΔU_b) <= u0 - low
+                for step_k in step_j..n_blocks {
                     row_val.push((3 * n_delta_u) + (step_k * num_mv) + mv_i);
                     values.push(-1.0);
                 }
 
                 // Block 5: Soft CV Upper (+A * ΔU) for ACTIVE upper limits only
-                for t in step_j..p_horizon {
+                for t in t_start..p_horizon {
                     for (hi_pos, &cv_i) in active_hi_cvs.iter().enumerate() {
                         let flat = (t * num_cv) + cv_i;
                         let a_val = matrix_a[(flat, col_idx)];
@@ -274,7 +347,7 @@ impl DmcController {
                 }
 
                 // Block 6: Soft CV Lower (-A * ΔU) for ACTIVE lower limits only
-                for t in step_j..p_horizon {
+                for t in t_start..p_horizon {
                     for (lo_pos, &cv_i) in active_lo_cvs.iter().enumerate() {
                         let flat = (t * num_cv) + cv_i;
                         let a_val = matrix_a[(flat, col_idx)];
@@ -325,8 +398,11 @@ impl DmcController {
             .map(|mv| mv.optimization_mode.clone())
             .collect();
 
-        let mv_rate_limits: Vec<f64> = model.variables.mvs.iter()
-            .map(|mv| mv.max_move.max(0.0))
+        let mv_rate_up: Vec<f64> = model.variables.mvs.iter()
+            .map(|mv| mv.effective_max_move_up())
+            .collect();
+        let mv_rate_down: Vec<f64> = model.variables.mvs.iter()
+            .map(|mv| mv.effective_max_move_down())
             .collect();
         let mv_max_ss_moves: Vec<f64> = model.variables.mvs.iter()
             .map(|mv| mv.max_ss_move.max(0.0))
@@ -347,6 +423,10 @@ impl DmcController {
             step_coefficients,
             p_horizon,
             m_horizon,
+            n_blocks,
+            move_times,
+            block_spans,
+            plan_horizon,
             num_cv,
             num_mv,
             num_dv,
@@ -357,7 +437,8 @@ impl DmcController {
             a_constraints_csc,
             solver_tolerance: model.tuning.solver_tolerance,
             max_iterations: model.tuning.max_iterations,
-            mv_rate_limits,
+            mv_rate_up,
+            mv_rate_down,
             mv_max_ss_moves,
             mv_min_moves,
             mv_abs_min,
@@ -372,7 +453,6 @@ impl DmcController {
             last_raw_pvs: None,
             scans_since_pv_change: vec![0; num_cv],
             sample_time_sec,
-            cv_alphas,
             cv_ece_high,
             cv_ece_low,
             cv_dyn_ece_high,
@@ -390,6 +470,7 @@ impl DmcController {
             cv_intermittent_timeout_scans,
             cv_transforms,
             terminal_weight_factor,
+            robustness: model.tuning.robustness.clamp(0.0, 10.0),
             dv_coefficients,
             prev_dv_values: None,
         }
@@ -402,6 +483,35 @@ impl DmcController {
         self.prev_dv_values = None;
         self.last_raw_pvs = None;
         self.scans_since_pv_change.fill(0);
+    }
+
+    /// Current master dynamic robustness factor (`0.0` = nominal .. `10.0` = conservative).
+    #[allow(dead_code)]
+    pub fn robustness(&self) -> f64 {
+        self.robustness
+    }
+
+    /// Update the master dynamic robustness factor live (`0.0..=10.0`).
+    /// Scales Stage-2 MV move suppression `R` by `10^(0.2 * rob)` and damps prediction-error feedback
+    /// by `1 / (1 + 0.35 * rob)` while leaving Stage-1 steady-state economics untouched.
+    pub fn set_robustness(&mut self, rob: f64) {
+        self.robustness = if rob.is_finite() {
+            rob.clamp(0.0, 10.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Effective MV move suppression multiplier from the current Robustness factor.
+    pub fn robustness_r_scale(rob: f64) -> f64 {
+        let r = if rob.is_finite() { rob.clamp(0.0, 10.0) } else { 0.0 };
+        if r > 0.0 { 10.0_f64.powf(0.2 * r) } else { 1.0 }
+    }
+
+    /// Effective prediction-error bias-filter damping factor from the current Robustness factor.
+    pub fn robustness_bias_scale(rob: f64) -> f64 {
+        let r = if rob.is_finite() { rob.clamp(0.0, 10.0) } else { 0.0 };
+        if r > 0.0 { 1.0 / (1.0 + 0.35 * r) } else { 1.0 }
     }
 
     /// Compute the next DMC control move assuming all MVs are available (in Remote Cascade).
@@ -418,7 +528,6 @@ impl DmcController {
         cv_min: &[f64],
         cv_max: &[f64],
         cv_weights: &[f64],
-        cv_alphas: &[f64],
         mv_weights: &[f64],
         commit: bool,
     ) -> DmcResult {
@@ -434,7 +543,6 @@ impl DmcController {
             cv_min,
             cv_max,
             cv_weights,
-            cv_alphas,
             mv_weights,
             &all_available,
             commit,
@@ -444,9 +552,9 @@ impl DmcController {
     /// Compute the next DMC control move with per-MV availability flags.
     /// Any MV with `mv_available[i] == false` (e.g., not in Remote Cascade) is frozen at Δu = 0
     /// in both Stage 1 (LP/QP) and Stage 2 (Dynamic QP) so active MVs compensate cleanly.
-    #[allow(clippy::too_many_arguments)]
     /// Non-destructive preview solve: computes the exact next move, open-loop free response,
     /// closed-loop prediction horizon, and Stage-1 targets WITHOUT altering internal observer memory.
+    #[allow(clippy::too_many_arguments)]
     #[allow(dead_code)]
     pub fn preview_move_with_availability(
         &mut self,
@@ -460,17 +568,11 @@ impl DmcController {
         cv_min: &[f64],
         cv_max: &[f64],
         cv_weights: &[f64],
-        cv_alphas: &[f64],
         mv_weights: &[f64],
         mv_available: &[bool],
     ) -> DmcResult {
-        let saved_free = self.free_response_state.clone();
-        let saved_mvs = self.prev_mvs.clone();
-        let saved_raw_pvs = self.last_raw_pvs.clone();
-        let saved_dvs = self.prev_dv_values.clone();
-        let saved_stale = self.scans_since_pv_change.clone();
-
-        let res = self.next_move_with_availability(
+        let free_windup = vec![MvWindupStatus::Free; self.num_mv];
+        self.preview_move_with_windup(
             current_pvs,
             targets,
             current_mvs,
@@ -481,9 +583,51 @@ impl DmcController {
             cv_min,
             cv_max,
             cv_weights,
-            cv_alphas,
             mv_weights,
             mv_available,
+            &free_windup,
+        )
+    }
+
+    /// Non-destructive preview solve with per-MV directional windup clamps (`Free / High / Low / Both`).
+    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code)]
+    pub fn preview_move_with_windup(
+        &mut self,
+        current_pvs: &[f64],
+        targets: &[f64],
+        current_mvs: &[f64],
+        current_dvs: &[f64],
+        mv_targets: &[f64],
+        dynamic_min: &[f64],
+        dynamic_max: &[f64],
+        cv_min: &[f64],
+        cv_max: &[f64],
+        cv_weights: &[f64],
+        mv_weights: &[f64],
+        mv_available: &[bool],
+        mv_windup: &[MvWindupStatus],
+    ) -> DmcResult {
+        let saved_free = self.free_response_state.clone();
+        let saved_mvs = self.prev_mvs.clone();
+        let saved_raw_pvs = self.last_raw_pvs.clone();
+        let saved_dvs = self.prev_dv_values.clone();
+        let saved_stale = self.scans_since_pv_change.clone();
+
+        let res = self.next_move_with_windup(
+            current_pvs,
+            targets,
+            current_mvs,
+            current_dvs,
+            mv_targets,
+            dynamic_min,
+            dynamic_max,
+            cv_min,
+            cv_max,
+            cv_weights,
+            mv_weights,
+            mv_available,
+            mv_windup,
             false,
         );
 
@@ -495,6 +639,10 @@ impl DmcController {
         res
     }
 
+    /// Compute the next DMC control move with per-MV availability flags.
+    /// Any MV with `mv_available[i] == false` (e.g., not in Remote Cascade) is frozen at Δu = 0
+    /// in both Stage 1 (LP/QP) and Stage 2 (Dynamic QP) so active MVs compensate cleanly.
+    #[allow(clippy::too_many_arguments)]
     pub fn next_move_with_availability(
         &mut self,
         current_pvs: &[f64],
@@ -507,12 +655,50 @@ impl DmcController {
         cv_min: &[f64],          // CV lower limits
         cv_max: &[f64],          // CV upper limits
         cv_weights: &[f64],      // CV weights (dynamic from OPC UA)
-        cv_alphas: &[f64],       // CV alphas (dynamic from OPC UA)
         mv_weights: &[f64],      // MV move suppression weights (dynamic from OPC UA)
         mv_available: &[bool],   // Per-MV availability (true = RCAS active, false = frozen)
         commit: bool,
     ) -> DmcResult {
-        let n_delta_u = self.num_mv * self.m_horizon;
+        let free_windup = vec![MvWindupStatus::Free; self.num_mv];
+        self.next_move_with_windup(
+            current_pvs,
+            targets,
+            current_mvs,
+            current_dvs,
+            mv_targets,
+            dynamic_min,
+            dynamic_max,
+            cv_min,
+            cv_max,
+            cv_weights,
+            mv_weights,
+            mv_available,
+            &free_windup,
+            commit,
+        )
+    }
+
+    /// Compute the next DMC control move with per-MV availability AND directional anti-windup status
+    /// (`Free`, `High` = block upward moves only, `Low` = block downward moves only, `Both` = frozen).
+    #[allow(clippy::too_many_arguments)]
+    pub fn next_move_with_windup(
+        &mut self,
+        current_pvs: &[f64],
+        targets: &[f64],
+        current_mvs: &[f64],
+        current_dvs: &[f64],
+        mv_targets: &[f64],          // MV economic targets
+        dynamic_min: &[f64],         // MV lower limits
+        dynamic_max: &[f64],         // MV upper limits
+        cv_min: &[f64],              // CV lower limits
+        cv_max: &[f64],              // CV upper limits
+        cv_weights: &[f64],          // CV weights (dynamic from OPC UA)
+        mv_weights: &[f64],          // MV move suppression weights (dynamic from OPC UA)
+        mv_available: &[bool],       // Per-MV availability (true = RCAS active, false = frozen)
+        mv_windup: &[MvWindupStatus],// Per-MV directional anti-windup clamp
+        commit: bool,
+    ) -> DmcResult {
+        let n_delta_u = self.num_mv * self.n_blocks;
         let n_slack_hi = self.num_slack_hi;
         let n_slack_lo = self.num_slack_lo;
         let n_slack = n_slack_hi + n_slack_lo;
@@ -642,7 +828,7 @@ impl DmcController {
                 if !apply_update {
                     continue;
                 }
-                let kf = self.cv_bias_filters[cv_i];
+                let kf = self.cv_bias_filters[cv_i] * Self::robustness_bias_scale(self.robustness);
                 let filtered_err = kf * cv_bias[cv_i];
                 if self.cv_is_integrating[cv_i] {
                     for t in 0..self.p_horizon {
@@ -847,6 +1033,7 @@ impl DmcController {
             mv_low: &mv_lo_vec,
             mv_high: &mv_hi_vec,
             mv_available,
+            mv_windup,
             mv_max_ss_move: &self.mv_max_ss_moves,
             mv_lp_costs: &eff_mv_lp_costs,
             mv_quad_costs: &self.mv_lp_quad_costs,
@@ -935,17 +1122,12 @@ impl DmcController {
             }
         }
 
-        // Reference trajectory & raw error vector: e = ref_traj - free_response
+        // Raw tracking error vector: e = active_target - free_response
         let mut raw_error_vec = DVector::zeros(total_preds);
         for t in 0..self.p_horizon {
             for cv_i in 0..self.num_cv {
-                let alpha = cv_alphas.get(cv_i).copied().unwrap_or(0.0).clamp(0.0, 0.9999);
-                let current_deviation = active_targets[cv_i] - current_pvs[cv_i];
-                let decay_factor = alpha.powi((t + 1) as i32);
-                let reference_trajectory = active_targets[cv_i] - (current_deviation * decay_factor);
-
                 let idx = t * self.num_cv + cv_i;
-                raw_error_vec[idx] = reference_trajectory - free_response[idx];
+                raw_error_vec[idx] = active_targets[cv_i] - free_response[idx];
             }
         }
 
@@ -973,13 +1155,16 @@ impl DmcController {
             }
         }
 
-        // MV Move Suppression (R): 2 * r_live on ΔU diagonal
+        // MV Move Suppression (R): 2 * (r_live * robustness_r_scale / span_b) on ΔU_b diagonal
+        // (Exact integral of spreading move Δu_b evenly across block_spans[b] scans!)
+        let r_rob_scale = Self::robustness_r_scale(self.robustness);
         for mv_i in 0..self.num_mv {
             let base_weight = self.mv_base_move_weights[mv_i];
             let live_weight = mv_weights.get(mv_i).copied().unwrap_or(base_weight).max(0.0);
-            let diag_val = 2.0 * live_weight;
-            for step_k in 0..self.m_horizon {
-                let idx = (step_k * self.num_mv) + mv_i;
+            for b in 0..self.n_blocks {
+                let span_b = self.block_spans[b].max(1) as f64;
+                let diag_val = 2.0 * (live_weight * r_rob_scale) / span_b;
+                let idx = (b * self.num_mv) + mv_i;
                 p_du[(idx, idx)] += diag_val;
             }
         }
@@ -987,6 +1172,15 @@ impl DmcController {
         // MV Steady-State Target Guidance (from Stage 1 LP/QP)
         // Drives MVs smoothly toward Stage 1's rank-feasible, economically optimal steady-state targets.
         if has_economic_or_conflict && ss_res.solved {
+            let mut rem_span = vec![0.0_f64; self.n_blocks];
+            let mut acc_span = 0.0_f64;
+            for b in (0..self.n_blocks).rev() {
+                acc_span += self.block_spans[b].max(1) as f64;
+                rem_span[b] = acc_span;
+            }
+            let total_span = rem_span.first().copied().unwrap_or(1.0).max(1.0);
+            let span_norm = (self.m_horizon as f64) / total_span;
+
             for mv_i in 0..self.num_mv {
                 if !mv_available.get(mv_i).copied().unwrap_or(true) {
                     continue;
@@ -1006,28 +1200,28 @@ impl DmcController {
                     continue;
                 }
 
+                let w_eff_mv = econ_weight * span_norm;
                 let target_error = ss_res.mv_targets[mv_i] - current_mvs[mv_i];
 
-                for step_j in 0..self.m_horizon {
+                for step_j in 0..self.n_blocks {
                     let idx_j = (step_j * self.num_mv) + mv_i;
-                    let influence_count = (self.m_horizon - step_j) as f64;
-                    q_vec[idx_j] += -2.0 * econ_weight * target_error * influence_count;
+                    q_vec[idx_j] += -2.0 * w_eff_mv * target_error * rem_span[step_j];
                 }
 
-                for step_j in 0..self.m_horizon {
+                for step_j in 0..self.n_blocks {
                     let idx_j = (step_j * self.num_mv) + mv_i;
-                    for step_k in 0..self.m_horizon {
+                    for step_k in 0..self.n_blocks {
                         let idx_k = (step_k * self.num_mv) + mv_i;
-                        let shared_count = (self.m_horizon - usize::max(step_j, step_k)) as f64;
-                        p_du[(idx_j, idx_k)] += 2.0 * econ_weight * shared_count;
+                        let shared = rem_span[usize::max(step_j, step_k)];
+                        p_du[(idx_j, idx_k)] += 2.0 * w_eff_mv * shared;
                     }
                 }
             }
         }
 
         // Asymmetric Soft CV Slack Penalties: Separate ε+ (Dyn ECE High, Rank High) and ε- (Dyn ECE Low, Rank Low).
-        // Rank differentiation uses sorted unique ACTIVE rank tiers (so numbering by 5s/10s like 5,10,20,30,50
-        // keeps proper separation, and Rank 9999 / Dyn ECE >= 1e6 sides are cleanly excluded).
+        // Rank differentiation uses sorted unique ACTIVE rank tiers with full non-collapsing separation across
+        // ALL active tiers (fixes top-tier collapse on 5+ rank controllers like DC4 [5, 10, 20, 30, 40, 50]!).
         let active_rank_tiers: Vec<u32> = (0..self.num_cv)
             .flat_map(|i| {
                 let mut v = Vec::with_capacity(2);
@@ -1043,6 +1237,11 @@ impl DmcController {
             .into_iter()
             .collect();
         let max_tier = active_rank_tiers.len().saturating_sub(1);
+        let tier_ratio = if max_tier == 0 {
+            1.0
+        } else {
+            10.0_f64.powf(5.5 / (max_tier as f64)).clamp(12.0, 40.0)
+        };
 
         let mut slack_quad_hi = vec![0.0_f64; self.active_hi_cvs.len()];
         let mut slack_quad_lo = vec![0.0_f64; self.active_lo_cvs.len()];
@@ -1054,8 +1253,8 @@ impl DmcController {
             let tier_pos = active_rank_tiers
                 .binary_search(&self.cv_ranks_high[cv_i])
                 .unwrap_or(max_tier);
-            let tier_diff = max_tier.saturating_sub(tier_pos).min(4) as i32;
-            let scaled_w_hi = slack_weight * 10.0_f64.powi(tier_diff);
+            let tier_diff = max_tier.saturating_sub(tier_pos) as i32;
+            let scaled_w_hi = slack_weight * tier_ratio.powi(tier_diff);
             let ece_hi = eff_dyn_ece_hi[cv_i];
             let quad_hi = 2.0 * (scaled_w_hi / (ece_hi * ece_hi));
             let lin_hi = scaled_w_hi / ece_hi;
@@ -1069,8 +1268,8 @@ impl DmcController {
             let tier_pos = active_rank_tiers
                 .binary_search(&self.cv_ranks_low[cv_i])
                 .unwrap_or(max_tier);
-            let tier_diff = max_tier.saturating_sub(tier_pos).min(4) as i32;
-            let scaled_w_lo = slack_weight * 10.0_f64.powi(tier_diff);
+            let tier_diff = max_tier.saturating_sub(tier_pos) as i32;
+            let scaled_w_lo = slack_weight * tier_ratio.powi(tier_diff);
             let ece_lo = eff_dyn_ece_lo[cv_i];
             let quad_lo = 2.0 * (scaled_w_lo / (ece_lo * ece_lo));
             let lin_lo = scaled_w_lo / ece_lo;
@@ -1120,11 +1319,27 @@ impl DmcController {
         let p_dynamic_csc = CscMatrix::new(n_vars, n_vars, p_col_ptr, p_row_val, p_values);
         let q_slice = q_vec;
 
-        // --- 6. Build Stage 2 Constraint Bounds ---
-        let eff_rate_limits: Vec<f64> = (0..self.num_mv)
+        // --- 6. Build Stage 2 Constraint Bounds (Asymmetric MaxMove Up/Down + Directional Anti-Windup) ---
+        let eff_rate_up: Vec<f64> = (0..self.num_mv)
             .map(|mv_i| {
                 let available = mv_available.get(mv_i).copied().unwrap_or(true);
-                if available { self.mv_rate_limits[mv_i] } else { 0.0 }
+                let windup = mv_windup.get(mv_i).copied().unwrap_or(MvWindupStatus::Free);
+                if available && !windup.blocks_up() {
+                    self.mv_rate_up[mv_i]
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let eff_rate_down: Vec<f64> = (0..self.num_mv)
+            .map(|mv_i| {
+                let available = mv_available.get(mv_i).copied().unwrap_or(true);
+                let windup = mv_windup.get(mv_i).copied().unwrap_or(MvWindupStatus::Free);
+                if available && !windup.blocks_down() {
+                    self.mv_rate_down[mv_i]
+                } else {
+                    0.0
+                }
             })
             .collect();
 
@@ -1134,33 +1349,40 @@ impl DmcController {
         let total_constraint_rows = mv_constraints + soft_cv_constraints + slack_nn_constraints;
         let mut b_constraints = Vec::with_capacity(total_constraint_rows);
 
-        // Block 1 & 2: MV Rate Limits
-        for _ in 0..2 {
-            for _step in 0..self.m_horizon {
-                for mv_i in 0..self.num_mv {
-                    b_constraints.push(eff_rate_limits[mv_i]);
-                }
+        // Block 1: MV Upward Rate Limits (+ΔU_b <= span_b * MaxMoveUp; 0 when Windup High/Both)
+        for b in 0..self.n_blocks {
+            let span_b = self.block_spans[b].max(1) as f64;
+            for mv_i in 0..self.num_mv {
+                b_constraints.push(eff_rate_up[mv_i] * span_b);
             }
         }
 
-        // Block 3: MV Absolute Upper Limits (with ramp-back relaxation if currently above high)
-        for step in 0..self.m_horizon {
-            let max_reach = (step + 1) as f64;
+        // Block 2: MV Downward Rate Limits (-ΔU_b <= span_b * MaxMoveDown; 0 when Windup Low/Both)
+        for b in 0..self.n_blocks {
+            let span_b = self.block_spans[b].max(1) as f64;
+            for mv_i in 0..self.num_mv {
+                b_constraints.push(eff_rate_down[mv_i] * span_b);
+            }
+        }
+
+        // Block 3: MV Absolute Upper Limits (with ramp-back relaxation using downward rate if currently above high)
+        for b in 0..self.n_blocks {
+            let max_reach = (self.move_times[b] + self.block_spans[b]) as f64;
             for mv_i in 0..self.num_mv {
                 let (_, hi) = sanitized_mv_bounds[mv_i];
                 let dist_to_high = hi - current_mvs[mv_i];
-                let min_feasible = -(max_reach * eff_rate_limits[mv_i]);
+                let min_feasible = -(max_reach * eff_rate_down[mv_i]);
                 b_constraints.push(dist_to_high.max(min_feasible));
             }
         }
 
-        // Block 4: MV Absolute Lower Limits (with ramp-back relaxation if currently below low)
-        for step in 0..self.m_horizon {
-            let max_reach = (step + 1) as f64;
+        // Block 4: MV Absolute Lower Limits (with ramp-back relaxation using upward rate if currently below low)
+        for b in 0..self.n_blocks {
+            let max_reach = (self.move_times[b] + self.block_spans[b]) as f64;
             for mv_i in 0..self.num_mv {
                 let (lo, _) = sanitized_mv_bounds[mv_i];
                 let dist_to_low = current_mvs[mv_i] - lo;
-                let min_feasible = -(max_reach * eff_rate_limits[mv_i]);
+                let min_feasible = -(max_reach * eff_rate_up[mv_i]);
                 b_constraints.push(dist_to_low.max(min_feasible));
             }
         }
@@ -1227,7 +1449,7 @@ impl DmcController {
                 println!("   ❌ Solver initialization failed: {:?}", e);
                 return DmcResult {
                     next_move: vec![0.0; self.num_mv],
-                    future_plan: vec![0.0; n_delta_u],
+                    future_plan: vec![0.0; self.plan_horizon * self.num_mv],
                     predicted_pvs: open_loop_pvs_eu.clone(),
                     open_loop_pvs: open_loop_pvs_eu,
                     status: SolverStatus::Unsolved,
@@ -1253,10 +1475,17 @@ impl DmcController {
                     log::debug!("Soft Constraint Violation: max slack = {:.4}", max_slack);
                 }
 
-                // Apply per-MV move deadband (`min_move`) to prevent tiny valve-dither moves
+                // Apply directional anti-windup safety clamp (eliminates ~1e-9 solver noise) and `min_move` deadband
                 let next_move: Vec<f64> = (0..self.num_mv)
                     .map(|i| {
-                        let du = delta_u[i];
+                        let mut du = delta_u[i];
+                        let w = mv_windup.get(i).copied().unwrap_or(MvWindupStatus::Free);
+                        if w.blocks_up() {
+                            du = du.min(0.0);
+                        }
+                        if w.blocks_down() {
+                            du = du.max(0.0);
+                        }
                         let db = self.mv_min_moves[i];
                         if db > 0.0 && du.abs() < db { 0.0 } else { du }
                     })
@@ -1303,9 +1532,28 @@ impl DmcController {
                     self.prev_dv_values = None;
                 }
 
+                // Expand blocked Δu_b back into a per-scan MV delta trajectory over `plan_horizon`
+                // so trends, OPC UA `FuturePlan`, and total move sums match the exact physical ramp!
+                let mut expanded_plan = vec![0.0_f64; self.plan_horizon * self.num_mv];
+                for b in 0..self.n_blocks {
+                    let t_b = self.move_times[b];
+                    let span_b = self.block_spans[b].max(1);
+                    let denom = span_b as f64;
+                    for s in 0..span_b {
+                        let scan = t_b + s;
+                        if scan >= self.plan_horizon {
+                            break;
+                        }
+                        for mv_i in 0..self.num_mv {
+                            expanded_plan[scan * self.num_mv + mv_i] =
+                                delta_u[b * self.num_mv + mv_i] / denom;
+                        }
+                    }
+                }
+
                 DmcResult {
                     next_move,
-                    future_plan: delta_u,
+                    future_plan: expanded_plan,
                     predicted_pvs: predicted_pvs_eu,
                     open_loop_pvs: open_loop_pvs_eu,
                     status: solver.solution.status.clone(),
@@ -1324,7 +1572,7 @@ impl DmcController {
 
                 DmcResult {
                     next_move: vec![0.0; self.num_mv],
-                    future_plan: vec![0.0; n_delta_u],
+                    future_plan: vec![0.0; self.plan_horizon * self.num_mv],
                     predicted_pvs: open_loop_pvs_eu.clone(),
                     open_loop_pvs: open_loop_pvs_eu,
                     status,
