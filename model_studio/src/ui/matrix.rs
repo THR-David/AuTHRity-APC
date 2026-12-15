@@ -6,7 +6,8 @@
 //   • Non-destructive Curve Workbench modal (Time Shift, Gain Scale, Target K, Fit FOPDT, Smooth, Flatten Tail, Pure Ramp)
 //   • Ramp badges & rate readout (EU/min) for Integrating CVs + Collapsible RGA Diagnostics
 
-use crate::model::{apply_curve_ops, CurveOp, CurveOpStep, ModelKind};
+use crate::icons::Icon;
+use crate::model::{apply_curve_ops, CurveOp, CurveOpStep, ModelKind, StudioModel};
 use crate::project::{StudioController, StudioProject};
 use crate::sysid::fit_fopdt_to_step_curve;
 use crate::theme::ThemeTokens;
@@ -26,9 +27,16 @@ pub struct MatrixTabState {
     pub scale_by_typical_move: bool,
     pub shared_column_y: bool,
     pub show_diagnostics: bool,
+    pub show_properties: bool,
     pub selected_cell: Option<(usize, usize, bool)>, // (cv_idx, input_idx, is_dv)
     pub workbench_open: bool,
     pub clipboard: Option<CurveClipboard>,
+    // Sub-matrix RGA explorer selections (empty = all)
+    pub rga_sel_cvs: Vec<bool>,
+    pub rga_sel_mvs: Vec<bool>,
+    // Controller-vs-Controller overlay & tuning diff
+    pub compare_controller: Option<usize>,
+    pub show_diff_drawer: bool,
 }
 
 impl Default for MatrixTabState {
@@ -38,9 +46,14 @@ impl Default for MatrixTabState {
             scale_by_typical_move: true,
             shared_column_y: true,
             show_diagnostics: false,
+            show_properties: false,
             selected_cell: None,
             workbench_open: false,
             clipboard: None,
+            rga_sel_cvs: Vec::new(),
+            rga_sel_mvs: Vec::new(),
+            compare_controller: None,
+            show_diff_drawer: false,
         }
     }
 }
@@ -65,7 +78,37 @@ pub fn show(
 ) {
     project.sync_all();
     let ds_count = project.datasets.len();
+    let active_ci = project.active_controller_idx();
+    let siblings: Vec<(usize, String)> = project
+        .controllers
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != active_ci)
+        .map(|(i, c)| (i, c.master.name.clone()))
+        .collect();
+    if let Some(cmp_i) = state.compare_controller {
+        if cmp_i == active_ci || cmp_i >= project.controllers.len() {
+            state.compare_controller = None;
+        }
+    }
+    let ref_model: Option<StudioModel> = state
+        .compare_controller
+        .and_then(|i| project.controllers.get(i))
+        .map(|c| c.master.clone());
+
     let ctrl = project.ctrl_mut();
+
+    // Keep RGA sub-matrix checkbox vectors synchronized to current controller dimensions
+    if state.rga_sel_cvs.len() != ctrl.master.cvs.len() {
+        state.rga_sel_cvs = vec![true; ctrl.master.cvs.len()];
+    }
+    if state.rga_sel_mvs.len() != ctrl.master.mvs.len() {
+        state.rga_sel_mvs = vec![true; ctrl.master.mvs.len()];
+    }
+
+    let diff_summary = ref_model
+        .as_ref()
+        .map(|rm| ctrl.master.diff_against(rm));
 
     let mv_curves = ctrl.master.active_mv_curves();
     let dv_curves = ctrl.master.active_dv_curves();
@@ -139,6 +182,19 @@ pub fn show(
             for &v in curve {
                 peak = peak.max((v * mult).abs());
             }
+            if let Some(rm) = &ref_model {
+                if let Some((rcurve, _)) = rm.lookup_resampled_curve_by_name(
+                    &ctrl.master.cvs[cv_i].name,
+                    &r.name,
+                    r.is_dv,
+                    ts,
+                    p_horizon,
+                ) {
+                    for &v in &rcurve {
+                        peak = peak.max((v * mult).abs());
+                    }
+                }
+            }
         }
         col_y_max[cv_i] = if peak > 1e-9 { peak * 1.12 } else { 1.0 };
     }
@@ -197,6 +253,27 @@ pub fn show(
                 .on_hover_text("Give every plot in an Output column the same symmetric ±Y scale so dominant gains stand out");
             if !ctrl.master.dvs.is_empty() {
                 ui.checkbox(&mut state.hide_dvs, "Hide DVs");
+            }
+            if !siblings.is_empty() {
+                ui.separator();
+                ui.label(RichText::new("Compare vs:").small().strong().color(tokens.warn));
+                let sel_label = state
+                    .compare_controller
+                    .and_then(|ci| siblings.iter().find(|(i, _)| *i == ci).map(|(_, n)| n.as_str()))
+                    .unwrap_or("None");
+                egui::ComboBox::from_id_salt("matrix_compare_ctrl_cb")
+                    .width(140.0)
+                    .selected_text(sel_label)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut state.compare_controller, None, "None");
+                        for (ci, name) in &siblings {
+                            ui.selectable_value(&mut state.compare_controller, Some(*ci), name);
+                        }
+                    });
+                if let Some(diff) = &diff_summary {
+                    let lbl = format!("Diff ({})", diff.total_changes());
+                    tokens.toggle_button(ui, &mut state.show_diff_drawer, &lbl, tokens.warn);
+                }
             }
             ui.separator();
             ui.label(
@@ -423,28 +500,61 @@ pub fn show(
                                                 } else {
                                                     String::new()
                                                 };
+                                                let ref_curve_opt = ref_model.as_ref().and_then(|rm| {
+                                                    rm.lookup_resampled_curve_by_name(
+                                                        &ctrl.master.cvs[cv_i].name,
+                                                        &r.name,
+                                                        r.is_dv,
+                                                        ts,
+                                                        p_horizon,
+                                                    )
+                                                });
+                                                let ref_delta_note = ref_curve_opt.as_ref().map(|(rc, rint)| {
+                                                    let rk = StudioModel::steady_or_ramp_gain(rc, ts, *rint);
+                                                    let ak = StudioModel::steady_or_ramp_gain(curve, ts, is_int);
+                                                    (rk, ak - rk)
+                                                });
+                                                let ref_hover_extra = match (&ref_model, ref_delta_note) {
+                                                    (Some(rm), Some((rk, dk))) => format!(
+                                                        "\nRef ({}) K = {:+.4}  (dK = {:+.4})",
+                                                        rm.name, rk, dk
+                                                    ),
+                                                    _ => String::new(),
+                                                };
                                                 let hover = if is_int {
                                                     format!(
-                                                        "{} <- {} [RAMP]\nSource: {}\nUnit ramp rate = {:+.5} {}/min{}\nRight-click for Curve Workbench",
+                                                        "{} <- {} [RAMP]\nSource: {}\nUnit ramp rate = {:+.5} {}/min{}{}\nRight-click for Curve Workbench",
                                                         ctrl.master.cvs[cv_i].name,
                                                         r.name,
                                                         prov,
                                                         curve_tail_ramp_rate_per_min(curve, ts),
                                                         ctrl.master.cvs[cv_i].units,
-                                                        ops_summary
+                                                        ops_summary,
+                                                        ref_hover_extra
                                                     )
                                                 } else {
                                                     format!(
-                                                        "{} <- {}\nSource: {}\nUnit gain K = {:+.4}{}\nRight-click for Curve Workbench",
+                                                        "{} <- {}\nSource: {}\nUnit gain K = {:+.4}{}{}\nRight-click for Curve Workbench",
                                                         ctrl.master.cvs[cv_i].name,
                                                         r.name,
                                                         prov,
                                                         curve.last().copied().unwrap_or(0.0),
-                                                        ops_summary
+                                                        ops_summary,
+                                                        ref_hover_extra
                                                     )
                                                 };
                                                 ui.label(RichText::new(val_lbl).small().strong().color(line_col))
                                                     .on_hover_text(hover);
+                                                if let Some((_, dk)) = ref_delta_note {
+                                                    if dk.abs() > 1e-4 {
+                                                        ui.label(
+                                                            RichText::new(format!("d{:+.2}", dk * mult))
+                                                                .size(9.5)
+                                                                .strong()
+                                                                .color(tokens.warn),
+                                                        );
+                                                    }
+                                                }
 
                                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                     if ui
@@ -484,6 +594,25 @@ pub fn show(
                                                 .map(|(t, &v)| [(((t + 1) as f64) * ts) / 60.0, v * mult])
                                                 .collect();
 
+                                            let ref_overlay_pts: Option<PlotPoints> =
+                                                ref_model.as_ref().and_then(|rm| {
+                                                    rm.lookup_resampled_curve_by_name(
+                                                        &ctrl.master.cvs[cv_i].name,
+                                                        &r.name,
+                                                        r.is_dv,
+                                                        ts,
+                                                        p_horizon,
+                                                    )
+                                                    .map(|(rc, _)| {
+                                                        rc.iter()
+                                                            .enumerate()
+                                                            .map(|(t, &v)| {
+                                                                [(((t + 1) as f64) * ts) / 60.0, v * mult]
+                                                            })
+                                                            .collect()
+                                                    })
+                                                });
+
                                             let plot_resp = crate::ui::configure_plot(
                                                 Plot::new(("cell_plot", r.is_dv, cv_i, r.idx))
                                                     .height(cell_h)
@@ -499,6 +628,15 @@ pub fn show(
                                                         .style(LineStyle::dotted_dense())
                                                         .width(1.0),
                                                 );
+                                                if let Some(rpts) = ref_overlay_pts {
+                                                    plot_ui.line(
+                                                        Line::new(rpts)
+                                                            .color(tokens.warn.gamma_multiply(0.85))
+                                                            .style(LineStyle::dashed_dense())
+                                                            .width(1.5)
+                                                            .name("Reference"),
+                                                    );
+                                                }
                                                 plot_ui.line(
                                                     Line::new(pts)
                                                         .color(line_col)
@@ -586,78 +724,402 @@ pub fn show(
                 });
         });
 
-        // --- 2. Collapsible Build Diagnostics: Steady-State Gain / Ramp Matrix & RGA ---
+        // --- 2. Collapsible Build Diagnostics: Scaled Non-Square RGA & Sub-Matrix Collinearity Explorer ---
         ui.add_space(10.0);
-        let (g, rga_opt, cond_opt) = ctrl.master.steady_state_gain_and_rga();
+        let full_rga = ctrl.master.analyze_full_rga();
         tokens.card_block(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let arrow = if state.show_diagnostics { "v" } else { ">" };
                 if ui
                     .button(
-                        RichText::new(format!("{} Build Diagnostics: Steady-State Gain & RGA", arrow))
-                            .strong()
-                            .color(tokens.warn),
+                        RichText::new(format!(
+                            "{} Build Diagnostics: Scaled Non-Square RGA & Collinearity Explorer",
+                            arrow
+                        ))
+                        .strong()
+                        .color(tokens.warn),
                     )
                     .clicked()
                 {
                     state.show_diagnostics = !state.show_diagnostics;
                 }
-                if let Some(cond) = cond_opt {
-                    let cond_color = if cond < 10.0 {
+                if let Some(full) = &full_rga {
+                    let cond_color = if full.cond_scaled < 10.0 {
                         tokens.ok
-                    } else if cond < 50.0 {
+                    } else if full.cond_scaled < 25.0 {
                         tokens.warn
                     } else {
                         tokens.danger
                     };
-                    tokens.kpi_pill(ui, "COND κ(G)", &format!("{:.2}", cond), cond_color);
+                    let rga_color = if full.max_abs_rga < 3.0 {
+                        tokens.ok
+                    } else if full.max_abs_rga < 8.0 {
+                        tokens.warn
+                    } else {
+                        tokens.danger
+                    };
+                    let cond_lbl = if full.cond_scaled.is_finite() {
+                        format!("{:.2}", full.cond_scaled)
+                    } else {
+                        "INF".to_string()
+                    };
+                    tokens.kpi_pill(ui, "SCALED κ(Gs)", &cond_lbl, cond_color);
+                    tokens.kpi_pill(ui, "MAX |RGA|", &format!("{:.2}", full.max_abs_rga), rga_color);
                 }
             });
 
             if state.show_diagnostics {
                 ui.add_space(6.0);
-                if let Some(rga) = rga_opt {
+                // Auto-detected hot 2×2 collinearity blocks
+                let hot_blocks = ctrl.master.worst_collinear_2x2_blocks(6);
+                if !hot_blocks.is_empty() {
                     ui.label(
-                        RichText::new("Relative Gain Array (RGA = G ∘ (G⁻¹)ᵀ):")
-                            .small()
-                            .color(tokens.text_muted),
+                        RichText::new("HIGH-COLLINEARITY 2×2 SUB-MATRICES (CLICK TO INSPECT)")
+                            .size(10.5)
+                            .strong()
+                            .color(tokens.warn),
                     );
-                    egui::Grid::new("rga_grid").striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
-                        ui.label("");
-                        for mv in &ctrl.master.mvs {
-                            ui.label(RichText::new(&mv.name).strong().color(tokens.info));
-                        }
-                        ui.end_row();
-                        for (i, cv) in ctrl.master.cvs.iter().enumerate() {
-                            let lbl = if cv.is_integrating {
-                                format!("{} [RAMP]", cv.name)
+                    ui.add_space(3.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for &(c1, c2, m1, m2, cond, max_rga) in &hot_blocks {
+                            let badge_col = if max_rga >= 5.0 || cond >= 20.0 {
+                                tokens.danger
                             } else {
-                                cv.name.clone()
+                                tokens.warn
                             };
-                            ui.label(RichText::new(lbl).strong().color(tokens.text_primary));
-                            for j in 0..ctrl.master.mvs.len() {
-                                let v = rga[(i, j)];
-                                let col = if v < 0.0 || v.abs() > 5.0 {
-                                    tokens.danger
-                                } else if (v - 1.0).abs() < 0.3 {
-                                    tokens.ok
-                                } else {
-                                    tokens.text_secondary
-                                };
-                                ui.label(RichText::new(format!("{:+.3} (G={:+.3})", v, g[(i, j)])).color(col));
+                            let lbl = format!(
+                                "{{{}, {}}} × {{{}, {}}}  |  |RGA|={:.2}  κ={:.1}",
+                                ctrl.master.cvs[c1].name,
+                                ctrl.master.cvs[c2].name,
+                                ctrl.master.mvs[m1].name,
+                                ctrl.master.mvs[m2].name,
+                                max_rga,
+                                cond
+                            );
+                            if ui
+                                .button(RichText::new(lbl).size(11.0).color(badge_col))
+                                .on_hover_text("Select this 2×2 block in the Sub-Matrix RGA Explorer below")
+                                .clicked()
+                            {
+                                state.rga_sel_cvs.fill(false);
+                                state.rga_sel_mvs.fill(false);
+                                state.rga_sel_cvs[c1] = true;
+                                state.rga_sel_cvs[c2] = true;
+                                state.rga_sel_mvs[m1] = true;
+                                state.rga_sel_mvs[m2] = true;
                             }
-                            ui.end_row();
                         }
                     });
+                    ui.add_space(6.0);
+                }
+
+                // Sub-matrix selector checkboxes
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Sub-Matrix Selection:").small().strong().color(tokens.text_secondary));
+                    if ui.small_button("All").clicked() {
+                        state.rga_sel_cvs.fill(true);
+                        state.rga_sel_mvs.fill(true);
+                    }
+                    if ui
+                        .small_button("Active Ranked CVs")
+                        .on_hover_text("Select all CVs that have at least one active High/Low priority rank")
+                        .clicked()
+                    {
+                        for (i, cv) in ctrl.master.cvs.iter().enumerate() {
+                            state.rga_sel_cvs[i] =
+                                authrity_apc_engine::steady_state::is_limit_active(cv.rank, cv.ece_high)
+                                    || authrity_apc_engine::steady_state::is_limit_active(cv.rank_low, cv.ece_low);
+                        }
+                        state.rga_sel_mvs.fill(true);
+                    }
+                    if ui.small_button("Clear").clicked() {
+                        state.rga_sel_cvs.fill(false);
+                        state.rga_sel_mvs.fill(false);
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("CVs:").small().strong().color(tokens.ok));
+                    for (i, cv) in ctrl.master.cvs.iter().enumerate() {
+                        ui.checkbox(&mut state.rga_sel_cvs[i], &cv.name);
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("MVs:").small().strong().color(tokens.info));
+                    for (j, mv) in ctrl.master.mvs.iter().enumerate() {
+                        ui.checkbox(&mut state.rga_sel_mvs[j], &mv.name);
+                    }
+                });
+
+                let sel_cvs: Vec<usize> = state
+                    .rga_sel_cvs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &on)| on.then_some(i))
+                    .collect();
+                let sel_mvs: Vec<usize> = state
+                    .rga_sel_mvs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(j, &on)| on.then_some(j))
+                    .collect();
+
+                ui.add_space(6.0);
+                if let Some(sub) = ctrl.master.analyze_rga_submatrix(&sel_cvs, &sel_mvs) {
+                    let mode_tag = if sub.is_square {
+                        format!("Square {}×{} RGA = Gs ∘ (Gs⁻¹)ᵀ", sub.cv_indices.len(), sub.mv_indices.len())
+                    } else {
+                        format!(
+                            "Non-Square {}×{} RGA = Gs ∘ (Gs⁺)ᵀ (Scaled by MV TypicalMove / CV Span)",
+                            sub.cv_indices.len(),
+                            sub.mv_indices.len()
+                        )
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(mode_tag).small().strong().color(tokens.text_secondary));
+                        let sv_str: Vec<String> = sub
+                            .singular_values
+                            .iter()
+                            .map(|s| format!("{:.3}", s))
+                            .collect();
+                        ui.label(
+                            RichText::new(format!(
+                                "  |  Scaled κ={:.2}  (Raw κ={:.1})  |  RGA#={:.2}  |  σ = [{}]",
+                                sub.cond_scaled.min(9999.0),
+                                sub.cond_raw.min(9999.0),
+                                sub.rga_number,
+                                sv_str.join(", ")
+                            ))
+                            .small()
+                            .monospace()
+                            .color(tokens.text_muted),
+                        );
+                    });
+
+                    // Engineering verdict
+                    let (verdict, v_col) = if !sub.cond_scaled.is_finite() || sub.max_abs_rga > 10.0 || sub.cond_scaled > 30.0 {
+                        (
+                            "SEVERE COLLINEARITY / ILL-CONDITIONED — high sensitivity to small gain errors; inspect gain ratios or decouple via Curve Workbench.",
+                            tokens.danger,
+                        )
+                    } else if sub.max_abs_rga > 4.0 || sub.cond_scaled > 12.0 {
+                        (
+                            "MODERATE INTERACTION — check gain signs & relative magnitudes before tightening CV ranks.",
+                            tokens.warn,
+                        )
+                    } else {
+                        (
+                            "WELL-CONDITIONED — healthy multivariable decoupling across selected CVs and MVs.",
+                            tokens.ok,
+                        )
+                    };
+                    ui.label(RichText::new(verdict).small().strong().color(v_col));
+                    ui.add_space(4.0);
+
+                    egui::Grid::new("rga_grid")
+                        .striped(true)
+                        .spacing([14.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label("");
+                            for &mj in &sub.mv_indices {
+                                ui.label(RichText::new(&ctrl.master.mvs[mj].name).strong().color(tokens.info));
+                            }
+                            ui.label(RichText::new("Row Sum").small().strong().color(tokens.text_muted));
+                            ui.end_row();
+
+                            for (ri, &ci) in sub.cv_indices.iter().enumerate() {
+                                let cv = &ctrl.master.cvs[ci];
+                                let lbl = if cv.is_integrating {
+                                    format!("{} [RAMP]", cv.name)
+                                } else {
+                                    cv.name.clone()
+                                };
+                                ui.label(RichText::new(lbl).strong().color(tokens.text_primary));
+                                let mut row_sum = 0.0;
+                                for cj in 0..sub.mv_indices.len() {
+                                    let v = sub.rga[(ri, cj)];
+                                    row_sum += v;
+                                    let col = if v < -0.05 || v.abs() > 5.0 {
+                                        tokens.danger
+                                    } else if (v - 1.0).abs() < 0.3 {
+                                        tokens.ok
+                                    } else {
+                                        tokens.text_secondary
+                                    };
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{:+.3}  (Gs={:+.2})",
+                                            v,
+                                            sub.g_scaled[(ri, cj)]
+                                        ))
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(col),
+                                    )
+                                    .on_hover_text(format!(
+                                        "Raw Gain G = {:+.4}\nScaled Gain Gs = {:+.4}\nRGA λ = {:+.4}",
+                                        sub.g_raw[(ri, cj)],
+                                        sub.g_scaled[(ri, cj)],
+                                        v
+                                    ));
+                                }
+                                ui.label(
+                                    RichText::new(format!("{:.3}", row_sum))
+                                        .small()
+                                        .monospace()
+                                        .color(tokens.text_muted),
+                                );
+                                ui.end_row();
+                            }
+
+                            ui.label(RichText::new("Col Sum").small().strong().color(tokens.text_muted));
+                            for cj in 0..sub.mv_indices.len() {
+                                let col_sum: f64 = (0..sub.cv_indices.len())
+                                    .map(|ri| sub.rga[(ri, cj)])
+                                    .sum();
+                                ui.label(
+                                    RichText::new(format!("{:.3}", col_sum))
+                                        .small()
+                                        .monospace()
+                                        .color(tokens.text_muted),
+                                );
+                            }
+                            ui.label("");
+                            ui.end_row();
+                        });
                 } else {
                     ui.label(
-                        RichText::new("RGA requires a square, invertible CV × MV gain matrix.")
+                        RichText::new("Select at least 1 CV and 1 MV above to compute Scaled RGA.")
                             .small()
                             .color(tokens.text_muted),
                     );
                 }
             }
         });
+
+        // --- 3. Controller-vs-Controller Diff Drawer (when a reference sibling is selected) ---
+        if let (Some(rm), Some(diff)) = (&ref_model, &diff_summary) {
+            if state.show_diff_drawer {
+                ui.add_space(10.0);
+                tokens.card_block(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        tokens.section_micro_label(
+                            ui,
+                            &format!(
+                                "Controller Comparison: {} (Active)  vs.  {} (Reference)",
+                                ctrl.master.name, rm.name
+                            ),
+                            tokens.warn,
+                        );
+                        tokens.kpi_pill(ui, "GAIN DIFFS", &diff.gain_diffs.len().to_string(), tokens.info);
+                        tokens.kpi_pill(ui, "TUNING DIFFS", &diff.tuning_diffs.len().to_string(), tokens.warn);
+                    });
+
+                    // Added / Removed tags summary
+                    if !diff.added_cvs.is_empty()
+                        || !diff.removed_cvs.is_empty()
+                        || !diff.added_mvs.is_empty()
+                        || !diff.removed_mvs.is_empty()
+                        || !diff.added_dvs.is_empty()
+                        || !diff.removed_dvs.is_empty()
+                    {
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if !diff.added_cvs.is_empty() {
+                                ui.label(RichText::new(format!("+CVs: {}", diff.added_cvs.join(", "))).small().color(tokens.ok));
+                            }
+                            if !diff.removed_cvs.is_empty() {
+                                ui.label(RichText::new(format!("-CVs: {}", diff.removed_cvs.join(", "))).small().color(tokens.danger));
+                            }
+                            if !diff.added_mvs.is_empty() {
+                                ui.label(RichText::new(format!("+MVs: {}", diff.added_mvs.join(", "))).small().color(tokens.ok));
+                            }
+                            if !diff.removed_mvs.is_empty() {
+                                ui.label(RichText::new(format!("-MVs: {}", diff.removed_mvs.join(", "))).small().color(tokens.danger));
+                            }
+                            if !diff.added_dvs.is_empty() {
+                                ui.label(RichText::new(format!("+DVs: {}", diff.added_dvs.join(", "))).small().color(tokens.ok));
+                            }
+                            if !diff.removed_dvs.is_empty() {
+                                ui.label(RichText::new(format!("-DVs: {}", diff.removed_dvs.join(", "))).small().color(tokens.danger));
+                            }
+                        });
+                    }
+
+                    if diff.total_changes() == 0 {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("No differences detected — both controllers have identical variables, gains, and tuning.")
+                                .small()
+                                .color(tokens.ok),
+                        );
+                    } else {
+                        ui.add_space(6.0);
+                        ui.columns(2, |cols| {
+                            cols[0].label(
+                                RichText::new(format!("STEADY-STATE GAIN DIFFERENCES ({})", diff.gain_diffs.len()))
+                                    .size(10.5)
+                                    .strong()
+                                    .color(tokens.info),
+                            );
+                            if diff.gain_diffs.is_empty() {
+                                cols[0].label(RichText::new("All shared curve gains match.").small().color(tokens.text_muted));
+                            } else {
+                                egui::Grid::new("ctrl_gain_diff_grid")
+                                    .striped(true)
+                                    .spacing([10.0, 3.0])
+                                    .show(&mut cols[0], |ui| {
+                                        for h in ["CV", "Input", "Active K", "Ref K", "Delta"] {
+                                            ui.label(RichText::new(h).small().strong().color(tokens.text_secondary));
+                                        }
+                                        ui.end_row();
+                                        for row in &diff.gain_diffs {
+                                            ui.label(RichText::new(&row.cv_name).small().strong());
+                                            let in_lbl = if row.is_dv {
+                                                format!("{} [DV]", row.input_name)
+                                            } else {
+                                                row.input_name.clone()
+                                            };
+                                            ui.label(RichText::new(in_lbl).small().color(tokens.info));
+                                            ui.label(RichText::new(format!("{:+.4}", row.active_k)).small().monospace());
+                                            ui.label(RichText::new(format!("{:+.4}", row.ref_k)).small().monospace().color(tokens.text_muted));
+                                            let d_col = if row.delta_k > 0.0 { tokens.ok } else { tokens.danger };
+                                            ui.label(RichText::new(format!("{:+.4}", row.delta_k)).small().monospace().strong().color(d_col));
+                                            ui.end_row();
+                                        }
+                                    });
+                            }
+
+                            cols[1].label(
+                                RichText::new(format!("TUNING & LIMIT DIFFERENCES ({})", diff.tuning_diffs.len()))
+                                    .size(10.5)
+                                    .strong()
+                                    .color(tokens.warn),
+                            );
+                            if diff.tuning_diffs.is_empty() {
+                                cols[1].label(RichText::new("All shared tuning & limits match.").small().color(tokens.text_muted));
+                            } else {
+                                egui::Grid::new("ctrl_tuning_diff_grid")
+                                    .striped(true)
+                                    .spacing([10.0, 3.0])
+                                    .show(&mut cols[1], |ui| {
+                                        for h in ["Variable", "Parameter", "Active", "Reference"] {
+                                            ui.label(RichText::new(h).small().strong().color(tokens.text_secondary));
+                                        }
+                                        ui.end_row();
+                                        for row in &diff.tuning_diffs {
+                                            ui.label(RichText::new(format!("{} ({})", row.variable, row.role)).small().strong());
+                                            ui.label(RichText::new(&row.parameter).small().color(tokens.text_secondary));
+                                            ui.label(RichText::new(&row.active_val).small().monospace().strong().color(tokens.warn));
+                                            ui.label(RichText::new(&row.ref_val).small().monospace().color(tokens.text_muted));
+                                            ui.end_row();
+                                        }
+                                    });
+                            }
+                        });
+                    }
+                });
+            }
+        }
     });
 
     // Execute deferred context-menu action cleanly
@@ -771,6 +1233,345 @@ pub fn show(
             state.workbench_open = false;
         }
     }
+
+    // --- 4. Floating Master Model Properties Modal (Reorder Independents & Dependents) ---
+    if state.show_properties {
+        show_properties_modal(ui.ctx(), ctrl, state, tokens);
+    }
+}
+
+fn show_properties_modal(
+    ctx: &egui::Context,
+    ctrl: &mut StudioController,
+    state: &mut MatrixTabState,
+    tokens: &ThemeTokens,
+) {
+    let mut open = state.show_properties;
+    let mut close_clicked = false;
+    let mut mv_move: Option<(usize, usize)> = None;
+    let mut dv_move: Option<(usize, usize)> = None;
+    let mut cv_move: Option<(usize, usize)> = None;
+    let mut sort_mvs_az = false;
+    let mut sort_dvs_az = false;
+    let mut sort_cvs_az = false;
+    let mut sort_cvs_rank = false;
+
+    egui::Window::new(format!("Model Properties — {}", ctrl.master.name))
+        .id(egui::Id::new("master_model_properties_modal"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_width(760.0)
+        .min_width(640.0)
+        .default_height(480.0)
+        .show(ctx, |ui| {
+            ui.label(
+                RichText::new("Reorder Independents (Matrix Rows) and Dependents (Matrix Columns). Curves, metadata, provenance, and Steady-State measurements stay synchronized.")
+                    .small()
+                    .color(tokens.text_muted),
+            );
+            ui.add_space(6.0);
+
+            ui.columns(2, |cols| {
+                // --- LEFT COLUMN: INDEPENDENTS (MVs + DVs) ---
+                cols[0].vertical(|ui| {
+                    tokens.subcard_block(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            tokens.section_micro_label(
+                                ui,
+                                &format!("Manipulated Variables — MVs ({})", ctrl.master.mvs.len()),
+                                tokens.info,
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ctrl.master.mvs.len() > 1 && ui.small_button("Sort A-Z").clicked() {
+                                    sort_mvs_az = true;
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        let n_mv = ctrl.master.mvs.len();
+                        egui::ScrollArea::vertical()
+                            .id_salt("props_mvs_scroll")
+                            .max_height(185.0)
+                            .show(ui, |ui| {
+                                egui::Grid::new("props_mvs_grid")
+                                    .striped(true)
+                                    .spacing([6.0, 3.0])
+                                    .show(ui, |ui| {
+                                        for (j, mv) in ctrl.master.mvs.iter().enumerate() {
+                                            ui.label(RichText::new(format!("{}.", j + 1)).small().monospace().color(tokens.text_muted));
+                                            ui.label(RichText::new(&mv.name).strong().color(tokens.info));
+                                            ui.label(RichText::new(&mv.units).small().color(tokens.text_muted));
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 2.0;
+                                                if ui.add_enabled(j > 0, egui::Button::new("Top").small()).clicked() {
+                                                    mv_move = Some((j, 0));
+                                                }
+                                                if ui
+                                                    .add_enabled_ui(j > 0, |ui| {
+                                                        tokens.icon_small_button(ui, Icon::ArrowUp, tokens.text_primary)
+                                                    })
+                                                    .inner
+                                                    .on_hover_text("Move Up")
+                                                    .clicked()
+                                                {
+                                                    mv_move = Some((j, j - 1));
+                                                }
+                                                if ui
+                                                    .add_enabled_ui(j + 1 < n_mv, |ui| {
+                                                        tokens.icon_small_button(ui, Icon::ArrowDown, tokens.text_primary)
+                                                    })
+                                                    .inner
+                                                    .on_hover_text("Move Down")
+                                                    .clicked()
+                                                {
+                                                    mv_move = Some((j, j + 1));
+                                                }
+                                                if ui.add_enabled(j + 1 < n_mv, egui::Button::new("Bot").small()).clicked() {
+                                                    mv_move = Some((j, n_mv - 1));
+                                                }
+                                            });
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                    });
+
+                    ui.add_space(8.0);
+
+                    tokens.subcard_block(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            tokens.section_micro_label(
+                                ui,
+                                &format!("Disturbance Variables — DVs ({})", ctrl.master.dvs.len()),
+                                tokens.pink,
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ctrl.master.dvs.len() > 1 && ui.small_button("Sort A-Z").clicked() {
+                                    sort_dvs_az = true;
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        let n_dv = ctrl.master.dvs.len();
+                        if n_dv == 0 {
+                            ui.label(RichText::new("No DVs configured.").small().color(tokens.text_muted));
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("props_dvs_scroll")
+                                .max_height(135.0)
+                                .show(ui, |ui| {
+                                    egui::Grid::new("props_dvs_grid")
+                                        .striped(true)
+                                        .spacing([6.0, 3.0])
+                                        .show(ui, |ui| {
+                                            for (d, dv) in ctrl.master.dvs.iter().enumerate() {
+                                                ui.label(RichText::new(format!("{}.", d + 1)).small().monospace().color(tokens.text_muted));
+                                                ui.label(RichText::new(&dv.name).strong().color(tokens.pink));
+                                                ui.label(RichText::new(&dv.units).small().color(tokens.text_muted));
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                                    if ui.add_enabled(d > 0, egui::Button::new("Top").small()).clicked() {
+                                                        dv_move = Some((d, 0));
+                                                    }
+                                                    if ui
+                                                        .add_enabled_ui(d > 0, |ui| {
+                                                            tokens.icon_small_button(ui, Icon::ArrowUp, tokens.text_primary)
+                                                        })
+                                                        .inner
+                                                        .on_hover_text("Move Up")
+                                                        .clicked()
+                                                    {
+                                                        dv_move = Some((d, d - 1));
+                                                    }
+                                                    if ui
+                                                        .add_enabled_ui(d + 1 < n_dv, |ui| {
+                                                            tokens.icon_small_button(ui, Icon::ArrowDown, tokens.text_primary)
+                                                        })
+                                                        .inner
+                                                        .on_hover_text("Move Down")
+                                                        .clicked()
+                                                    {
+                                                        dv_move = Some((d, d + 1));
+                                                    }
+                                                    if ui.add_enabled(d + 1 < n_dv, egui::Button::new("Bot").small()).clicked() {
+                                                        dv_move = Some((d, n_dv - 1));
+                                                    }
+                                                });
+                                                ui.end_row();
+                                            }
+                                        });
+                                });
+                        }
+                    });
+                });
+
+                // --- RIGHT COLUMN: DEPENDENTS (CVs) ---
+                cols[1].vertical(|ui| {
+                    tokens.subcard_block(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            tokens.section_micro_label(
+                                ui,
+                                &format!("Controlled Variables — CVs ({})", ctrl.master.cvs.len()),
+                                tokens.ok,
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ctrl.master.cvs.len() > 1 {
+                                    if ui.small_button("Sort A-Z").clicked() {
+                                        sort_cvs_az = true;
+                                    }
+                                    if ui
+                                        .small_button("Sort by Rank")
+                                        .on_hover_text("Order CVs by highest active priority rank (Rank 1 first, Indications last)")
+                                        .clicked()
+                                    {
+                                        sort_cvs_rank = true;
+                                    }
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        let n_cv = ctrl.master.cvs.len();
+                        egui::ScrollArea::vertical()
+                            .id_salt("props_cvs_scroll")
+                            .max_height(345.0)
+                            .show(ui, |ui| {
+                                egui::Grid::new("props_cvs_grid")
+                                    .striped(true)
+                                    .spacing([6.0, 3.0])
+                                    .show(ui, |ui| {
+                                        for (i, cv) in ctrl.master.cvs.iter().enumerate() {
+                                            ui.label(RichText::new(format!("{}.", i + 1)).small().monospace().color(tokens.text_muted));
+                                            ui.horizontal(|ui| {
+                                                ui.label(RichText::new(&cv.name).strong().color(tokens.text_primary));
+                                                if cv.is_integrating {
+                                                    ui.label(RichText::new("RAMP").size(9.5).strong().color(tokens.warn));
+                                                }
+                                            });
+                                            let min_rk = cv.rank.min(cv.rank_low);
+                                            let rk_txt = if min_rk >= 9999 {
+                                                "Ind".to_string()
+                                            } else {
+                                                format!("R{}", min_rk)
+                                            };
+                                            ui.label(RichText::new(rk_txt).small().monospace().color(tokens.text_muted));
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 2.0;
+                                                if ui.add_enabled(i > 0, egui::Button::new("Top").small()).clicked() {
+                                                    cv_move = Some((i, 0));
+                                                }
+                                                if ui
+                                                    .add_enabled_ui(i > 0, |ui| {
+                                                        tokens.icon_small_button(ui, Icon::ArrowUp, tokens.text_primary)
+                                                    })
+                                                    .inner
+                                                    .on_hover_text("Move Up")
+                                                    .clicked()
+                                                {
+                                                    cv_move = Some((i, i - 1));
+                                                }
+                                                if ui
+                                                    .add_enabled_ui(i + 1 < n_cv, |ui| {
+                                                        tokens.icon_small_button(ui, Icon::ArrowDown, tokens.text_primary)
+                                                    })
+                                                    .inner
+                                                    .on_hover_text("Move Down")
+                                                    .clicked()
+                                                {
+                                                    cv_move = Some((i, i + 1));
+                                                }
+                                                if ui.add_enabled(i + 1 < n_cv, egui::Button::new("Bot").small()).clicked() {
+                                                    cv_move = Some((i, n_cv - 1));
+                                                }
+                                            });
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                    });
+                });
+            });
+
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Close").clicked() {
+                    close_clicked = true;
+                }
+            });
+        });
+
+    let mut reordered = false;
+    if let Some((from, to)) = mv_move {
+        ctrl.move_mv(from, to);
+        if from < state.rga_sel_mvs.len() && to < state.rga_sel_mvs.len() {
+            let v = state.rga_sel_mvs.remove(from);
+            state.rga_sel_mvs.insert(to, v);
+        }
+        reordered = true;
+    } else if let Some((from, to)) = dv_move {
+        ctrl.move_dv(from, to);
+        reordered = true;
+    } else if let Some((from, to)) = cv_move {
+        ctrl.move_cv(from, to);
+        if from < state.rga_sel_cvs.len() && to < state.rga_sel_cvs.len() {
+            let v = state.rga_sel_cvs.remove(from);
+            state.rga_sel_cvs.insert(to, v);
+        }
+        reordered = true;
+    } else if sort_mvs_az {
+        let mut names: Vec<String> = ctrl.master.mvs.iter().map(|m| m.name.clone()).collect();
+        names.sort_by_key(|s| s.to_lowercase());
+        for (target_idx, target_name) in names.iter().enumerate() {
+            if let Some(cur_idx) = ctrl.master.mvs.iter().position(|m| &m.name == target_name) {
+                ctrl.move_mv(cur_idx, target_idx);
+            }
+        }
+        state.rga_sel_mvs.clear();
+        reordered = true;
+    } else if sort_dvs_az {
+        let mut names: Vec<String> = ctrl.master.dvs.iter().map(|d| d.name.clone()).collect();
+        names.sort_by_key(|s| s.to_lowercase());
+        for (target_idx, target_name) in names.iter().enumerate() {
+            if let Some(cur_idx) = ctrl.master.dvs.iter().position(|d| &d.name == target_name) {
+                ctrl.move_dv(cur_idx, target_idx);
+            }
+        }
+        reordered = true;
+    } else if sort_cvs_az {
+        let mut names: Vec<String> = ctrl.master.cvs.iter().map(|c| c.name.clone()).collect();
+        names.sort_by_key(|s| s.to_lowercase());
+        for (target_idx, target_name) in names.iter().enumerate() {
+            if let Some(cur_idx) = ctrl.master.cvs.iter().position(|c| &c.name == target_name) {
+                ctrl.move_cv(cur_idx, target_idx);
+            }
+        }
+        state.rga_sel_cvs.clear();
+        reordered = true;
+    } else if sort_cvs_rank {
+        let mut keyed: Vec<(u32, String)> = ctrl
+            .master
+            .cvs
+            .iter()
+            .map(|c| (c.rank.min(c.rank_low), c.name.clone()))
+            .collect();
+        keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+        for (target_idx, (_, target_name)) in keyed.iter().enumerate() {
+            if let Some(cur_idx) = ctrl.master.cvs.iter().position(|c| &c.name == target_name) {
+                ctrl.move_cv(cur_idx, target_idx);
+            }
+        }
+        state.rga_sel_cvs.clear();
+        reordered = true;
+    }
+
+    if reordered {
+        state.selected_cell = None;
+        state.workbench_open = false;
+    }
+    if close_clicked {
+        open = false;
+    }
+    state.show_properties = open;
 }
 
 fn show_curve_workbench_modal(

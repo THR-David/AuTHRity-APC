@@ -35,6 +35,7 @@ impl DisturbanceKind {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct SimConfig {
     pub num_scans: usize,
@@ -95,6 +96,7 @@ pub struct SimResult {
 }
 
 /// Run an in-process closed-loop simulation using the exact `DmcController` from `apc_engine`.
+#[allow(dead_code)]
 pub fn run_closed_loop_sim(model: &StudioModel, cfg: &SimConfig) -> SimResult {
     let n_cv = model.cvs.len();
     let n_mv = model.mvs.len();

@@ -488,44 +488,72 @@ async fn main() -> Result<()> {
 
         // Use Engine ID as absolute system node base (single source of truth)
         let sys_node_base = engine_id.clone();
+        let sys_cfg = model.system_nodes.as_ref();
+        let resolve_sys = |opt: Option<&String>, suffix: &str| -> NodeId {
+            let s = opt
+                .filter(|v| !v.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| format!("{}:{}", sys_node_base, suffix));
+            NodeId::new(ns, s)
+        };
         println!("🔗 Binding to System Node: {}", sys_node_base);
 
         // Strict validation: fail fast if model metadata/name and OPC node prefix diverge
-        let op_mode_probe = NodeId::new(ns, format!("{}:OperatingMode", sys_node_base));
+        let op_mode_probe = resolve_sys(sys_cfg.and_then(|s| s.operating_mode.as_ref()), "OperatingMode");
         if let Err(e) = opc_interface::read_bulk(&session, &[op_mode_probe.clone()]).await {
             return Err(anyhow!(
-                "System node prefix mismatch. Expected '{}' from model metadata.name, but '{}' is not readable ({}). Ensure model generator writes identical system node prefix in OPC YAML.",
+                "System node prefix mismatch. Expected '{}' from model metadata.name, but '{:?}' is not readable ({}). Ensure model generator writes identical system node prefix in OPC YAML.",
                 sys_node_base,
-                format!("{}:OperatingMode", sys_node_base),
+                op_mode_probe,
                 e
             ));
         }
 
-        // ✅ NEW: SYSTEM NODES
-        let node_op_mode = NodeId::new(ns, format!("{}:OperatingMode", sys_node_base));
-        let node_exec_time = NodeId::new(ns, format!("{}:ExecutionTimeMs", sys_node_base));
-        let node_next_run = NodeId::new(ns, format!("{}:NextRun", sys_node_base));
-        let node_solver_status = NodeId::new(ns, format!("{}:SolverStatus", sys_node_base));
-        let node_heartbeat = NodeId::new(ns, format!("{}:Heartbeat", sys_node_base));
-        
+        // ✅ SYSTEM & DIAGNOSTIC NODES
+        let node_op_mode = op_mode_probe;
+        let node_exec_time = resolve_sys(sys_cfg.and_then(|s| s.execution_time_ms.as_ref()), "ExecutionTimeMs");
+        let node_next_run = resolve_sys(sys_cfg.and_then(|s| s.next_run.as_ref()), "NextRun");
+        let node_solver_status = resolve_sys(sys_cfg.and_then(|s| s.solver_status.as_ref()), "SolverStatus");
+        let node_heartbeat = resolve_sys(sys_cfg.and_then(|s| s.heartbeat.as_ref()), "Heartbeat");
+        let node_ctrl_status = resolve_sys(sys_cfg.and_then(|s| s.controller_status.as_ref()), "ControllerStatus");
+        let node_why_off = resolve_sys(sys_cfg.and_then(|s| s.why_off.as_ref()), "WhyOff");
+        let node_last_run_time = resolve_sys(sys_cfg.and_then(|s| s.last_run_time.as_ref()), "LastRunTime");
+        let node_feasible = resolve_sys(sys_cfg.and_then(|s| s.feasible.as_ref()), "Feasible");
+        let node_active_constraints = resolve_sys(sys_cfg.and_then(|s| s.active_constraints.as_ref()), "ActiveConstraints");
+
         // Configuration Management Nodes
-        let node_save_config = NodeId::new(ns, format!("{}:SaveConfiguration", sys_node_base));
-        let node_config_status = NodeId::new(ns, format!("{}:ConfigurationStatus", sys_node_base));
-        let node_objective_function = NodeId::new(ns, format!("{}:ObjectiveFunction", sys_node_base));
+        let node_save_config = resolve_sys(sys_cfg.and_then(|s| s.save_configuration.as_ref()), "SaveConfiguration");
+        let node_config_status = resolve_sys(sys_cfg.and_then(|s| s.configuration_status.as_ref()), "ConfigurationStatus");
+        let node_objective_function = resolve_sys(sys_cfg.and_then(|s| s.objective_function.as_ref()), "ObjectiveFunction");
 
         let mut heartbeat_counter = 0;
 
-        // 1. PVs & Targets
+        // 1. PVs, Targets & Per-CV Status
         let pv_nodes: Vec<NodeId> = model.variables.cvs.iter()
             .map(|cv| NodeId::new(ns, cv.node_ids.pv.clone()))
             .collect();
         let target_nodes: Vec<NodeId> = model.variables.cvs.iter()
             .map(|cv| NodeId::new(ns, cv.node_ids.target.clone()))
             .collect();
+        let cv_status_nodes: Vec<NodeId> = model.variables.cvs.iter()
+            .map(|cv| {
+                let s = cv.node_ids.status.clone().unwrap_or_else(|| format!("{}:Status", cv.name));
+                NodeId::new(ns, s)
+            })
+            .collect();
 
-        // 2. MVs (Read/Write Setpoint in Remote Cascade)
+        // 2. MVs (Read/Write Setpoint in Remote Cascade + PV feedback for mv_pv_tol anti-windup)
         let mv_nodes: Vec<NodeId> = model.variables.mvs.iter()
             .map(|mv| NodeId::new(ns, mv.node_ids.sp.clone()))
+            .collect();
+        let mv_pv_nodes: Vec<NodeId> = model.variables.mvs.iter()
+            .map(|mv| NodeId::new(ns, mv.node_ids.pv.clone()))
+            .collect();
+        let mv_why_off_nodes: Vec<NodeId> = model.variables.mvs.iter()
+            .map(|mv| {
+                let s = mv.node_ids.why_off.clone().unwrap_or_else(|| format!("{}:WhyOff", mv.name));
+                NodeId::new(ns, s)
+            })
             .collect();
         
         // 2a. MV Modes (Read Only - check if PID is in RCAS = 3)
@@ -759,6 +787,8 @@ async fn main() -> Result<()> {
             
             // Tuning Parameters (MV) - Read dynamically for live tuning
             let mv_weight_res = opc_interface::read_bulk(&session, &mv_weight_nodes).await;
+            // MV PV feedback (optional — used for mv_pv_tol PV-SP anti-windup guard)
+            let mv_pvs_opt = opc_interface::read_bulk(&session, &mv_pv_nodes).await.ok();
 
             // Debug: Check which read failed
             if mode_res.is_err() {
@@ -842,9 +872,13 @@ async fn main() -> Result<()> {
                     if operating_mode == 0 {
                         controller.reset_state();
                         let _ = opc_interface::write_single(&session, &node_solver_status, 0.0).await;
+                        let _ = opc_interface::write_string(&session, &node_ctrl_status, "Off").await;
+                        let _ = opc_interface::write_string(&session, &node_why_off, "Operator Off (Mode 0)").await;
+                        let _ = opc_interface::write_string(&session, &node_last_run_time, &chrono::Utc::now().to_rfc3339()).await;
                     } else {
                         // === INPUT VALIDATION (Defense in Depth) ===
                         let mut input_valid = true;
+                        let mut fault_reason = String::new();
                         
                         // 1. Validate CVs (Process Variables)
                         for (i, &pv) in pvs.iter().enumerate() {
@@ -963,9 +997,16 @@ async fn main() -> Result<()> {
                         // If any input is invalid, skip this scan to prevent solver crash
                         if !input_valid {
                             controller.reset_state();
+                            if fault_reason.is_empty() {
+                                fault_reason = "Invalid CV/MV/DV measurement or validity clamp tripped".to_string();
+                            }
                             println!("🛑 SKIPPING control scan due to invalid inputs.");
                             println!("   Controller will retry in {} seconds.", model.tuning.sample_time);
                             let _ = opc_interface::write_single(&session, &node_solver_status, 99.0).await; // Status 99 = Input Error
+                            let _ = opc_interface::write_string(&session, &node_ctrl_status, "Fault").await;
+                            let _ = opc_interface::write_string(&session, &node_why_off, &fault_reason).await;
+                            let _ = opc_interface::write_bool(&session, &node_feasible, false).await;
+                            let _ = opc_interface::write_string(&session, &node_last_run_time, &chrono::Utc::now().to_rfc3339()).await;
                             
                             // Sleep for sample_time before retrying to avoid flooding terminal
                             let sample_time_duration = Duration::from_secs_f64(model.tuning.sample_time);
@@ -975,25 +1016,59 @@ async fn main() -> Result<()> {
                         
                         // === INPUTS VALIDATED - PROCEED WITH CONTROL ===
 
-                        // Determine per-MV availability: only MVs in Remote Cascade (Mode == 3)
-                        // can be moved by the QP; non-RCAS MVs are frozen at Δu = 0 inside the QP
-                        // so active MVs compensate cleanly.
-                        let mv_available: Vec<bool> = mv_modes.iter()
-                            .map(|&m| (m as i32) == 3)
-                            .collect();
+                        // Determine per-MV availability:
+                        //   1. Native DCS Remote Cascade gating (`Mode == 3`)
+                        //   2. Optional PV-SP anti-windup / stuck-valve guard (`mv_pv_tol > 0.0`)
+                        let mut mv_available: Vec<bool> = Vec::with_capacity(model.variables.mvs.len());
+                        let mut mv_why_off_reasons: Vec<String> = Vec::with_capacity(model.variables.mvs.len());
+                        for (i, mv_cfg) in model.variables.mvs.iter().enumerate() {
+                            let mode_i = mv_modes.get(i).copied().unwrap_or(0.0) as i32;
+                            if mode_i != 3 {
+                                mv_available.push(false);
+                                mv_why_off_reasons.push(format!("Not RCAS (Mode={})", mode_i));
+                                continue;
+                            }
+                            if mv_cfg.mv_pv_tol > 0.0 {
+                                if let Some(mv_pv) = mv_pvs_opt.as_ref().and_then(|v| v.get(i).copied()) {
+                                    let mv_sp = current_mvs[i];
+                                    if mv_pv.is_finite() && (mv_pv - mv_sp).abs() > mv_cfg.mv_pv_tol {
+                                        println!(
+                                            "⚠️ ANTI-WINDUP: MV '{}' |PV-SP| = {:.3} > tol {:.3} — freezing MV this scan.",
+                                            mv_cfg.name,
+                                            (mv_pv - mv_sp).abs(),
+                                            mv_cfg.mv_pv_tol
+                                        );
+                                        mv_available.push(false);
+                                        mv_why_off_reasons.push(format!(
+                                            "PV-SP Windup ({:.2} > {:.2})",
+                                            (mv_pv - mv_sp).abs(),
+                                            mv_cfg.mv_pv_tol
+                                        ));
+                                        continue;
+                                    }
+                                }
+                            }
+                            mv_available.push(true);
+                            mv_why_off_reasons.push("OK".to_string());
+                        }
 
                         // Watchdog health check: enforce minimum good CVs & active RCAS MVs
                         let good_mvs = mv_available.iter().filter(|&&ok| ok).count() as u32;
                         let good_cvs = pvs.iter().filter(|v| v.is_finite()).count() as u32;
                         let wd = &model.tuning.watchdog;
+                        let mut watchdog_shed_reason: Option<String> = None;
                         if operating_mode == 2
                             && (good_cvs < wd.min_good_cvs || good_mvs < wd.min_good_mvs)
                         {
-                            println!(
-                                "🚨 WATCHDOG: Good CVs={}/{} or Active RCAS MVs={}/{} below threshold — switching to MONITOR.",
+                            let reason = format!(
+                                "Watchdog Shed: Good CVs={}/{}, Active RCAS MVs={}/{}",
                                 good_cvs, wd.min_good_cvs, good_mvs, wd.min_good_mvs
                             );
+                            println!("🚨 {} — switching to MONITOR.", reason);
                             let _ = opc_interface::write_single(&session, &node_op_mode, 1.0).await;
+                            let _ = opc_interface::write_string(&session, &node_ctrl_status, "Shed").await;
+                            let _ = opc_interface::write_string(&session, &node_why_off, &reason).await;
+                            watchdog_shed_reason = Some(reason);
                         }
 
                         // B. SOLVE
@@ -1069,6 +1144,11 @@ async fn main() -> Result<()> {
                                 let _ = opc_interface::write_single(&session, &node_op_mode, 1.0).await;
                             }
                             
+                            let _ = opc_interface::write_string(&session, &node_ctrl_status, "Fault").await;
+                            let _ = opc_interface::write_string(&session, &node_why_off, &format!("Solver Failed: {}", status_name)).await;
+                            let _ = opc_interface::write_bool(&session, &node_feasible, false).await;
+                            let _ = opc_interface::write_string(&session, &node_last_run_time, &chrono::Utc::now().to_rfc3339()).await;
+
                             // Skip visualization and MV writes to preserve last good state
                             continue;
                         } else {
@@ -1128,11 +1208,11 @@ async fn main() -> Result<()> {
                             let u_current = current_mvs[i];
                             let u_proposed = u_current + delta;
 
-                            // 1. Check PID Mode (0=Operator, 1=Auto, 2=Cascade, 3=RemoteCascade)
+                            // 1. Check MV Availability (Native DCS RCAS == 3 and anti-windup ok)
                             // DCS owns SP and bumpless transfer when not in RCAS.
-                            // Non-RCAS MVs are already frozen at Δu=0 inside the QP.
-                            let actual_mode = mv_modes[i] as i32;
-                            if actual_mode != 3 {
+                            // Non-RCAS or wound-up MVs are already frozen at Δu=0 inside the QP.
+                            if !mv_available[i] {
+                                let _ = opc_interface::write_string(&session, &mv_why_off_nodes[i], &mv_why_off_reasons[i]).await;
                                 continue;
                             }
 
@@ -1140,19 +1220,23 @@ async fn main() -> Result<()> {
                             if u_proposed > lim_hh[i] || u_proposed < lim_ll[i] {
                                 println!("🚨 SAFETY TRIP: {} requested {:.2} (Limits: {:.2}/{:.2})", 
                                     model.variables.mvs[i].name, u_proposed, lim_ll[i], lim_hh[i]);
+                                let _ = opc_interface::write_string(&session, &mv_why_off_nodes[i], "Safety Trip (LL/HH)").await;
                                 continue; 
                             }
 
+                            let _ = opc_interface::write_string(&session, &mv_why_off_nodes[i], "OK").await;
+
                             // 3. WRITE MV (ONLY IN MODE 2 AND RCAS)
-                            if operating_mode == 2 {
+                            if operating_mode == 2 && watchdog_shed_reason.is_none() {
                                 let _ = opc_interface::write_single(&session, &mv_nodes[i], u_proposed).await;
                                 println!("   → {}: {:.2} (Δ{:+.3})", model.variables.mvs[i].name, u_proposed, delta);
                             }
                         }
 
-                        // --- F. WRITE CV PREDICTIONS, BIAS & STEADY STATE ---
+                        // --- F. WRITE CV PREDICTIONS, BIAS, STEADY STATE & DIAGNOSTIC STATUS ---
                         let p_horizon = model.tuning.prediction_horizon as usize;
                         let num_cv = model.variables.cvs.len();
+                        let mut active_constraints: i32 = 0;
 
                         for (j, _cv) in model.variables.cvs.iter().enumerate() {
                             let mut cv_trajectory = Vec::with_capacity(p_horizon);
@@ -1176,10 +1260,50 @@ async fn main() -> Result<()> {
                             
                             // Write CV bias correction value
                             let _ = opc_interface::write_single(&session, &cv_bias_nodes[j], dmc_result.cv_bias[j]).await;
+
+                            // Compute & publish CV diagnostic status
+                            let cv_ss_val = ss_cv.unwrap_or(pvs[j]);
+                            let tol = ((cv_lim_h[j] - cv_lim_l[j]).abs() * 1e-3).max(1e-4);
+                            let cv_status = if cv_ss_val > cv_lim_h[j] + tol {
+                                active_constraints += 1;
+                                "HighViolation"
+                            } else if cv_ss_val < cv_lim_l[j] - tol {
+                                active_constraints += 1;
+                                "LowViolation"
+                            } else if (cv_ss_val - cv_lim_h[j]).abs() <= tol {
+                                active_constraints += 1;
+                                "HighLimit"
+                            } else if (cv_ss_val - cv_lim_l[j]).abs() <= tol {
+                                active_constraints += 1;
+                                "LowLimit"
+                            } else {
+                                "Normal"
+                            };
+                            let _ = opc_interface::write_string(&session, &cv_status_nodes[j], cv_status).await;
                         }
-                        
-                        // Write objective function value
+                        for i in 0..num_mv {
+                            if let Some(&mv_ss) = dmc_result.mv_ss_targets.get(i) {
+                                let tol = ((lim_h[i] - lim_l[i]).abs() * 1e-3).max(1e-4);
+                                if (mv_ss - lim_h[i]).abs() <= tol || (mv_ss - lim_l[i]).abs() <= tol {
+                                    active_constraints += 1;
+                                }
+                            }
+                        }
+
+                        // Write objective function & Controller System Diagnostics
                         let _ = opc_interface::write_single(&session, &node_objective_function, dmc_result.objective_value).await;
+                        let _ = opc_interface::write_bool(&session, &node_feasible, true).await;
+                        let _ = opc_interface::write_int32(&session, &node_active_constraints, active_constraints).await;
+                        let _ = opc_interface::write_string(&session, &node_last_run_time, &chrono::Utc::now().to_rfc3339()).await;
+                        if watchdog_shed_reason.is_none() {
+                            if operating_mode == 2 {
+                                let _ = opc_interface::write_string(&session, &node_ctrl_status, "Active").await;
+                                let _ = opc_interface::write_string(&session, &node_why_off, "OK").await;
+                            } else {
+                                let _ = opc_interface::write_string(&session, &node_ctrl_status, "Monitor").await;
+                                let _ = opc_interface::write_string(&session, &node_why_off, "Monitor Mode (Mode 1)").await;
+                            }
+                        }
                     }
                 }
                 _ => {

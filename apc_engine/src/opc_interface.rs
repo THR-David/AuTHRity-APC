@@ -211,3 +211,23 @@ pub async fn write_bool(session: &Session, node_id: &NodeId, value: bool) -> Res
     }
     Ok(())
 }
+
+/// Writes an Int32 value to OPC UA
+pub async fn write_int32(session: &Session, node_id: &NodeId, value: i32) -> Result<()> {
+    let write_req = WriteValue {
+        node_id: node_id.clone(),
+        attribute_id: AttributeId::Value as u32,
+        index_range: NumericRange::None,
+        value: DataValue::new_now(Variant::Int32(value)),
+    };
+
+    let results = session.write(&[write_req]).await
+        .map_err(|e| anyhow!("OPC UA Write Network Error: {}", e))?;
+
+    if let Some(code) = results.first() {
+        if code.is_bad() {
+            return Err(anyhow!("Server rejected write to {:?}: {}", node_id, code));
+        }
+    }
+    Ok(())
+}

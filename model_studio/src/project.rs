@@ -1204,6 +1204,56 @@ impl IdCase {
         }
     }
 
+    /// Reorder a Case Dependent (`from -> to`) keeping active flags, ramp flags, gain constraints, and result banks aligned.
+    pub fn move_dependent(&mut self, from: usize, to: usize) {
+        let n = self.dependents.len();
+        if from >= n || to >= n || from == to {
+            return;
+        }
+        fn mv_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
+            if from < v.len() && to < v.len() {
+                let item = v.remove(from);
+                v.insert(to, item);
+            }
+        }
+        mv_item(&mut self.dependents, from, to);
+        mv_item(&mut self.active_dependents, from, to);
+        mv_item(&mut self.dependent_is_ramp, from, to);
+        mv_item(&mut self.gain_constraints, from, to);
+        // Reorder saved results to follow the new `dependents` order cleanly
+        if !self.results.is_empty() {
+            let order = &self.dependents;
+            self.results.sort_by_key(|r| {
+                order
+                    .iter()
+                    .position(|d| d == &r.cv_name)
+                    .unwrap_or(usize::MAX)
+            });
+            for (idx, r) in self.results.iter_mut().enumerate() {
+                r.cv_idx = idx;
+            }
+        }
+    }
+
+    /// Reorder a Case Independent (`from -> to`) keeping active flags and gain constraint columns aligned.
+    pub fn move_independent(&mut self, from: usize, to: usize) {
+        let n = self.independents.len();
+        if from >= n || to >= n || from == to {
+            return;
+        }
+        fn mv_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
+            if from < v.len() && to < v.len() {
+                let item = v.remove(from);
+                v.insert(to, item);
+            }
+        }
+        mv_item(&mut self.independents, from, to);
+        mv_item(&mut self.active_independents, from, to);
+        for row in &mut self.gain_constraints {
+            mv_item(row, from, to);
+        }
+    }
+
     pub fn clear_dependents(&mut self) {
         self.dependents.clear();
         self.active_dependents.clear();
@@ -1330,6 +1380,39 @@ impl SteadyStateOperatingPoint {
         self.cv_meas.truncate(n_cv);
         self.cv_on.resize(n_cv, true);
     }
+
+    pub fn move_cv(&mut self, from: usize, to: usize) {
+        if from < self.cv_meas.len() && to < self.cv_meas.len() && from != to {
+            let m = self.cv_meas.remove(from);
+            self.cv_meas.insert(to, m);
+        }
+        if from < self.cv_on.len() && to < self.cv_on.len() && from != to {
+            let o = self.cv_on.remove(from);
+            self.cv_on.insert(to, o);
+        }
+    }
+
+    pub fn move_mv(&mut self, from: usize, to: usize) {
+        if from < self.mv_meas.len() && to < self.mv_meas.len() && from != to {
+            let m = self.mv_meas.remove(from);
+            self.mv_meas.insert(to, m);
+        }
+        if from < self.mv_on.len() && to < self.mv_on.len() && from != to {
+            let o = self.mv_on.remove(from);
+            self.mv_on.insert(to, o);
+        }
+    }
+
+    pub fn move_dv(&mut self, from: usize, to: usize) {
+        if from < self.dv_meas.len() && to < self.dv_meas.len() && from != to {
+            let m = self.dv_meas.remove(from);
+            self.dv_meas.insert(to, m);
+        }
+        if from < self.dv_step.len() && to < self.dv_step.len() && from != to {
+            let s = self.dv_step.remove(from);
+            self.dv_step.insert(to, s);
+        }
+    }
 }
 
 /// One self-contained APC Controller inside a `StudioProject`.
@@ -1416,6 +1499,56 @@ impl StudioController {
                 self.case_folders.push(case.folder.clone());
             }
         }
+    }
+
+    /// Reorder a Master Model CV (`from -> to`), keeping curves, metadata, provenance, and SS operating point in lockstep.
+    pub fn move_cv(&mut self, from: usize, to: usize) {
+        let n = self.master.cvs.len();
+        if from >= n || to >= n || from == to {
+            return;
+        }
+        self.master.move_cv_row(from, to);
+        if from < self.mv_provenance.len() && to < self.mv_provenance.len() {
+            let r = self.mv_provenance.remove(from);
+            self.mv_provenance.insert(to, r);
+        }
+        if from < self.dv_provenance.len() && to < self.dv_provenance.len() {
+            let r = self.dv_provenance.remove(from);
+            self.dv_provenance.insert(to, r);
+        }
+        self.ss_op.move_cv(from, to);
+    }
+
+    /// Reorder a Master Model MV (`from -> to`), keeping curves, metadata, provenance, and SS operating point in lockstep.
+    pub fn move_mv(&mut self, from: usize, to: usize) {
+        let n = self.master.mvs.len();
+        if from >= n || to >= n || from == to {
+            return;
+        }
+        self.master.move_mv_col(from, to);
+        for row in &mut self.mv_provenance {
+            if from < row.len() && to < row.len() {
+                let item = row.remove(from);
+                row.insert(to, item);
+            }
+        }
+        self.ss_op.move_mv(from, to);
+    }
+
+    /// Reorder a Master Model DV (`from -> to`), keeping curves, metadata, provenance, and SS operating point in lockstep.
+    pub fn move_dv(&mut self, from: usize, to: usize) {
+        let n = self.master.dvs.len();
+        if from >= n || to >= n || from == to {
+            return;
+        }
+        self.master.move_dv_col(from, to);
+        for row in &mut self.dv_provenance {
+            if from < row.len() && to < row.len() {
+                let item = row.remove(from);
+                row.insert(to, item);
+            }
+        }
+        self.ss_op.move_dv(from, to);
     }
 }
 
@@ -1743,8 +1876,111 @@ impl StudioProject {
         let tmp_path = path.with_extension("amsp.tmp");
         std::fs::write(&tmp_path, &compressed)
             .with_context(|| format!("Failed to write temp file {}", tmp_path.display()))?;
+        // Keep a rolling `.bak` copy of the previously saved project before replacing it
+        if path.exists() {
+            let mut bak_os = path.as_os_str().to_os_string();
+            bak_os.push(".bak");
+            let bak_path = std::path::PathBuf::from(bak_os);
+            let _ = std::fs::copy(path, &bak_path);
+        }
         std::fs::rename(&tmp_path, path)
             .with_context(|| format!("Failed to atomically save {}", path.display()))
+    }
+
+    /// Fast structural fingerprint of editable project state (skips large immutable raw step-test
+    /// time-series buffers so dirty detection runs in microseconds even on 20k+ sample datasets).
+    pub fn structural_fingerprint(&self) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        fn hash_f64(h: &mut DefaultHasher, v: f64) {
+            let norm = if v == 0.0 { 0.0 } else { v };
+            norm.to_bits().hash(h);
+        }
+
+        let mut h = DefaultHasher::new();
+        self.project_name.hash(&mut h);
+        self.active_controller.hash(&mut h);
+
+        // Datasets: metadata, vector names/formulas, interpolations, slices, and folder lists
+        self.datasets.len().hash(&mut h);
+        for ds in &self.datasets {
+            ds.name.hash(&mut h);
+            ds.source.hash(&mut h);
+            if let Some(ep) = ds.start_epoch_sec {
+                hash_f64(&mut h, ep);
+            }
+            ds.timestamps_sec.len().hash(&mut h);
+            ds.vectors.len().hash(&mut h);
+            for v in &ds.vectors {
+                v.name.hash(&mut h);
+                v.description.hash(&mut h);
+                v.units.hash(&mut h);
+                v.formula.hash(&mut h);
+            }
+            ds.interpolations.len().hash(&mut h);
+            for e in &ds.interpolations {
+                e.id.hash(&mut h);
+                e.vector_names.hash(&mut h);
+                hash_f64(&mut h, e.start_sec);
+                hash_f64(&mut h, e.end_sec);
+                e.enabled.hash(&mut h);
+                e.note.hash(&mut h);
+            }
+            ds.slices.len().hash(&mut h);
+            for s in &ds.slices {
+                s.name.hash(&mut h);
+                hash_f64(&mut h, s.start_sec);
+                hash_f64(&mut h, s.end_sec);
+                (s.kind as u8).hash(&mut h);
+                s.enabled.hash(&mut h);
+                s.vector_names.hash(&mut h);
+            }
+            ds.vector_lists.len().hash(&mut h);
+            for vl in &ds.vector_lists {
+                vl.name.hash(&mut h);
+                vl.is_calculated_folder.hash(&mut h);
+                vl.vector_names.hash(&mut h);
+            }
+        }
+
+        // Controllers: Master Model, Cases, Folders, Provenance, and SS Operating Point
+        self.controllers.len().hash(&mut h);
+        for ctrl in &self.controllers {
+            ctrl.case_folders.hash(&mut h);
+            ctrl.mv_provenance.hash(&mut h);
+            ctrl.dv_provenance.hash(&mut h);
+
+            // Serialize compact master + ss_op + case definitions (no raw datasets involved!)
+            if let Ok(bytes) = serde_json::to_vec(&ctrl.master) {
+                bytes.hash(&mut h);
+            }
+            if let Ok(bytes) = serde_json::to_vec(&ctrl.ss_op) {
+                bytes.hash(&mut h);
+            }
+            ctrl.cases.len().hash(&mut h);
+            for c in &ctrl.cases {
+                c.name.hash(&mut h);
+                c.folder.hash(&mut h);
+                c.dataset_indices.hash(&mut h);
+                c.dependents.hash(&mut h);
+                c.independents.hash(&mut h);
+                c.active_dependents.hash(&mut h);
+                c.active_independents.hash(&mut h);
+                c.dependent_is_ramp.hash(&mut h);
+                c.gain_constraints.hash(&mut h);
+                c.trial_template.hash(&mut h);
+                c.run_subspace.hash(&mut h);
+                c.results.len().hash(&mut h);
+                for r in &c.results {
+                    r.cv_name.hash(&mut h);
+                    r.selected_candidate.hash(&mut h);
+                    r.candidates.len().hash(&mut h);
+                }
+            }
+        }
+
+        h.finish()
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self> {

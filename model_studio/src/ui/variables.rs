@@ -10,7 +10,7 @@ use crate::model::{
 };
 use crate::theme::ThemeTokens;
 use crate::ui::{num_ece, num_f64, num_rank, num_u32, num_usize};
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{Line, LineStyle, Plot, PlotPoints};
 
@@ -36,6 +36,40 @@ fn edit_opt_limit(ui: &mut egui::Ui, val: &mut Option<f64>, default_seed: f64) {
 }
 
 pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
+    let dup_names = model.duplicate_variable_names();
+    if !dup_names.is_empty() {
+        let fill = Color32::from_rgba_unmultiplied(
+            tokens.danger.r(),
+            tokens.danger.g(),
+            tokens.danger.b(),
+            32,
+        );
+        egui::Frame::new()
+            .fill(fill)
+            .stroke(egui::Stroke::new(1.0, tokens.danger))
+            .corner_radius(4.0)
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("DUPLICATE TAG NAME")
+                            .size(11.0)
+                            .strong()
+                            .color(tokens.danger),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "Duplicate variable name(s) detected: {}. Rename so every CV, MV, and DV tag is unique.",
+                            dup_names.join(", ")
+                        ))
+                        .size(11.5)
+                        .color(tokens.text_primary),
+                    );
+                });
+            });
+        ui.add_space(6.0);
+    }
+
     let view_id = ui.id().with("cv_config_view_mode");
     let mut cv_view = ui
         .ctx()
@@ -204,6 +238,7 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
             ui.add_space(5.0);
 
             let mut cv_to_remove: Option<usize> = None;
+            let mut cv_renames: Vec<(String, String)> = Vec::new();
             egui::ScrollArea::horizontal().id_salt("cv_table_scroll").show(ui, |ui| {
                 match cv_view {
                     CvTableView::LimitsAndTuning => {
@@ -257,7 +292,12 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                             .body(|mut body| {
                                 for (idx, cv) in model.cvs.iter_mut().enumerate() {
                                     body.row(25.0, |mut row| {
-                                        row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut cv.name).desired_width(118.0)); });
+                                        row.col(|ui| {
+                                            let old = cv.name.clone();
+                                            if ui.add(egui::TextEdit::singleline(&mut cv.name).desired_width(118.0)).changed() {
+                                                cv_renames.push((old, cv.name.clone()));
+                                            }
+                                        });
                                         row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut cv.units).desired_width(46.0)); });
                                         row.col(|ui| { num_rank(ui, &mut cv.rank).width(40.0).show(); });
                                         row.col(|ui| { num_rank(ui, &mut cv.rank_low).width(40.0).show(); });
@@ -388,6 +428,9 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                 }
             });
 
+            for (old, new) in cv_renames {
+                model.propagate_variable_rename("CV", &old, &new);
+            }
             if let Some(idx) = cv_to_remove {
                 if model.cvs.len() > 1 {
                     model.remove_cv_row(idx);
@@ -415,6 +458,7 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
             ui.add_space(5.0);
 
             let mut mv_to_remove: Option<usize> = None;
+            let mut mv_renames: Vec<(String, String)> = Vec::new();
             egui::ScrollArea::horizontal().id_salt("mv_table_scroll").show(ui, |ui| {
                 TableBuilder::new(ui)
                     .id_salt("cfg_mv_tbl")
@@ -466,7 +510,12 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                     .body(|mut body| {
                         for (idx, mv) in model.mvs.iter_mut().enumerate() {
                             body.row(25.0, |mut row| {
-                                row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut mv.name).desired_width(118.0)); });
+                                row.col(|ui| {
+                                    let old = mv.name.clone();
+                                    if ui.add(egui::TextEdit::singleline(&mut mv.name).desired_width(118.0)).changed() {
+                                        mv_renames.push((old, mv.name.clone()));
+                                    }
+                                });
                                 row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut mv.units).desired_width(46.0)); });
                                 row.col(|ui| {
                                     egui::ComboBox::from_id_salt(("mv_opt_type_cfg", idx))
@@ -515,6 +564,9 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                     });
             });
 
+            for (old, new) in mv_renames {
+                model.propagate_variable_rename("MV", &old, &new);
+            }
             if let Some(idx) = mv_to_remove {
                 if model.mvs.len() > 1 {
                     model.remove_mv_col(idx);
@@ -537,6 +589,7 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
             ui.add_space(5.0);
 
             let mut dv_to_remove: Option<usize> = None;
+            let mut dv_renames: Vec<(String, String)> = Vec::new();
             if !model.dvs.is_empty() {
                 egui::ScrollArea::horizontal().id_salt("dv_table_scroll").show(ui, |ui| {
                     TableBuilder::new(ui)
@@ -563,7 +616,12 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                         .body(|mut body| {
                             for (idx, dv) in model.dvs.iter_mut().enumerate() {
                                 body.row(25.0, |mut row| {
-                                    row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut dv.name).desired_width(118.0)); });
+                                    row.col(|ui| {
+                                        let old = dv.name.clone();
+                                        if ui.add(egui::TextEdit::singleline(&mut dv.name).desired_width(118.0)).changed() {
+                                            dv_renames.push((old, dv.name.clone()));
+                                        }
+                                    });
                                     row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut dv.description).desired_width(152.0)); });
                                     row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut dv.units).desired_width(50.0)); });
                                     row.col(|ui| { num_f64(ui, &mut dv.typical_move).width(60.0).range(0.001..=1e6).decimals(3).show(); });
@@ -582,6 +640,9 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                 });
             }
 
+            for (old, new) in dv_renames {
+                model.propagate_variable_rename("DV", &old, &new);
+            }
             if let Some(idx) = dv_to_remove {
                 model.remove_dv_col(idx);
             }

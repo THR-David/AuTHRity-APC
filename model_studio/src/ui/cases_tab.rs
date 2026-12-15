@@ -504,6 +504,7 @@ fn show_variables_subtab(
         tokens.card_block(ui, |ui| {
             let case = &mut project.ctrl_mut().cases[case_idx];
             let mut rm_ind: Option<usize> = None;
+            let mut mv_ind: Option<(usize, usize)> = None;
 
             ui.horizontal_wrapped(|ui| {
                 tokens.section_micro_label(
@@ -575,6 +576,7 @@ fn show_variables_subtab(
                                 }
                                 ui.end_row();
 
+                                let n_ind = case.independents.len();
                                 for (j, ind_name) in case.independents.iter().enumerate() {
                                     ui.checkbox(&mut case.active_independents[j], "");
                                     ui.label(RichText::new(ind_name).strong().color(tokens.info));
@@ -592,16 +594,41 @@ fn show_variables_subtab(
                                             ui.label(RichText::new("—").small().color(tokens.text_muted));
                                         }
                                     }
-                                    if ui.small_button("×").on_hover_text("Remove Independent").clicked() {
-                                        rm_ind = Some(j);
-                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        if ui
+                                            .add_enabled_ui(j > 0, |ui| {
+                                                tokens.icon_small_button(ui, Icon::ArrowUp, tokens.text_primary)
+                                            })
+                                            .inner
+                                            .on_hover_text("Move Up")
+                                            .clicked()
+                                        {
+                                            mv_ind = Some((j, j - 1));
+                                        }
+                                        if ui
+                                            .add_enabled_ui(j + 1 < n_ind, |ui| {
+                                                tokens.icon_small_button(ui, Icon::ArrowDown, tokens.text_primary)
+                                            })
+                                            .inner
+                                            .on_hover_text("Move Down")
+                                            .clicked()
+                                        {
+                                            mv_ind = Some((j, j + 1));
+                                        }
+                                        if ui.small_button("×").on_hover_text("Remove Independent").clicked() {
+                                            rm_ind = Some(j);
+                                        }
+                                    });
                                     ui.end_row();
                                 }
                             });
                     });
             }
 
-            if let Some(j) = rm_ind {
+            if let Some((from, to)) = mv_ind {
+                case.move_independent(from, to);
+            } else if let Some(j) = rm_ind {
                 case.remove_independent(j);
             }
         });
@@ -612,6 +639,7 @@ fn show_variables_subtab(
         tokens.card_block(ui, |ui| {
             let case = &mut project.ctrl_mut().cases[case_idx];
             let mut rm_dep: Option<usize> = None;
+            let mut mv_dep: Option<(usize, usize)> = None;
 
             ui.horizontal_wrapped(|ui| {
                 tokens.section_micro_label(
@@ -689,6 +717,7 @@ fn show_variables_subtab(
                                     .ctx()
                                     .data_mut(|d| d.get_temp::<Option<String>>(xf_case_id).unwrap_or(None));
 
+                                let n_dep = case.dependents.len();
                                 for (i, dep_name) in case.dependents.iter().enumerate() {
                                     ui.checkbox(&mut case.active_dependents[i], "");
                                     ui.label(RichText::new(dep_name).strong().color(tokens.text_primary));
@@ -735,9 +764,32 @@ fn show_variables_subtab(
                                             ui.label(RichText::new("—").small().color(tokens.text_muted));
                                         }
                                     }
-                                    if ui.small_button("×").on_hover_text("Remove Dependent").clicked() {
-                                        rm_dep = Some(i);
-                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        if ui
+                                            .add_enabled_ui(i > 0, |ui| {
+                                                tokens.icon_small_button(ui, Icon::ArrowUp, tokens.text_primary)
+                                            })
+                                            .inner
+                                            .on_hover_text("Move Up")
+                                            .clicked()
+                                        {
+                                            mv_dep = Some((i, i - 1));
+                                        }
+                                        if ui
+                                            .add_enabled_ui(i + 1 < n_dep, |ui| {
+                                                tokens.icon_small_button(ui, Icon::ArrowDown, tokens.text_primary)
+                                            })
+                                            .inner
+                                            .on_hover_text("Move Down")
+                                            .clicked()
+                                        {
+                                            mv_dep = Some((i, i + 1));
+                                        }
+                                        if ui.small_button("×").on_hover_text("Remove Dependent").clicked() {
+                                            rm_dep = Some(i);
+                                        }
+                                    });
                                     ui.end_row();
                                 }
 
@@ -770,7 +822,9 @@ fn show_variables_subtab(
                     });
             }
 
-            if let Some(i) = rm_dep {
+            if let Some((from, to)) = mv_dep {
+                case.move_dependent(from, to);
+            } else if let Some(i) = rm_dep {
                 case.remove_dependent(i);
             }
         });
@@ -1082,35 +1136,37 @@ fn show_constraints_subtab(
                 egui::ScrollArea::horizontal()
                     .id_salt(("gain_constraints_scroll", case_idx))
                     .show(ui, |ui| {
+                        // Inputs (Independents) as Rows × Outputs (Dependents) as Columns
+                        // — matches Master Model & Case Models Matrix orientation!
                         egui::Grid::new(("case_gain_constraints_grid", case_idx))
                             .striped(true)
                             .spacing([10.0, 5.0])
                             .show(ui, |ui| {
                                 ui.label(
-                                    RichText::new("Dependent \\ Independent")
+                                    RichText::new("Independent \\ Dependent")
                                         .small()
                                         .strong()
                                         .color(tokens.text_muted),
                                 );
-                                for (j, ind_name) in case.independents.iter().enumerate() {
-                                    let col = if case.active_independents[j] {
-                                        tokens.info
-                                    } else {
-                                        tokens.text_muted
-                                    };
-                                    ui.label(RichText::new(ind_name).small().strong().color(col));
-                                }
-                                ui.end_row();
-
                                 for (i, dep_name) in case.dependents.iter().enumerate() {
-                                    let row_col = if case.active_dependents[i] {
+                                    let col = if case.active_dependents[i] {
                                         tokens.text_primary
                                     } else {
                                         tokens.text_muted
                                     };
-                                    ui.label(RichText::new(dep_name).small().strong().color(row_col));
+                                    ui.label(RichText::new(dep_name).small().strong().color(col));
+                                }
+                                ui.end_row();
 
-                                    for j in 0..case.independents.len() {
+                                for (j, ind_name) in case.independents.iter().enumerate() {
+                                    let row_col = if case.active_independents[j] {
+                                        tokens.info
+                                    } else {
+                                        tokens.text_muted
+                                    };
+                                    ui.label(RichText::new(ind_name).small().strong().color(row_col));
+
+                                    for i in 0..case.dependents.len() {
                                         let enabled_cell = case.active_dependents[i] && case.active_independents[j];
                                         let cell_str = &mut case.gain_constraints[i][j];
                                         let parsed = GainConstraint::parse(cell_str);
@@ -1182,7 +1238,7 @@ fn show_models_subtab(
 
     let mut promote_col_cv: Option<usize> = None;
     let mut sync_master_ttss: Option<f64> = None;
-    let mut single_cell_promote: Option<(usize, usize, Option<bool>)> = None;
+    let mut single_cell_promote: Option<(usize, String, Option<bool>)> = None;
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         tokens.card_block(ui, |ui| {
@@ -1222,13 +1278,54 @@ fn show_models_subtab(
 
             // Candidate Model Comparison Table (for the currently focused Dependent)
             let master_ttss_min = project.ctrl().master.tss_minutes();
+            // Build ordered union of all input names across ALL results in this Case (respecting Case.independents order)
+            // so `0`-excluded inputs stay aligned to their exact input name and never shift into another input's row!
+            let matrix_input_names: Vec<String> = {
+                let c = &project.ctrl().cases[case_idx];
+                let mut seen: Vec<String> = Vec::new();
+                for (j, name) in c.independents.iter().enumerate() {
+                    if c.active_independents.get(j).copied().unwrap_or(true) {
+                        let present = c.results.iter().any(|b| {
+                            b.candidates
+                                .iter()
+                                .any(|cand| cand.curves.iter().any(|cv| cv.input_name == *name))
+                        });
+                        if present && !seen.contains(name) {
+                            seen.push(name.clone());
+                        }
+                    }
+                }
+                for b in &c.results {
+                    for cand in &b.candidates {
+                        for cv in &cand.curves {
+                            if !seen.contains(&cv.input_name) {
+                                seen.push(cv.input_name.clone());
+                            }
+                        }
+                    }
+                }
+                seen
+            };
+
             let bank = &mut project.ctrl_mut().cases[case_idx].results[sel_cv_slot];
             bank.selected_candidate = bank.selected_candidate.min(bank.candidates.len().saturating_sub(1));
-            let input_names: Vec<String> = bank
-                .candidates
-                .first()
-                .map(|c| c.curves.iter().map(|cv| cv.input_name.clone()).collect())
-                .unwrap_or_default();
+            let table_input_names: Vec<String> = {
+                let mut cols: Vec<String> = matrix_input_names
+                    .iter()
+                    .filter(|name| {
+                        bank.candidates
+                            .iter()
+                            .any(|cand| cand.curves.iter().any(|cv| &cv.input_name == *name))
+                    })
+                    .cloned()
+                    .collect();
+                if cols.is_empty() {
+                    if let Some(c0) = bank.candidates.first() {
+                        cols = c0.curves.iter().map(|cv| cv.input_name.clone()).collect();
+                    }
+                }
+                cols
+            };
 
             tokens.subcard_frame().show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -1271,7 +1368,7 @@ fn show_models_subtab(
                     .column(Column::initial(44.0))
                     .column(Column::initial(62.0))
                     .column(Column::initial(64.0));
-                for _ in &input_names {
+                for _ in &table_input_names {
                     tb = tb.column(Column::initial(78.0));
                 }
 
@@ -1281,7 +1378,7 @@ fn show_models_subtab(
                             ui.label(RichText::new(title).small().strong().color(tokens.text_secondary));
                         });
                     }
-                    for in_name in &input_names {
+                    for in_name in &table_input_names {
                         h.col(|ui| {
                             ui.label(RichText::new(format!("K({})", in_name)).small().strong().color(tokens.info));
                         });
@@ -1343,10 +1440,14 @@ fn show_models_subtab(
                             row.col(|ui| {
                                 ui.label(format!("{:.4}", cand.rmse));
                             });
-                            for curve in &cand.curves {
+                            for in_name in &table_input_names {
                                 row.col(|ui| {
-                                    let gcol = if curve.steady_state_gain >= 0.0 { tokens.ok } else { tokens.danger };
-                                    ui.label(RichText::new(format!("{:+.4}", curve.steady_state_gain)).color(gcol));
+                                    if let Some(curve) = cand.curves.iter().find(|c| c.input_name == *in_name) {
+                                        let gcol = if curve.steady_state_gain >= 0.0 { tokens.ok } else { tokens.danger };
+                                        ui.label(RichText::new(format!("{:+.4}", curve.steady_state_gain)).color(gcol));
+                                    } else {
+                                        ui.label(RichText::new("0").color(tokens.text_muted));
+                                    }
                                 });
                             }
                         });
@@ -1462,7 +1563,7 @@ fn show_models_subtab(
                 245.0
             };
             let plot_h = if n_cols == 1 { 132.0 } else { 122.0 };
-            let n_inputs = input_names.len();
+            let n_inputs = matrix_input_names.len();
 
             egui::ScrollArea::horizontal()
                 .id_salt(("case_matrix_hscroll", case_idx, n_cols))
@@ -1525,7 +1626,7 @@ fn show_models_subtab(
                             ui.end_row();
 
                             // --- Matrix Body Rows: One Row per Independent (Input) ---
-                            for (in_i, in_name) in input_names.iter().enumerate() {
+                            for (in_i, in_name) in matrix_input_names.iter().enumerate() {
                                 let in_master_mv = ctrl.master.mvs.iter().any(|m| m.name == *in_name);
                                 let in_master_dv = ctrl.master.dvs.iter().any(|d| d.name == *in_name);
                                 let in_units = find_units(in_name);
@@ -1568,8 +1669,17 @@ fn show_models_subtab(
                                         ui.label("—");
                                         continue;
                                     };
-                                    let Some(sel_curve) = sel_cand.curves.get(in_i) else {
-                                        ui.label("—");
+                                    let Some(sel_curve) = sel_cand.curves.iter().find(|c| c.input_name == *in_name) else {
+                                        tokens.subcard_frame().show(ui, |ui| {
+                                            ui.set_min_size(egui::vec2(plot_w, plot_h + 24.0));
+                                            ui.centered_and_justified(|ui| {
+                                                ui.label(
+                                                    RichText::new("0 (excluded)")
+                                                        .small()
+                                                        .color(tokens.text_muted),
+                                                );
+                                            });
+                                        });
                                         continue;
                                     };
                                     let shared_y_lim = col_y_lim[col_pos];
@@ -1597,7 +1707,7 @@ fn show_models_subtab(
                                                     if in_master_mv || in_master_dv {
                                                         let lbl = if in_master_dv { "Promote (DV)" } else { "Promote (MV)" };
                                                         if ui.small_button(lbl).clicked() {
-                                                            single_cell_promote = Some((cv_slot, in_i, None));
+                                                            single_cell_promote = Some((cv_slot, in_name.clone(), None));
                                                         }
                                                     } else {
                                                         if ui
@@ -1605,14 +1715,14 @@ fn show_models_subtab(
                                                             .on_hover_text("Promote this curve to Master Model as a Disturbance Variable (DV)")
                                                             .clicked()
                                                         {
-                                                            single_cell_promote = Some((cv_slot, in_i, Some(true)));
+                                                            single_cell_promote = Some((cv_slot, in_name.clone(), Some(true)));
                                                         }
                                                         if ui
                                                             .small_button("-> MV")
                                                             .on_hover_text("Promote this curve to Master Model as a Manipulated Variable (MV)")
                                                             .clicked()
                                                         {
-                                                            single_cell_promote = Some((cv_slot, in_i, Some(false)));
+                                                            single_cell_promote = Some((cv_slot, in_name.clone(), Some(false)));
                                                         }
                                                     }
                                                 });
@@ -1677,7 +1787,7 @@ fn show_models_subtab(
                                                     if c_idx == act_c || !candidate_visible(cand, state) {
                                                         continue;
                                                     }
-                                                    let Some(curve) = cand.curves.get(in_i) else { continue; };
+                                                    let Some(curve) = cand.curves.iter().find(|c| c.input_name == *in_name) else { continue; };
                                                     let c_dt = if cand.dt_sec > 0.05 { cand.dt_sec } else { master_ts };
                                                     let pts: PlotPoints = curve
                                                         .step_curve
@@ -1767,11 +1877,11 @@ fn show_models_subtab(
         }
     }
 
-    if let Some((cv_slot, in_i, as_dv)) = single_cell_promote {
+    if let Some((cv_slot, in_name, as_dv)) = single_cell_promote {
         let case_name = project.ctrl_mut().cases[case_idx].name.clone();
         let bank = project.ctrl_mut().cases[case_idx].results[cv_slot].clone();
         if let Some(cand) = bank.candidates.get(bank.selected_candidate) {
-            if let Some(curve) = cand.curves.get(in_i) {
+            if let Some(curve) = cand.curves.iter().find(|c| c.input_name == in_name) {
                 project.promote_curve_to_master_by_name(
                     &case_name,
                     &cand.label,

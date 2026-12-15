@@ -4,10 +4,45 @@ use std::fs::File;
 use std::io::BufReader;
 use anyhow::{Context, Result};
 
+/// Optional explicit OPC UA system/diagnostic node IDs (falls back to `<name>:<Node>` when omitted).
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+pub struct SystemNodes {
+    #[serde(default)]
+    pub namespace: Option<String>,
+    #[serde(default)]
+    pub operating_mode: Option<String>,
+    #[serde(default)]
+    pub heartbeat: Option<String>,
+    #[serde(default)]
+    pub controller_status: Option<String>,
+    #[serde(default)]
+    pub why_off: Option<String>,
+    #[serde(default)]
+    pub last_run_time: Option<String>,
+    #[serde(default)]
+    pub execution_time_ms: Option<String>,
+    #[serde(default)]
+    pub next_run: Option<String>,
+    #[serde(default)]
+    pub solver_status: Option<String>,
+    #[serde(default)]
+    pub feasible: Option<String>,
+    #[serde(default)]
+    pub active_constraints: Option<String>,
+    #[serde(default)]
+    pub objective_function: Option<String>,
+    #[serde(default)]
+    pub save_configuration: Option<String>,
+    #[serde(default)]
+    pub configuration_status: Option<String>,
+}
+
 // --- ROOT STRUCTURE ---
 #[derive(Debug, Deserialize, Clone)]
 pub struct UnifiedModel {
     pub metadata: Metadata,
+    #[serde(default)]
+    pub system_nodes: Option<SystemNodes>,
     pub tuning: Tuning,
     pub variables: Variables,
     pub physics: Physics,
@@ -399,6 +434,8 @@ pub struct CvNodes {
     pub pv: String,
     pub target: String,
     pub prediction: String,
+    #[serde(default)]
+    pub status: Option<String>,
     // Included to match model.json structure
     #[allow(dead_code)] // Reserved for future HMI/DCS integration
     pub limits: LimitNodes, 
@@ -440,7 +477,6 @@ pub struct MvConfig {
     pub min_move: f64,
     /// PV–SP windup / stuck-valve tracking tolerance (0.0 = off).
     #[serde(default)]
-    #[allow(dead_code)]
     pub mv_pv_tol: f64,
     #[serde(default)]
     pub validity_low: Option<f64>,
@@ -474,12 +510,13 @@ pub struct MvLimits {
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct MvNodes {
-    #[allow(dead_code)] // Reserved for future feedback validation
-    pub pv: String,          // Actual process measurement
+    pub pv: String,          // Actual process measurement (used for mv_pv_tol anti-windup check)
     pub sp: String,          // Setpoint (where MPC writes in RCAS)
     #[allow(dead_code)] // Reserved for valve saturation / windup monitoring
     pub op: String,          // PID output to valve
     pub mode: String,        // Actual PID mode (Generic: 0=Operator, 1=Auto, 2=Cascade, 3=RemoteCascade)
+    #[serde(default)]
+    pub why_off: Option<String>, // Per-MV availability diagnostic node
     #[serde(default)]
     pub target: Option<String>, // Optional economic target node
     pub future_plan: String,

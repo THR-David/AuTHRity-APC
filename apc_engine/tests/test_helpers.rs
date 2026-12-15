@@ -10,6 +10,7 @@ pub fn create_simple_1x1_model() -> UnifiedModel {
             version: "1.0".to_string(),
             model_type: "step_response".to_string(),
         },
+        system_nodes: None,
         tuning: Tuning {
             prediction_horizon: 10,
             control_horizon: 3,
@@ -57,6 +58,7 @@ pub fn create_simple_1x1_model() -> UnifiedModel {
                     pv: "CV1:PV".to_string(),
                     target: "CV1:Target".to_string(),
                     prediction: "CV1:Pred".to_string(),
+                    status: None,
                     limits: LimitNodes {
                         high: "CV1:HL".to_string(),
                         low: "CV1:LL".to_string(),
@@ -92,6 +94,7 @@ pub fn create_simple_1x1_model() -> UnifiedModel {
                     sp: "MV1:SP".to_string(),
                     op: "MV1:OP".to_string(),
                     mode: "MV1:Mode".to_string(),
+                    why_off: None,
                     target: None,
                     future_plan: "MV1:Plan".to_string(),
                     limits: LimitNodes {
@@ -163,6 +166,7 @@ pub fn create_2x2_model() -> UnifiedModel {
             pv: "CV2:PV".to_string(),
             target: "CV2:Target".to_string(),
             prediction: "CV2:Pred".to_string(),
+            status: None,
             limits: LimitNodes {
                 high: "CV2:HL".to_string(),
                 low: "CV2:LL".to_string(),
@@ -200,6 +204,7 @@ pub fn create_2x2_model() -> UnifiedModel {
             sp: "MV2:SP".to_string(),
             op: "MV2:OP".to_string(),
             mode: "MV2:Mode".to_string(),
+            why_off: None,
             target: None,
             future_plan: "MV2:Plan".to_string(),
             limits: LimitNodes {

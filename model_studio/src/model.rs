@@ -796,6 +796,74 @@ impl StudioModel {
         self.sync_dimensions();
     }
 
+    /// Reorder a CV row (`from -> to`) keeping all gain, parametric, step-response, and cell-meta arrays in lockstep.
+    pub fn move_cv_row(&mut self, from: usize, to: usize) {
+        self.sync_dimensions();
+        let n = self.cvs.len();
+        if from >= n || to >= n || from == to {
+            return;
+        }
+        fn mv_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
+            if from < v.len() && to < v.len() {
+                let item = v.remove(from);
+                v.insert(to, item);
+            }
+        }
+        mv_item(&mut self.cvs, from, to);
+        mv_item(&mut self.gain, from, to);
+        mv_item(&mut self.tau, from, to);
+        mv_item(&mut self.dead_time, from, to);
+        mv_item(&mut self.gain_dv, from, to);
+        mv_item(&mut self.tau_dv, from, to);
+        mv_item(&mut self.dead_time_dv, from, to);
+        mv_item(&mut self.step_coefficients, from, to);
+        mv_item(&mut self.dv_coefficients, from, to);
+        mv_item(&mut self.mv_cell_meta, from, to);
+        mv_item(&mut self.dv_cell_meta, from, to);
+    }
+
+    /// Reorder an MV column (`from -> to`) keeping all gain, parametric, step-response, and cell-meta arrays in lockstep.
+    pub fn move_mv_col(&mut self, from: usize, to: usize) {
+        self.sync_dimensions();
+        let n = self.mvs.len();
+        if from >= n || to >= n || from == to {
+            return;
+        }
+        fn mv_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
+            if from < v.len() && to < v.len() {
+                let item = v.remove(from);
+                v.insert(to, item);
+            }
+        }
+        mv_item(&mut self.mvs, from, to);
+        for r in &mut self.gain { mv_item(r, from, to); }
+        for r in &mut self.tau { mv_item(r, from, to); }
+        for r in &mut self.dead_time { mv_item(r, from, to); }
+        for r in &mut self.step_coefficients { mv_item(r, from, to); }
+        for r in &mut self.mv_cell_meta { mv_item(r, from, to); }
+    }
+
+    /// Reorder a DV column (`from -> to`) keeping all DV gain, parametric, step-response, and cell-meta arrays in lockstep.
+    pub fn move_dv_col(&mut self, from: usize, to: usize) {
+        self.sync_dimensions();
+        let n = self.dvs.len();
+        if from >= n || to >= n || from == to {
+            return;
+        }
+        fn mv_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
+            if from < v.len() && to < v.len() {
+                let item = v.remove(from);
+                v.insert(to, item);
+            }
+        }
+        mv_item(&mut self.dvs, from, to);
+        for r in &mut self.gain_dv { mv_item(r, from, to); }
+        for r in &mut self.tau_dv { mv_item(r, from, to); }
+        for r in &mut self.dead_time_dv { mv_item(r, from, to); }
+        for r in &mut self.dv_coefficients { mv_item(r, from, to); }
+        for r in &mut self.dv_cell_meta { mv_item(r, from, to); }
+    }
+
     /// Ensure `base_curve` is captured for `(cv_i, in_j, is_dv)` before applying non-destructive CurveOps.
     pub fn ensure_cell_base_curve(&mut self, cv_i: usize, in_j: usize, is_dv: bool) {
         self.sync_dimensions();
@@ -1082,39 +1150,551 @@ impl StudioModel {
                 .collect(),
         }
     }
+}
 
-    /// Compute steady-state gain matrix G (num_cv × num_mv) and Relative Gain Array (RGA) if square & invertible.
-    pub fn steady_state_gain_and_rga(&self) -> (DMatrix<f64>, Option<DMatrix<f64>>, Option<f64>) {
-        let n_cv = self.cvs.len();
-        let n_mv = self.mvs.len();
+/// Scaled Non-Square RGA & SVD conditioning analysis for either the full CV × MV matrix
+/// or a user-selected sub-matrix (e.g. a 2×2 product-quality block).
+#[derive(Debug, Clone)]
+pub struct RgaAnalysis {
+    pub cv_indices: Vec<usize>,
+    pub mv_indices: Vec<usize>,
+    pub g_raw: DMatrix<f64>,
+    pub g_scaled: DMatrix<f64>,
+    pub rga: DMatrix<f64>,
+    pub singular_values: Vec<f64>,
+    pub cond_scaled: f64,
+    pub cond_raw: f64,
+    pub max_abs_rga: f64,
+    pub rga_number: f64,
+    pub is_square: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct GainDiffRow {
+    pub cv_name: String,
+    pub input_name: String,
+    pub is_dv: bool,
+    pub active_k: f64,
+    pub ref_k: f64,
+    pub delta_k: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct TuningDiffRow {
+    pub variable: String,
+    pub role: &'static str,
+    pub parameter: String,
+    pub active_val: String,
+    pub ref_val: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ControllerDiffSummary {
+    pub added_cvs: Vec<String>,
+    pub removed_cvs: Vec<String>,
+    pub added_mvs: Vec<String>,
+    pub removed_mvs: Vec<String>,
+    pub added_dvs: Vec<String>,
+    pub removed_dvs: Vec<String>,
+    pub gain_diffs: Vec<GainDiffRow>,
+    pub tuning_diffs: Vec<TuningDiffRow>,
+}
+
+impl ControllerDiffSummary {
+    pub fn total_changes(&self) -> usize {
+        self.added_cvs.len()
+            + self.removed_cvs.len()
+            + self.added_mvs.len()
+            + self.removed_mvs.len()
+            + self.added_dvs.len()
+            + self.removed_dvs.len()
+            + self.gain_diffs.len()
+            + self.tuning_diffs.len()
+    }
+}
+
+impl StudioModel {
+    fn cv_scaling_span(cv: &StudioCv) -> f64 {
+        let op_span = (cv.high - cv.low).abs();
+        if op_span > 1e-6 {
+            return op_span;
+        }
+        let eng_span = (cv.high_high - cv.low_low).abs();
+        if eng_span > 1e-6 {
+            return eng_span;
+        }
+        1.0
+    }
+
+    /// Steady-state gain (or tail ramp rate EU/min for integrating CVs) for a step curve.
+    pub fn steady_or_ramp_gain(curve: &[f64], ts_sec: f64, is_integrating: bool) -> f64 {
+        if curve.is_empty() {
+            return 0.0;
+        }
+        if is_integrating && curve.len() >= 3 && ts_sec > 0.0 {
+            let n = curve.len();
+            let tail_span = (n / 5).clamp(2, 12).min(n - 1);
+            let dy = curve[n - 1] - curve[n - 1 - tail_span];
+            let dt_min = (tail_span as f64 * ts_sec) / 60.0;
+            if dt_min > 1e-9 {
+                dy / dt_min
+            } else {
+                0.0
+            }
+        } else {
+            *curve.last().unwrap_or(&0.0)
+        }
+    }
+
+    /// Scaled Non-Square RGA via Moore-Penrose pseudoinverse `Lambda = Gs ∘ (Gs+)^T`
+    /// and SVD conditioning for an arbitrary subset of CVs and MVs.
+    pub fn analyze_rga_submatrix(
+        &self,
+        cv_indices: &[usize],
+        mv_indices: &[usize],
+    ) -> Option<RgaAnalysis> {
+        let cv_idx: Vec<usize> = cv_indices
+            .iter()
+            .copied()
+            .filter(|&i| i < self.cvs.len())
+            .collect();
+        let mv_idx: Vec<usize> = mv_indices
+            .iter()
+            .copied()
+            .filter(|&j| j < self.mvs.len())
+            .collect();
+        let m = cv_idx.len();
+        let n = mv_idx.len();
+        if m == 0 || n == 0 {
+            return None;
+        }
+
         let curves = self.active_mv_curves();
-        let mut g = DMatrix::zeros(n_cv, n_mv);
-        for i in 0..n_cv {
-            for j in 0..n_mv {
-                g[(i, j)] = curves[i][j].last().copied().unwrap_or(0.0);
+        let ts = self.sample_time.max(0.1);
+        let mut g_raw = DMatrix::zeros(m, n);
+        let mut g_scaled = DMatrix::zeros(m, n);
+
+        for (ri, &ci) in cv_idx.iter().enumerate() {
+            let cv = &self.cvs[ci];
+            let cv_span = Self::cv_scaling_span(cv);
+            for (cj, &mj) in mv_idx.iter().enumerate() {
+                let mv = &self.mvs[mj];
+                let mv_move = mv.typical_move.abs().max(1e-6);
+                let raw_k = Self::steady_or_ramp_gain(&curves[ci][mj], ts, cv.is_integrating);
+                g_raw[(ri, cj)] = raw_k;
+                g_scaled[(ri, cj)] = raw_k * (mv_move / cv_span);
             }
         }
-        let cond = if n_cv > 0 && n_mv > 0 {
-            let svd = g.clone().svd(false, false);
-            let smin = svd.singular_values.min();
-            let smax = svd.singular_values.max();
-            if smin > 1e-12 {
-                Some(smax / smin)
-            } else {
-                Some(f64::INFINITY)
+
+        let svd_scaled = g_scaled.clone().svd(true, true);
+        let singular_values: Vec<f64> = svd_scaled.singular_values.iter().copied().collect();
+        let smax = singular_values.first().copied().unwrap_or(0.0);
+        let smin = singular_values.last().copied().unwrap_or(0.0);
+        let cond_scaled = if smax <= 1e-12 || smin <= 1e-12 {
+            f64::INFINITY
+        } else {
+            smax / smin
+        };
+
+        let svd_raw = g_raw.clone().svd(false, false);
+        let rmax = svd_raw.singular_values.max();
+        let rmin = svd_raw.singular_values.min();
+        let cond_raw = if rmax <= 1e-12 || rmin <= 1e-12 {
+            f64::INFINITY
+        } else {
+            rmax / rmin
+        };
+
+        let tol = (smax * 1e-10).max(1e-12);
+        let rga = match svd_scaled.pseudo_inverse(tol) {
+            Ok(pinv) => g_scaled.component_mul(&pinv.transpose()),
+            Err(_) => DMatrix::zeros(m, n),
+        };
+
+        let mut max_abs_rga = 0.0_f64;
+        for v in rga.iter() {
+            if v.is_finite() {
+                max_abs_rga = max_abs_rga.max(v.abs());
             }
+        }
+
+        let rga_number = if m == n {
+            let mut sum = 0.0;
+            for i in 0..m {
+                for j in 0..n {
+                    let target = if i == j { 1.0 } else { 0.0 };
+                    sum += (rga[(i, j)] - target).abs();
+                }
+            }
+            sum
         } else {
-            None
+            rga.iter().map(|v| v.abs()).sum()
         };
-        let rga = if n_cv > 0 && n_cv == n_mv {
-            g.clone().try_inverse().map(|g_inv| {
-                let g_inv_t = g_inv.transpose();
-                g.component_mul(&g_inv_t)
-            })
+
+        Some(RgaAnalysis {
+            cv_indices: cv_idx,
+            mv_indices: mv_idx,
+            g_raw,
+            g_scaled,
+            rga,
+            singular_values,
+            cond_scaled,
+            cond_raw,
+            max_abs_rga,
+            rga_number,
+            is_square: m == n,
+        })
+    }
+
+    /// Analyze the full CV × MV matrix using scaled non-square RGA & SVD.
+    pub fn analyze_full_rga(&self) -> Option<RgaAnalysis> {
+        let cvs: Vec<usize> = (0..self.cvs.len()).collect();
+        let mvs: Vec<usize> = (0..self.mvs.len()).collect();
+        self.analyze_rga_submatrix(&cvs, &mvs)
+    }
+
+    /// Scan all connected 2×2 sub-matrices and return the highest-collinearity blocks
+    /// as `(cv1, cv2, mv1, mv2, cond_scaled, max_abs_rga)`, sorted worst-first.
+    pub fn worst_collinear_2x2_blocks(&self, limit: usize) -> Vec<(usize, usize, usize, usize, f64, f64)> {
+        let n_cv = self.cvs.len();
+        let n_mv = self.mvs.len();
+        if n_cv < 2 || n_mv < 2 {
+            return Vec::new();
+        }
+        let curves = self.active_mv_curves();
+        let ts = self.sample_time.max(0.1);
+        let mut gs = DMatrix::zeros(n_cv, n_mv);
+        for i in 0..n_cv {
+            let span = Self::cv_scaling_span(&self.cvs[i]);
+            for j in 0..n_mv {
+                let raw = Self::steady_or_ramp_gain(&curves[i][j], ts, self.cvs[i].is_integrating);
+                gs[(i, j)] = raw * (self.mvs[j].typical_move.abs().max(1e-6) / span);
+            }
+        }
+
+        let mut results: Vec<(usize, usize, usize, usize, f64, f64)> = Vec::new();
+        for c1 in 0..n_cv {
+            for c2 in (c1 + 1)..n_cv {
+                for m1 in 0..n_mv {
+                    for m2 in (m1 + 1)..n_mv {
+                        let a = gs[(c1, m1)];
+                        let b = gs[(c1, m2)];
+                        let c = gs[(c2, m1)];
+                        let d = gs[(c2, m2)];
+                        // Require all 4 entries non-negligible so we only flag genuinely coupled 2x2 loops
+                        let row1_norm = (a * a + b * b).sqrt();
+                        let row2_norm = (c * c + d * d).sqrt();
+                        let col1_norm = (a * a + c * c).sqrt();
+                        let col2_norm = (b * b + d * d).sqrt();
+                        if row1_norm < 1e-5 || row2_norm < 1e-5 || col1_norm < 1e-5 || col2_norm < 1e-5 {
+                            continue;
+                        }
+                        if a.abs() < 1e-6 || b.abs() < 1e-6 || c.abs() < 1e-6 || d.abs() < 1e-6 {
+                            continue;
+                        }
+                        let det = a * d - b * c;
+                        let frob_sq = a * a + b * b + c * c + d * d;
+                        let disc = (frob_sq * frob_sq - 4.0 * det * det).max(0.0).sqrt();
+                        let s1 = ((frob_sq + disc) * 0.5).max(0.0).sqrt();
+                        let s2 = ((frob_sq - disc) * 0.5).max(0.0).sqrt();
+                        let cond = if s2 > 1e-12 { s1 / s2 } else { 9999.0 };
+                        let lam11 = if det.abs() > 1e-12 {
+                            (a * d) / det
+                        } else {
+                            9999.0
+                        };
+                        let lam12 = 1.0 - lam11;
+                        let max_rga = lam11.abs().max(lam12.abs()).min(9999.0);
+                        if max_rga >= 1.5 || cond >= 8.0 {
+                            results.push((c1, c2, m1, m2, cond.min(9999.0), max_rga));
+                        }
+                    }
+                }
+            }
+        }
+        results.sort_by(|x, y| {
+            y.5.partial_cmp(&x.5)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| y.4.partial_cmp(&x.4).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        results.truncate(limit);
+        results
+    }
+
+    /// Compare this controller (`self`) against a reference sibling controller (`other`).
+    pub fn diff_against(&self, other: &StudioModel) -> ControllerDiffSummary {
+        let mut diff = ControllerDiffSummary::default();
+
+        let self_cv_map: HashMap<&str, usize> = self
+            .cvs
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.name.as_str(), i))
+            .collect();
+        let ref_cv_map: HashMap<&str, usize> = other
+            .cvs
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.name.as_str(), i))
+            .collect();
+
+        let self_mv_map: HashMap<&str, usize> = self
+            .mvs
+            .iter()
+            .enumerate()
+            .map(|(j, m)| (m.name.as_str(), j))
+            .collect();
+        let ref_mv_map: HashMap<&str, usize> = other
+            .mvs
+            .iter()
+            .enumerate()
+            .map(|(j, m)| (m.name.as_str(), j))
+            .collect();
+
+        let self_dv_map: HashMap<&str, usize> = self
+            .dvs
+            .iter()
+            .enumerate()
+            .map(|(j, d)| (d.name.as_str(), j))
+            .collect();
+        let ref_dv_map: HashMap<&str, usize> = other
+            .dvs
+            .iter()
+            .enumerate()
+            .map(|(j, d)| (d.name.as_str(), j))
+            .collect();
+
+        for c in &self.cvs {
+            if !ref_cv_map.contains_key(c.name.as_str()) {
+                diff.added_cvs.push(c.name.clone());
+            }
+        }
+        for c in &other.cvs {
+            if !self_cv_map.contains_key(c.name.as_str()) {
+                diff.removed_cvs.push(c.name.clone());
+            }
+        }
+        for m in &self.mvs {
+            if !ref_mv_map.contains_key(m.name.as_str()) {
+                diff.added_mvs.push(m.name.clone());
+            }
+        }
+        for m in &other.mvs {
+            if !self_mv_map.contains_key(m.name.as_str()) {
+                diff.removed_mvs.push(m.name.clone());
+            }
+        }
+        for d in &self.dvs {
+            if !ref_dv_map.contains_key(d.name.as_str()) {
+                diff.added_dvs.push(d.name.clone());
+            }
+        }
+        for d in &other.dvs {
+            if !self_dv_map.contains_key(d.name.as_str()) {
+                diff.removed_dvs.push(d.name.clone());
+            }
+        }
+
+        // Controller-level horizon / timing diffs
+        let mut push_t = |var: &str, role: &'static str, param: &str, a: String, b: String| {
+            if a != b {
+                diff.tuning_diffs.push(TuningDiffRow {
+                    variable: var.to_string(),
+                    role,
+                    parameter: param.to_string(),
+                    active_val: a,
+                    ref_val: b,
+                });
+            }
+        };
+        if (self.sample_time - other.sample_time).abs() > 1e-6 {
+            push_t(
+                "Controller",
+                "Global",
+                "Sample Time (s)",
+                format!("{:.1}", self.sample_time),
+                format!("{:.1}", other.sample_time),
+            );
+        }
+        if self.prediction_horizon != other.prediction_horizon {
+            push_t(
+                "Controller",
+                "Global",
+                "Prediction Horizon P",
+                self.prediction_horizon.to_string(),
+                other.prediction_horizon.to_string(),
+            );
+        }
+        if self.control_horizon != other.control_horizon {
+            push_t(
+                "Controller",
+                "Global",
+                "Control Horizon M",
+                self.control_horizon.to_string(),
+                other.control_horizon.to_string(),
+            );
+        }
+
+        // Per-CV tuning diffs
+        for cv in &self.cvs {
+            if let Some(&ri) = ref_cv_map.get(cv.name.as_str()) {
+                let rcv = &other.cvs[ri];
+                if cv.rank != rcv.rank {
+                    push_t(&cv.name, "CV", "Rank High", cv.rank.to_string(), rcv.rank.to_string());
+                }
+                if cv.rank_low != rcv.rank_low {
+                    push_t(&cv.name, "CV", "Rank Low", cv.rank_low.to_string(), rcv.rank_low.to_string());
+                }
+                if (cv.ece_high - rcv.ece_high).abs() > 1e-6 {
+                    push_t(&cv.name, "CV", "SS ECE High", format!("{:.4}", cv.ece_high), format!("{:.4}", rcv.ece_high));
+                }
+                if (cv.ece_low - rcv.ece_low).abs() > 1e-6 {
+                    push_t(&cv.name, "CV", "SS ECE Low", format!("{:.4}", cv.ece_low), format!("{:.4}", rcv.ece_low));
+                }
+                if (cv.dyn_ece_high - rcv.dyn_ece_high).abs() > 1e-6 {
+                    push_t(&cv.name, "CV", "Dyn ECE High", format!("{:.4}", cv.dyn_ece_high), format!("{:.4}", rcv.dyn_ece_high));
+                }
+                if (cv.dyn_ece_low - rcv.dyn_ece_low).abs() > 1e-6 {
+                    push_t(&cv.name, "CV", "Dyn ECE Low", format!("{:.4}", cv.dyn_ece_low), format!("{:.4}", rcv.dyn_ece_low));
+                }
+                if (cv.low - rcv.low).abs() > 1e-6 {
+                    push_t(&cv.name, "CV", "Op Low", format!("{:.3}", cv.low), format!("{:.3}", rcv.low));
+                }
+                if (cv.high - rcv.high).abs() > 1e-6 {
+                    push_t(&cv.name, "CV", "Op High", format!("{:.3}", cv.high), format!("{:.3}", rcv.high));
+                }
+                if (cv.lp_cost - rcv.lp_cost).abs() > 1e-6 {
+                    push_t(&cv.name, "CV", "LP Cost", format!("{:.4}", cv.lp_cost), format!("{:.4}", rcv.lp_cost));
+                }
+                if cv.is_integrating != rcv.is_integrating {
+                    push_t(
+                        &cv.name,
+                        "CV",
+                        "Integrating",
+                        cv.is_integrating.to_string(),
+                        rcv.is_integrating.to_string(),
+                    );
+                }
+            }
+        }
+
+        // Per-MV tuning diffs
+        for mv in &self.mvs {
+            if let Some(&rj) = ref_mv_map.get(mv.name.as_str()) {
+                let rmv = &other.mvs[rj];
+                if mv.opt_type != rmv.opt_type {
+                    push_t(
+                        &mv.name,
+                        "MV",
+                        "Opt Type",
+                        mv.opt_type.label().to_string(),
+                        rmv.opt_type.label().to_string(),
+                    );
+                }
+                if (mv.lp_cost - rmv.lp_cost).abs() > 1e-6 {
+                    push_t(&mv.name, "MV", "LP Cost", format!("{:.4}", mv.lp_cost), format!("{:.4}", rmv.lp_cost));
+                }
+                if (mv.weight_r - rmv.weight_r).abs() > 1e-6 {
+                    push_t(&mv.name, "MV", "Move Weight R", format!("{:.4}", mv.weight_r), format!("{:.4}", rmv.weight_r));
+                }
+                if (mv.max_move - rmv.max_move).abs() > 1e-6 {
+                    push_t(&mv.name, "MV", "Max Move", format!("{:.4}", mv.max_move), format!("{:.4}", rmv.max_move));
+                }
+                if (mv.max_ss_move - rmv.max_ss_move).abs() > 1e-6 {
+                    push_t(&mv.name, "MV", "SS Move Limit", format!("{:.4}", mv.max_ss_move), format!("{:.4}", rmv.max_ss_move));
+                }
+                if (mv.low - rmv.low).abs() > 1e-6 {
+                    push_t(&mv.name, "MV", "Op Low", format!("{:.3}", mv.low), format!("{:.3}", rmv.low));
+                }
+                if (mv.high - rmv.high).abs() > 1e-6 {
+                    push_t(&mv.name, "MV", "Op High", format!("{:.3}", mv.high), format!("{:.3}", rmv.high));
+                }
+            }
+        }
+
+        // Gain diffs across shared (CV, MV) and (CV, DV) pairs
+        let a_mv = self.active_mv_curves();
+        let r_mv = other.active_mv_curves();
+        let a_dv = self.active_dv_curves();
+        let r_dv = other.active_dv_curves();
+        let ts_a = self.sample_time.max(0.1);
+        let ts_r = other.sample_time.max(0.1);
+
+        for (ci, cv) in self.cvs.iter().enumerate() {
+            if let Some(&rci) = ref_cv_map.get(cv.name.as_str()) {
+                for (mj, mv) in self.mvs.iter().enumerate() {
+                    if let Some(&rmj) = ref_mv_map.get(mv.name.as_str()) {
+                        let ak = Self::steady_or_ramp_gain(&a_mv[ci][mj], ts_a, cv.is_integrating);
+                        let rk = Self::steady_or_ramp_gain(&r_mv[rci][rmj], ts_r, other.cvs[rci].is_integrating);
+                        if (ak - rk).abs() > 1e-5 {
+                            diff.gain_diffs.push(GainDiffRow {
+                                cv_name: cv.name.clone(),
+                                input_name: mv.name.clone(),
+                                is_dv: false,
+                                active_k: ak,
+                                ref_k: rk,
+                                delta_k: ak - rk,
+                            });
+                        }
+                    }
+                }
+                for (dj, dv) in self.dvs.iter().enumerate() {
+                    if let Some(&rdj) = ref_dv_map.get(dv.name.as_str()) {
+                        let ak = Self::steady_or_ramp_gain(&a_dv[ci][dj], ts_a, cv.is_integrating);
+                        let rk = Self::steady_or_ramp_gain(&r_dv[rci][rdj], ts_r, other.cvs[rci].is_integrating);
+                        if (ak - rk).abs() > 1e-5 {
+                            diff.gain_diffs.push(GainDiffRow {
+                                cv_name: cv.name.clone(),
+                                input_name: dv.name.clone(),
+                                is_dv: true,
+                                active_k: ak,
+                                ref_k: rk,
+                                delta_k: ak - rk,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        diff
+    }
+
+    /// Lookup a matching step curve from a reference controller by `(cv_name, input_name, is_dv)`,
+    /// resampled onto `(target_ts, target_p)` for direct visual overlay.
+    pub fn lookup_resampled_curve_by_name(
+        &self,
+        cv_name: &str,
+        input_name: &str,
+        is_dv: bool,
+        target_ts: f64,
+        target_p: usize,
+    ) -> Option<(Vec<f64>, bool)> {
+        let ci = self.cvs.iter().position(|c| c.name == cv_name)?;
+        let is_int = self.cvs[ci].is_integrating;
+        let src_ts = self.sample_time.max(0.1);
+        let raw_curve = if is_dv {
+            let dj = self.dvs.iter().position(|d| d.name == input_name)?;
+            self.active_dv_curves().get(ci)?.get(dj)?.clone()
         } else {
-            None
+            let mj = self.mvs.iter().position(|m| m.name == input_name)?;
+            self.active_mv_curves().get(ci)?.get(mj)?.clone()
         };
-        (g, rga, cond)
+        if raw_curve.is_empty() {
+            return None;
+        }
+        let adapted = resample_step_curve(&raw_curve, src_ts, target_ts.max(0.1), target_p.max(1), is_int);
+        Some((adapted, is_int))
+    }
+
+    /// Compute steady-state gain matrix G (num_cv × num_mv) and Relative Gain Array (RGA) via scaled pseudoinverse.
+    #[allow(dead_code)]
+    pub fn steady_state_gain_and_rga(&self) -> (DMatrix<f64>, Option<DMatrix<f64>>, Option<f64>) {
+        if let Some(a) = self.analyze_full_rga() {
+            (a.g_raw, Some(a.rga), Some(a.cond_scaled))
+        } else {
+            (DMatrix::zeros(self.cvs.len(), self.mvs.len()), None, None)
+        }
     }
 
     /// Sanitized system node prefix matching AuTHRity OPC UA conventions.
@@ -1182,6 +1762,11 @@ impl StudioModel {
                         &cv.name,
                         "Prediction",
                     ),
+                    status: Some(self.deploy.resolve(
+                        &format!("CV:{}:Status", cv.name),
+                        &cv.name,
+                        "Status",
+                    )),
                     limits: LimitNodes {
                         high: self.deploy.resolve(
                             &format!("CV:{}:HighLimit", cv.name),
@@ -1252,6 +1837,11 @@ impl StudioModel {
                     sp: self.deploy.resolve(&format!("MV:{}:SP", mv.name), &mv.name, "SP"),
                     op: self.deploy.resolve(&format!("MV:{}:OP", mv.name), &mv.name, "OP"),
                     mode: self.deploy.resolve(&format!("MV:{}:Mode", mv.name), &mv.name, "Mode"),
+                    why_off: Some(self.deploy.resolve(
+                        &format!("MV:{}:WhyOff", mv.name),
+                        &mv.name,
+                        "WhyOff",
+                    )),
                     target: mv
                         .target
                         .filter(|_| mv.target_weight > 0.0)
@@ -1347,6 +1937,26 @@ impl StudioModel {
             },
         };
 
+        let sys_n = |param: &str| {
+            Some(self.deploy.resolve(&format!("SYS:{}", param), &clean, param))
+        };
+        let system_nodes = Some(authrity_apc_engine::config::SystemNodes {
+            namespace: Some(self.deploy.effective_namespace(&clean)),
+            operating_mode: sys_n("OperatingMode"),
+            heartbeat: sys_n("Heartbeat"),
+            controller_status: sys_n("ControllerStatus"),
+            why_off: sys_n("WhyOff"),
+            last_run_time: sys_n("LastRunTime"),
+            execution_time_ms: sys_n("ExecutionTimeMs"),
+            next_run: sys_n("NextRun"),
+            solver_status: sys_n("SolverStatus"),
+            feasible: sys_n("Feasible"),
+            active_constraints: sys_n("ActiveConstraints"),
+            objective_function: sys_n("ObjectiveFunction"),
+            save_configuration: sys_n("SaveConfiguration"),
+            configuration_status: sys_n("ConfigurationStatus"),
+        });
+
         UnifiedModel {
             metadata: Metadata {
                 name: clean,
@@ -1354,6 +1964,7 @@ impl StudioModel {
                 version: self.version.clone(),
                 model_type: self.kind.as_str().to_string(),
             },
+            system_nodes,
             tuning: Tuning {
                 prediction_horizon: self.prediction_horizon,
                 control_horizon: self.control_horizon,
@@ -2470,6 +3081,53 @@ impl StudioModel {
         });
 
         checks
+    }
+
+    /// Re-key persisted `deploy.io_overrides` whenever a CV, MV, or DV is renamed in Configuration.
+    /// `role_prefix` is `"CV"`, `"MV"`, or `"DV"`.
+    pub fn propagate_variable_rename(&mut self, role_prefix: &str, old_name: &str, new_name: &str) {
+        if old_name == new_name || old_name.is_empty() || new_name.is_empty() {
+            return;
+        }
+        let old_prefix = format!("{}:{}:", role_prefix, old_name);
+        let new_prefix = format!("{}:{}:", role_prefix, new_name);
+        let matching_keys: Vec<String> = self
+            .deploy
+            .io_overrides
+            .keys()
+            .filter(|k| k.starts_with(&old_prefix))
+            .cloned()
+            .collect();
+        for old_key in matching_keys {
+            if let Some(val) = self.deploy.io_overrides.remove(&old_key) {
+                let suffix = &old_key[old_prefix.len()..];
+                let new_key = format!("{}{}", new_prefix, suffix);
+                self.deploy.io_overrides.insert(new_key, val);
+            }
+        }
+    }
+
+    /// Return any duplicate non-empty variable names across CVs, MVs, and DVs.
+    pub fn duplicate_variable_names(&self) -> Vec<String> {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for name in self
+            .cvs
+            .iter()
+            .map(|c| c.name.trim())
+            .chain(self.mvs.iter().map(|m| m.name.trim()))
+            .chain(self.dvs.iter().map(|d| d.name.trim()))
+        {
+            if !name.is_empty() {
+                *counts.entry(name.to_string()).or_insert(0) += 1;
+            }
+        }
+        let mut dups: Vec<String> = counts
+            .into_iter()
+            .filter(|(_, c)| *c > 1)
+            .map(|(k, _)| k)
+            .collect();
+        dups.sort();
+        dups
     }
 
     /// Generate OPC UA node map YAML (pure RCAS — no ModeTarget node).

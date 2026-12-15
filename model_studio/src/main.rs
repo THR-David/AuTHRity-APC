@@ -19,28 +19,27 @@ mod vector_ops;
 
 use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, Stroke};
 use icons::Icon;
-use model::{StudioCv, StudioDv, StudioMv};
-use project::{AppPreferences, IdCase, StudioDataset, StudioProject, VectorList, VectorRole};
+use project::{AppPreferences, IdCase, StudioDataset, StudioProject, VectorList};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use theme::{ThemePreset, ThemeTokens};
 use ui::{
     cases_tab::{CaseSubTab, CasesTabState},
     datasets_tab::DatasetsTabState,
-    deploy_tab::{DeploySubTab, DeployTabState},
+    deploy_tab::DeployTabState,
     matrix::MatrixTabState,
-    opt_tab::{OptSubTab, OptTabState},
+    opt_tab::OptTabState,
     sim_tab::SimTabState,
 };
 
 #[derive(PartialEq, Eq, Clone, Copy)]
-enum SidebarSection {
+pub(crate) enum SidebarSection {
     Datasets,
     Controller,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
-enum ActiveView {
+pub(crate) enum ActiveView {
     Welcome,
     Datasets,
     MasterVariables,
@@ -52,7 +51,7 @@ enum ActiveView {
 }
 
 impl ActiveView {
-    fn accent(&self, tokens: &ThemeTokens) -> egui::Color32 {
+    pub(crate) fn accent(&self, tokens: &ThemeTokens) -> egui::Color32 {
         match self {
             ActiveView::Welcome => tokens.accent_primary,
             ActiveView::Datasets => tokens.accent_datasets,
@@ -64,7 +63,7 @@ impl ActiveView {
         }
     }
 
-    fn breadcrumb(&self) -> &'static str {
+    pub(crate) fn breadcrumb(&self) -> &'static str {
         match self {
             ActiveView::Welcome => "START  /  New Project, Open Project & Recent Projects",
             ActiveView::Datasets => "DATASETS & VECTORS  /  Historian, Formulas & Slice Editor",
@@ -79,14 +78,14 @@ impl ActiveView {
 }
 
 #[derive(Clone)]
-enum SidebarClipboard {
+pub(crate) enum SidebarClipboard {
     Dataset(StudioDataset),
     VectorList(VectorList),
     Case(IdCase),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RenameTarget {
+pub(crate) enum RenameTarget {
     Dataset(usize),
     VectorList(usize, usize),
     Controller(usize),
@@ -94,44 +93,66 @@ enum RenameTarget {
     CaseFolder(usize),
 }
 
-struct ModelStudioApp {
-    project: StudioProject,
-    current_project_path: Option<PathBuf>,
-    prefs: AppPreferences,
-    active_view: ActiveView,
-    sidebar_section: SidebarSection,
-    theme_preset: ThemePreset,
-    theme_applied: Option<ThemePreset>,
-    show_sidebar: bool,
-    show_shortcuts_modal: bool,
-    show_about_modal: bool,
+#[derive(Clone)]
+pub(crate) enum PendingUnsavedAction {
+    CloseWindow,
+    NewProject,
+    OpenProjectDialog,
+    OpenProjectPath(PathBuf),
+}
 
-    datasets_state: DatasetsTabState,
-    matrix_state: MatrixTabState,
-    cases_state: CasesTabState,
-    opt_state: OptTabState,
-    sim_state: SimTabState,
-    deploy_state: DeployTabState,
-    project_status: String,
+pub(crate) struct ModelStudioApp {
+    pub(crate) project: StudioProject,
+    pub(crate) current_project_path: Option<PathBuf>,
+    pub(crate) saved_fingerprint: u64,
+    pub(crate) is_dirty: bool,
+    pub(crate) last_dirty_check: std::time::Instant,
+    pub(crate) last_window_title: String,
+    pub(crate) pending_unsaved_action: Option<PendingUnsavedAction>,
+    pub(crate) allow_close: bool,
+    pub(crate) prefs: AppPreferences,
+    pub(crate) active_view: ActiveView,
+    pub(crate) sidebar_section: SidebarSection,
+    pub(crate) theme_preset: ThemePreset,
+    pub(crate) theme_applied: Option<ThemePreset>,
+    pub(crate) show_sidebar: bool,
+    pub(crate) show_shortcuts_modal: bool,
+    pub(crate) show_about_modal: bool,
+
+    pub(crate) datasets_state: DatasetsTabState,
+    pub(crate) matrix_state: MatrixTabState,
+    pub(crate) cases_state: CasesTabState,
+    pub(crate) opt_state: OptTabState,
+    pub(crate) sim_state: SimTabState,
+    pub(crate) deploy_state: DeployTabState,
+    pub(crate) project_status: String,
 
     // Sidebar folder tree, right-click Copy/Paste clipboard, and inline Rename state
-    collapsed_datasets: HashSet<usize>,
-    expanded_all_vectors: HashSet<usize>,
-    expanded_folders: HashSet<(usize, usize)>,
-    collapsed_case_folders: HashSet<String>,
-    clipboard: Option<SidebarClipboard>,
-    rename_target: Option<RenameTarget>,
-    rename_buf: String,
-    rename_focus_next: bool,
+    pub(crate) collapsed_datasets: HashSet<usize>,
+    pub(crate) expanded_all_vectors: HashSet<usize>,
+    pub(crate) expanded_folders: HashSet<(usize, usize)>,
+    pub(crate) collapsed_case_folders: HashSet<String>,
+    pub(crate) clipboard: Option<SidebarClipboard>,
+    pub(crate) rename_target: Option<RenameTarget>,
+    pub(crate) rename_buf: String,
+    pub(crate) rename_focus_next: bool,
 }
 
 impl Default for ModelStudioApp {
     fn default() -> Self {
         let prefs = AppPreferences::load();
         let theme_preset = ThemePreset::from_label(&prefs.theme_name);
+        let project = StudioProject::new_blank();
+        let saved_fingerprint = project.structural_fingerprint();
         Self {
-            project: StudioProject::new_blank(),
+            project,
             current_project_path: None,
+            saved_fingerprint,
+            is_dirty: false,
+            last_dirty_check: std::time::Instant::now(),
+            last_window_title: String::new(),
+            pending_unsaved_action: None,
+            allow_close: false,
             prefs,
             active_view: ActiveView::Welcome,
             sidebar_section: SidebarSection::Datasets,
@@ -160,6 +181,38 @@ impl Default for ModelStudioApp {
 }
 
 impl ModelStudioApp {
+    fn mark_clean(&mut self) {
+        self.saved_fingerprint = self.project.structural_fingerprint();
+        self.is_dirty = false;
+        self.last_dirty_check = std::time::Instant::now();
+    }
+
+    fn refresh_dirty_now(&mut self) {
+        self.is_dirty = self.project.structural_fingerprint() != self.saved_fingerprint;
+        self.last_dirty_check = std::time::Instant::now();
+    }
+
+    pub(crate) fn request_guarded_action(&mut self, action: PendingUnsavedAction, ctx: &egui::Context) {
+        self.refresh_dirty_now();
+        if self.is_dirty {
+            self.pending_unsaved_action = Some(action);
+        } else {
+            self.execute_pending_action(action, ctx);
+        }
+    }
+
+    fn execute_pending_action(&mut self, action: PendingUnsavedAction, ctx: &egui::Context) {
+        match action {
+            PendingUnsavedAction::CloseWindow => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            PendingUnsavedAction::NewProject => self.new_project(),
+            PendingUnsavedAction::OpenProjectDialog => self.open_project_dialog(),
+            PendingUnsavedAction::OpenProjectPath(p) => self.open_project_path(&p),
+        }
+    }
+
     fn new_project(&mut self) {
         self.project = StudioProject::new_blank();
         self.current_project_path = None;
@@ -174,6 +227,7 @@ impl ModelStudioApp {
         self.collapsed_case_folders.clear();
         self.active_view = ActiveView::Datasets;
         self.sidebar_section = SidebarSection::Datasets;
+        self.mark_clean();
         self.project_status = "Created new blank project.".to_string();
     }
 
@@ -209,6 +263,7 @@ impl ModelStudioApp {
                         self.sidebar_section = SidebarSection::Datasets;
                     }
                 }
+                self.mark_clean();
                 self.project_status = format!("Opened {}", path.display());
             }
             Err(e) => self.project_status = format!("Open error: {}", e),
@@ -224,21 +279,26 @@ impl ModelStudioApp {
         }
     }
 
-    fn save_project(&mut self) {
+    fn save_project(&mut self) -> bool {
         if let Some(path) = self.current_project_path.clone() {
             match self.project.save_to_file(&path) {
                 Ok(()) => {
                     self.prefs.record_recent(&path);
+                    self.mark_clean();
                     self.project_status = format!("Saved {}", path.display());
+                    true
                 }
-                Err(e) => self.project_status = format!("Save error: {}", e),
+                Err(e) => {
+                    self.project_status = format!("Save error: {}", e);
+                    false
+                }
             }
         } else {
-            self.save_project_as_dialog();
+            self.save_project_as_dialog()
         }
     }
 
-    fn save_project_as_dialog(&mut self) {
+    fn save_project_as_dialog(&mut self) -> bool {
         let default_name = format!(
             "{}.amsp",
             self.project.project_name.replace(' ', "_")
@@ -253,18 +313,25 @@ impl ModelStudioApp {
                 Ok(()) => {
                     self.current_project_path = Some(path.clone());
                     self.prefs.record_recent(&path);
+                    self.mark_clean();
                     self.project_status = format!("Saved {}", path.display());
+                    true
                 }
-                Err(e) => self.project_status = format!("Save error: {}", e),
+                Err(e) => {
+                    self.project_status = format!("Save error: {}", e);
+                    false
+                }
             }
+        } else {
+            false
         }
     }
 
-    fn create_new_case(&mut self) {
+    pub(crate) fn create_new_case(&mut self) {
         self.create_new_case_in_folder(String::new());
     }
 
-    fn create_new_case_in_folder(&mut self, folder: String) {
+    pub(crate) fn create_new_case_in_folder(&mut self, folder: String) {
         let ds_count = self.project.datasets.len();
         let ctrl = self.project.ctrl_mut();
         let idx = ctrl.cases.len() + 1;
@@ -278,7 +345,7 @@ impl ModelStudioApp {
         self.project_status = format!("Created empty case Case_{}", idx);
     }
 
-    fn switch_active_controller(&mut self, idx: usize) {
+    pub(crate) fn switch_active_controller(&mut self, idx: usize) {
         if idx >= self.project.controllers.len() {
             return;
         }
@@ -504,11 +571,11 @@ impl ModelStudioApp {
         });
 
         if trigger_new {
-            self.new_project();
+            self.request_guarded_action(PendingUnsavedAction::NewProject, ui.ctx());
         } else if trigger_open {
-            self.open_project_dialog();
+            self.request_guarded_action(PendingUnsavedAction::OpenProjectDialog, ui.ctx());
         } else if let Some(path) = open_recent {
-            self.open_project_path(&path);
+            self.request_guarded_action(PendingUnsavedAction::OpenProjectPath(path), ui.ctx());
         } else if trigger_import_file {
             self.active_view = ActiveView::Datasets;
             self.sidebar_section = SidebarSection::Datasets;
@@ -543,6 +610,37 @@ impl eframe::App for ModelStudioApp {
             self.theme_applied = Some(self.theme_preset);
         }
 
+        // Intercept window close if there are unsaved changes
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            self.refresh_dirty_now();
+            if self.is_dirty {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.pending_unsaved_action = Some(PendingUnsavedAction::CloseWindow);
+            }
+        }
+
+        // Throttled dirty-state check (runs in <50us, only every 250ms while active)
+        if self.last_dirty_check.elapsed() >= std::time::Duration::from_millis(250) {
+            self.refresh_dirty_now();
+        }
+
+        // Sync OS window title with active file & unsaved `*` indicator
+        let title_file = self
+            .current_project_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("Unsaved Project");
+        let desired_title = if self.is_dirty {
+            format!("AuTHRity Model Studio — {} *", title_file)
+        } else {
+            format!("AuTHRity Model Studio — {}", title_file)
+        };
+        if desired_title != self.last_window_title {
+            self.last_window_title = desired_title.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(desired_title));
+        }
+
         // Global CAD keyboard shortcuts
         let (k_new, k_open, k_save, k_save_as, k_sidebar) = ctx.input(|i| {
             let cmd = i.modifiers.command;
@@ -556,13 +654,13 @@ impl eframe::App for ModelStudioApp {
             )
         });
         if k_new {
-            self.new_project();
+            self.request_guarded_action(PendingUnsavedAction::NewProject, ctx);
         } else if k_open {
-            self.open_project_dialog();
+            self.request_guarded_action(PendingUnsavedAction::OpenProjectDialog, ctx);
         } else if k_save_as {
-            self.save_project_as_dialog();
+            let _ = self.save_project_as_dialog();
         } else if k_save {
-            self.save_project();
+            let _ = self.save_project();
         } else if k_sidebar {
             self.show_sidebar = !self.show_sidebar;
         }
@@ -604,11 +702,11 @@ impl eframe::App for ModelStudioApp {
                     // --- FILE MENU ---
                     ui.menu_button("File", |ui| {
                         if ui.button("New Project\tCtrl+N").clicked() {
-                            self.new_project();
+                            self.request_guarded_action(PendingUnsavedAction::NewProject, ctx);
                             ui.close_menu();
                         }
                         if ui.button("Open Project...\tCtrl+O").clicked() {
-                            self.open_project_dialog();
+                            self.request_guarded_action(PendingUnsavedAction::OpenProjectDialog, ctx);
                             ui.close_menu();
                         }
 
@@ -624,7 +722,10 @@ impl eframe::App for ModelStudioApp {
                                         .and_then(|s| s.to_str())
                                         .unwrap_or(p_str);
                                     if ui.button(short).on_hover_text(p_str).clicked() {
-                                        self.open_project_path(p);
+                                        self.request_guarded_action(
+                                            PendingUnsavedAction::OpenProjectPath(p.to_path_buf()),
+                                            ctx,
+                                        );
                                         ui.close_menu();
                                     }
                                 }
@@ -794,18 +895,25 @@ impl eframe::App for ModelStudioApp {
                         {
                             self.save_project();
                         }
-                        let file_label = self
+                        let file_base = self
                             .current_project_path
                             .as_ref()
                             .and_then(|p| p.file_name())
                             .and_then(|s| s.to_str())
                             .unwrap_or("Unsaved Project");
-                        let file_col = if self.current_project_path.is_some() {
+                        let file_label = if self.is_dirty {
+                            format!("{} *", file_base)
+                        } else {
+                            file_base.to_string()
+                        };
+                        let file_col = if self.is_dirty {
+                            tokens.warn
+                        } else if self.current_project_path.is_some() {
                             tokens.ok
                         } else {
                             tokens.warn
                         };
-                        tokens.kpi_pill(ui, "PROJECT", file_label, file_col);
+                        tokens.kpi_pill(ui, "PROJECT", &file_label, file_col);
                     });
                 });
 
@@ -880,1713 +988,14 @@ impl eframe::App for ModelStudioApp {
             });
 
         // =====================================================================
-        // 4. LEFT PROJECT BROWSER (Toggleable via View menu or Ctrl+B)
+        // 3. LEFT PROJECT BROWSER (Toggleable via View menu or Ctrl+B)
         // =====================================================================
-        if self.show_sidebar {
-        egui::SidePanel::left("solid_project_tree")
-            .resizable(true)
-            .default_width(292.0)
-            .min_width(210.0)
-            .max_width(540.0)
-            .frame(
-                Frame::new()
-                    .fill(tokens.sidebar_bg)
-                    .inner_margin(Margin::symmetric(10, 10))
-                    .stroke(Stroke::new(1.0, tokens.border_subtle)),
-            )
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                    tokens.section_micro_label(ui, "Project", tokens.accent_primary);
-                    ui.add_space(3.0);
-                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.project.project_name)
-                                .desired_width(0.0),
-                        );
-                    });
-
-                    ui.add_space(8.0);
-                    // Crisp 2-tab Sidebar Switcher: Datasets | Controller (gives 100% height to active workflow!)
-                    ui.columns(2, |cols| {
-                        let is_ds = self.sidebar_section == SidebarSection::Datasets;
-                        if tokens
-                            .icon_tab_button(&mut cols[0], is_ds, Icon::Database, "Datasets", tokens.accent_datasets)
-                            .clicked()
-                        {
-                            self.sidebar_section = SidebarSection::Datasets;
-                            self.active_view = ActiveView::Datasets;
-                        }
-                        let is_ctrl = self.sidebar_section == SidebarSection::Controller;
-                        if tokens
-                            .icon_tab_button(&mut cols[1], is_ctrl, Icon::MatrixGrid, "Controller", tokens.accent_master)
-                            .clicked()
-                        {
-                            self.sidebar_section = SidebarSection::Controller;
-                            if self.active_view == ActiveView::Datasets {
-                                self.active_view = ActiveView::MasterMatrix;
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-
-                    if self.sidebar_section == SidebarSection::Datasets {
-                    // --- 1. DATASETS, FOLDERS & VECTORS (Name, Description, Units) ---
-                    ui.horizontal(|ui| {
-                        tokens.section_micro_label(
-                            ui,
-                            &format!("Datasets ({})", self.project.datasets.len()),
-                            tokens.accent_datasets,
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.menu_button("+ Add", |ui| {
-                                if ui.button("Import CLC / CSV...").clicked() {
-                                    self.active_view = ActiveView::Datasets;
-                                    if self.datasets_state.trigger_import_file(&mut self.project) {
-                                        self.expanded_all_vectors
-                                            .insert(self.datasets_state.selected_dataset);
-                                    }
-                                    self.project_status = self.datasets_state.status.clone();
-                                    ui.close_menu();
-                                }
-                                if ui.button("Connect QuestDB Historian...").clicked() {
-                                    self.active_view = ActiveView::Datasets;
-                                    self.datasets_state.show_questdb = true;
-                                    ui.close_menu();
-                                }
-                            });
-                        });
-                    });
-                    ui.add_space(3.0);
-
-                    enum DsTreeAction {
-                        NewEmptyList(usize),
-                        NewIndependentList(usize),
-                        NewDependentList(usize),
-                        OpenCalcModal(usize),
-                        StartRename(RenameTarget, String),
-                        CommitRename,
-                        CancelRename,
-                        CopyDataset(usize),
-                        PasteIntoDatasets(usize),
-                        DeleteDataset(usize),
-                        CopyList(usize, usize),
-                        PasteIntoList(usize, usize),
-                        PlotList(usize, usize),
-                        DeleteList(usize, usize),
-                        TogglePlotVector(usize, String),
-                        PlotOnlyVector(usize, String),
-                        CopyVectorName(String),
-                        AddVectorToFolder(usize, usize, String),
-                        RemoveVectorFromFolder(usize, usize, String),
-                        EditCalculatedVector(usize, String),
-                        DeleteCalculatedVector(usize, String),
-                    }
-                    let mut ds_action: Option<DsTreeAction> = None;
-
-                    if self.project.datasets.is_empty() {
-                        let resp = tokens.icon_tree_item(
-                            ui,
-                            Icon::Database,
-                            "Load / Acquire Plant Data...",
-                            0.0,
-                            self.active_view == ActiveView::Datasets,
-                            tokens.accent_datasets,
-                        );
-                        if resp.clicked() {
-                            self.active_view = ActiveView::Datasets;
-                        }
-                        if matches!(self.clipboard, Some(SidebarClipboard::Dataset(_))) {
-                            resp.context_menu(|ui| {
-                                if ui.button("Paste Dataset").clicked() {
-                                    ds_action = Some(DsTreeAction::PasteIntoDatasets(0));
-                                    ui.close_menu();
-                                }
-                            });
-                        }
-                    } else {
-                        let has_ds_clip = matches!(self.clipboard, Some(SidebarClipboard::Dataset(_)));
-                        let has_list_clip = matches!(self.clipboard, Some(SidebarClipboard::VectorList(_)));
-                        let has_vec_clip = !self.datasets_state.copied_vector_names.is_empty();
-
-                        for (i, ds) in self.project.datasets.iter().enumerate() {
-                            let is_collapsed = self.collapsed_datasets.contains(&i);
-                            let ds_selected = self.active_view == ActiveView::Datasets
-                                && self.datasets_state.selected_dataset == i
-                                && self.datasets_state.selected_vector_list.is_none();
-
-                            let modified_vecs: HashSet<&str> = ds
-                                .interpolations
-                                .iter()
-                                .filter(|e| e.enabled)
-                                .flat_map(|e| e.vector_names.iter().map(|s| s.as_str()))
-                                .collect();
-                            let user_folders: Vec<(usize, String)> = ds
-                                .vector_lists
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, l)| !l.is_calculated_folder)
-                                .map(|(idx, l)| (idx, l.name.clone()))
-                                .collect();
-
-                            // Dataset row
-                            if self.rename_target == Some(RenameTarget::Dataset(i)) {
-                                let edit = ui.add(
-                                    egui::TextEdit::singleline(&mut self.rename_buf)
-                                        .desired_width(f32::INFINITY),
-                                );
-                                if self.rename_focus_next {
-                                    edit.request_focus();
-                                    self.rename_focus_next = false;
-                                }
-                                if ui.input(|inp| inp.key_pressed(egui::Key::Escape)) {
-                                    ds_action = Some(DsTreeAction::CancelRename);
-                                } else if ui.input(|inp| inp.key_pressed(egui::Key::Enter))
-                                    || edit.lost_focus()
-                                {
-                                    ds_action = Some(DsTreeAction::CommitRename);
-                                }
-                            } else {
-                                let arrow = if is_collapsed { "▸" } else { "▾" };
-                                let label = format!("{} {} ({}v)", arrow, ds.name, ds.vectors.len());
-                                let resp = tokens.icon_tree_item(ui, Icon::Database, &label, 0.0, ds_selected, tokens.accent_datasets);
-                                if resp.clicked() {
-                                    if self.active_view == ActiveView::Datasets
-                                        && self.datasets_state.selected_dataset == i
-                                        && self.datasets_state.selected_vector_list.is_none()
-                                    {
-                                        if is_collapsed {
-                                            self.collapsed_datasets.remove(&i);
-                                        } else {
-                                            self.collapsed_datasets.insert(i);
-                                        }
-                                    } else {
-                                        self.datasets_state.selected_dataset = i;
-                                        self.datasets_state.selected_vector_list = None;
-                                        self.active_view = ActiveView::Datasets;
-                                        self.collapsed_datasets.remove(&i);
-                                    }
-                                }
-                                resp.context_menu(|ui| {
-                                    if ui.button("Add Vector List (Folder)...").clicked() {
-                                        ds_action = Some(DsTreeAction::NewEmptyList(i));
-                                        ui.close_menu();
-                                    }
-                                    ui.menu_button("Quick Folder Presets", |ui| {
-                                        if ui.button("Independent (SP / Feed tags)").clicked() {
-                                            ds_action = Some(DsTreeAction::NewIndependentList(i));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Dependent (PV / OP tags)").clicked() {
-                                            ds_action = Some(DsTreeAction::NewDependentList(i));
-                                            ui.close_menu();
-                                        }
-                                    });
-                                    if ui.button("Create Calculated Vector...").clicked() {
-                                        ds_action = Some(DsTreeAction::OpenCalcModal(i));
-                                        ui.close_menu();
-                                    }
-                                    ui.separator();
-                                    if ui.button("Rename").clicked() {
-                                        ds_action = Some(DsTreeAction::StartRename(
-                                            RenameTarget::Dataset(i),
-                                            ds.name.clone(),
-                                        ));
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Copy").clicked() {
-                                        ds_action = Some(DsTreeAction::CopyDataset(i));
-                                        ui.close_menu();
-                                    }
-                                    let paste_label = if has_list_clip {
-                                        "Paste Vector List"
-                                    } else {
-                                        "Paste Dataset"
-                                    };
-                                    if ui.add_enabled(has_ds_clip || has_list_clip, egui::Button::new(paste_label)).clicked() {
-                                        ds_action = Some(DsTreeAction::PasteIntoDatasets(i));
-                                        ui.close_menu();
-                                    }
-                                    ui.separator();
-                                    if ui.button(RichText::new("Delete Dataset").color(tokens.danger)).clicked() {
-                                        ds_action = Some(DsTreeAction::DeleteDataset(i));
-                                        ui.close_menu();
-                                    }
-                                });
-                            }
-
-                            // Child folder & vector tree under expanded dataset
-                            if !is_collapsed {
-                                // 1. Expandable "All Vectors" branch
-                                let all_exp = self.expanded_all_vectors.contains(&i);
-                                let all_arrow = if all_exp { "▾" } else { "▸" };
-                                let all_lbl = format!("{} All Vectors ({})", all_arrow, ds.vectors.len());
-                                if tokens.icon_tree_item(ui, Icon::Wave, &all_lbl, 12.0, false, tokens.accent_datasets).clicked() {
-                                    self.datasets_state.selected_dataset = i;
-                                    self.datasets_state.selected_vector_list = None;
-                                    self.active_view = ActiveView::Datasets;
-                                    if all_exp {
-                                        self.expanded_all_vectors.remove(&i);
-                                    } else {
-                                        self.expanded_all_vectors.insert(i);
-                                    }
-                                }
-                                if all_exp {
-                                    for v in &ds.vectors {
-                                        let is_plotted = self.datasets_state.selected_dataset == i
-                                            && self.datasets_state.plotted_vectors.contains(&v.name);
-                                        let is_mod = modified_vecs.contains(v.name.as_str());
-                                        let v_accent = if v.formula.is_some() { tokens.teal } else { tokens.accent_datasets };
-                                        let hover_txt = if v.description.is_empty() {
-                                            format!("{} ({})", v.name, v.units)
-                                        } else {
-                                            format!("{}\n{}\nUnits: {}", v.name, v.description, v.units)
-                                        };
-                                        let vresp = tokens
-                                            .vector_tree_row(ui, &v.name, &v.description, &v.units, is_plotted, is_mod, v_accent)
-                                            .on_hover_text(hover_txt);
-                                        if vresp.clicked() {
-                                            ds_action = Some(DsTreeAction::TogglePlotVector(i, v.name.clone()));
-                                        }
-                                        let vname = v.name.clone();
-                                        let is_calc = v.formula.is_some();
-                                        vresp.context_menu(|ui| {
-                                            if ui.button(if is_plotted { "Hide from Plot" } else { "Show on Plot" }).clicked() {
-                                                ds_action = Some(DsTreeAction::TogglePlotVector(i, vname.clone()));
-                                                ui.close_menu();
-                                            }
-                                            if ui.button("Plot Only This").clicked() {
-                                                ds_action = Some(DsTreeAction::PlotOnlyVector(i, vname.clone()));
-                                                ui.close_menu();
-                                            }
-                                            ui.separator();
-                                            if ui.button("Copy Vector").clicked() {
-                                                ds_action = Some(DsTreeAction::CopyVectorName(vname.clone()));
-                                                ui.close_menu();
-                                            }
-                                            if !user_folders.is_empty() {
-                                                ui.menu_button("Add to Folder", |ui| {
-                                                    for (l_idx, lname) in &user_folders {
-                                                        if ui.button(lname).clicked() {
-                                                            ds_action = Some(DsTreeAction::AddVectorToFolder(i, *l_idx, vname.clone()));
-                                                            ui.close_menu();
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                            if is_calc {
-                                                ui.separator();
-                                                if ui.button("Edit / Properties...").clicked() {
-                                                    ds_action = Some(DsTreeAction::EditCalculatedVector(i, vname.clone()));
-                                                    ui.close_menu();
-                                                }
-                                                if ui.button(RichText::new("Delete Calculated Vector").color(tokens.danger)).clicked() {
-                                                    ds_action = Some(DsTreeAction::DeleteCalculatedVector(i, vname.clone()));
-                                                    ui.close_menu();
-                                                }
-                                            }
-                                        });
-                                    }
-                                }
-
-                                // 2. Expandable User & Auto-Calculated Vector List Folders
-                                for (li, list) in ds.vector_lists.iter().enumerate() {
-                                    let f_exp = self.expanded_folders.contains(&(i, li));
-                                    let list_sel = self.active_view == ActiveView::Datasets
-                                        && self.datasets_state.selected_dataset == i
-                                        && self.datasets_state.selected_vector_list == Some(li);
-                                    let list_accent = if list.is_calculated_folder {
-                                        tokens.teal
-                                    } else {
-                                        tokens.accent_datasets
-                                    };
-
-                                    if self.rename_target == Some(RenameTarget::VectorList(i, li)) {
-                                        let edit = ui.add(
-                                            egui::TextEdit::singleline(&mut self.rename_buf)
-                                                .desired_width(f32::INFINITY),
-                                        );
-                                        if self.rename_focus_next {
-                                            edit.request_focus();
-                                            self.rename_focus_next = false;
-                                        }
-                                        if ui.input(|inp| inp.key_pressed(egui::Key::Escape)) {
-                                            ds_action = Some(DsTreeAction::CancelRename);
-                                        } else if ui.input(|inp| inp.key_pressed(egui::Key::Enter))
-                                            || edit.lost_focus()
-                                        {
-                                            ds_action = Some(DsTreeAction::CommitRename);
-                                        }
-                                    } else {
-                                        let farrow = if f_exp { "▾" } else { "▸" };
-                                        let ficon = if list.is_calculated_folder {
-                                            Icon::Formula
-                                        } else if f_exp {
-                                            Icon::FolderOpen
-                                        } else {
-                                            Icon::FolderClosed
-                                        };
-                                        let flbl = format!("{} {} ({})", farrow, list.name, list.vector_names.len());
-                                        let resp = tokens.icon_tree_item(ui, ficon, &flbl, 12.0, list_sel, list_accent);
-                                        if resp.clicked() {
-                                            self.datasets_state.selected_dataset = i;
-                                            self.datasets_state.selected_vector_list = Some(li);
-                                            self.active_view = ActiveView::Datasets;
-                                            if f_exp {
-                                                self.expanded_folders.remove(&(i, li));
-                                            } else {
-                                                self.expanded_folders.insert((i, li));
-                                            }
-                                        }
-                                        resp.context_menu(|ui| {
-                                            if ui.button("Plot All in Folder").clicked() {
-                                                ds_action = Some(DsTreeAction::PlotList(i, li));
-                                                ui.close_menu();
-                                            }
-                                            if list.is_calculated_folder && ui.button("Create Calculated Vector...").clicked() {
-                                                ds_action = Some(DsTreeAction::OpenCalcModal(i));
-                                                ui.close_menu();
-                                            }
-                                            ui.separator();
-                                            if !list.is_calculated_folder && ui.button("Rename").clicked() {
-                                                ds_action = Some(DsTreeAction::StartRename(
-                                                    RenameTarget::VectorList(i, li),
-                                                    list.name.clone(),
-                                                ));
-                                                ui.close_menu();
-                                            }
-                                            if ui.button("Copy").clicked() {
-                                                ds_action = Some(DsTreeAction::CopyList(i, li));
-                                                ui.close_menu();
-                                            }
-                                            let paste_lbl = if has_vec_clip && !list.is_calculated_folder {
-                                                "Paste Vector(s) Here"
-                                            } else {
-                                                "Paste Vector List"
-                                            };
-                                            if ui
-                                                .add_enabled(
-                                                    has_list_clip || (has_vec_clip && !list.is_calculated_folder),
-                                                    egui::Button::new(paste_lbl),
-                                                )
-                                                .clicked()
-                                            {
-                                                ds_action = Some(DsTreeAction::PasteIntoList(i, li));
-                                                ui.close_menu();
-                                            }
-                                            if !list.is_calculated_folder {
-                                                ui.separator();
-                                                if ui
-                                                    .button(RichText::new("Delete Folder").color(tokens.danger))
-                                                    .clicked()
-                                                {
-                                                    ds_action = Some(DsTreeAction::DeleteList(i, li));
-                                                    ui.close_menu();
-                                                }
-                                            }
-                                        });
-                                    }
-
-                                    // Show member vectors directly inside the expanded folder!
-                                    if f_exp {
-                                        for vname in &list.vector_names {
-                                            let Some(v) = ds.find_vector(vname) else {
-                                                continue;
-                                            };
-                                            let is_plotted = self.datasets_state.selected_dataset == i
-                                                && self.datasets_state.plotted_vectors.contains(&v.name);
-                                            let is_mod = modified_vecs.contains(v.name.as_str());
-                                            let hover_txt = if v.description.is_empty() {
-                                                format!("{} ({})", v.name, v.units)
-                                            } else {
-                                                format!("{}\n{}\nUnits: {}", v.name, v.description, v.units)
-                                            };
-                                            let vresp = tokens
-                                                .vector_tree_row(ui, &v.name, &v.description, &v.units, is_plotted, is_mod, list_accent)
-                                                .on_hover_text(hover_txt);
-                                            if vresp.clicked() {
-                                                ds_action = Some(DsTreeAction::TogglePlotVector(i, v.name.clone()));
-                                            }
-                                            let vname_c = v.name.clone();
-                                            let is_calc_vec = v.formula.is_some();
-                                            let is_calc_dir = list.is_calculated_folder;
-                                            vresp.context_menu(|ui| {
-                                                if ui.button(if is_plotted { "Hide from Plot" } else { "Show on Plot" }).clicked() {
-                                                    ds_action = Some(DsTreeAction::TogglePlotVector(i, vname_c.clone()));
-                                                    ui.close_menu();
-                                                }
-                                                if ui.button("Plot Only This").clicked() {
-                                                    ds_action = Some(DsTreeAction::PlotOnlyVector(i, vname_c.clone()));
-                                                    ui.close_menu();
-                                                }
-                                                ui.separator();
-                                                if ui.button("Copy Vector").clicked() {
-                                                    ds_action = Some(DsTreeAction::CopyVectorName(vname_c.clone()));
-                                                    ui.close_menu();
-                                                }
-                                                if !is_calc_dir {
-                                                    if ui.button("Remove from Folder").clicked() {
-                                                        ds_action = Some(DsTreeAction::RemoveVectorFromFolder(i, li, vname_c.clone()));
-                                                        ui.close_menu();
-                                                    }
-                                                }
-                                                if is_calc_vec {
-                                                    ui.separator();
-                                                    if ui.button("Edit / Properties...").clicked() {
-                                                        ds_action = Some(DsTreeAction::EditCalculatedVector(i, vname_c.clone()));
-                                                        ui.close_menu();
-                                                    }
-                                                    if ui.button(RichText::new("Delete Calculated Vector").color(tokens.danger)).clicked() {
-                                                        ds_action = Some(DsTreeAction::DeleteCalculatedVector(i, vname_c.clone()));
-                                                        ui.close_menu();
-                                                    }
-                                                }
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Execute deferred dataset/folder/vector tree action cleanly
-                    if let Some(act) = ds_action {
-                        match act {
-                            DsTreeAction::NewEmptyList(di) => {
-                                if let Some(ds) = self.project.datasets.get_mut(di) {
-                                    let idx = ds.vector_lists.len() + 1;
-                                    let li = ds.add_vector_list(format!("Vector_List_{}", idx), Vec::new());
-                                    self.collapsed_datasets.remove(&di);
-                                    self.expanded_folders.insert((di, li));
-                                    self.datasets_state.selected_dataset = di;
-                                    self.datasets_state.selected_vector_list = Some(li);
-                                    self.active_view = ActiveView::Datasets;
-                                    self.rename_target = Some(RenameTarget::VectorList(di, li));
-                                    self.rename_buf = ds.vector_lists[li].name.clone();
-                                    self.rename_focus_next = true;
-                                }
-                            }
-                            DsTreeAction::NewIndependentList(di) => {
-                                if let Some(ds) = self.project.datasets.get_mut(di) {
-                                    let names: Vec<String> = ds
-                                        .vectors
-                                        .iter()
-                                        .filter(|v| matches!(v.role, VectorRole::Mv | VectorRole::Dv))
-                                        .map(|v| v.name.clone())
-                                        .collect();
-                                    let n = names.len();
-                                    let li = ds.add_vector_list("Independent".to_string(), names);
-                                    self.collapsed_datasets.remove(&di);
-                                    self.expanded_folders.insert((di, li));
-                                    self.datasets_state.selected_dataset = di;
-                                    self.datasets_state.selected_vector_list = Some(li);
-                                    self.active_view = ActiveView::Datasets;
-                                    self.project_status = format!("Created 'Independent' folder ({} vectors).", n);
-                                }
-                            }
-                            DsTreeAction::NewDependentList(di) => {
-                                if let Some(ds) = self.project.datasets.get_mut(di) {
-                                    let names: Vec<String> = ds
-                                        .vectors
-                                        .iter()
-                                        .filter(|v| v.role == VectorRole::Cv)
-                                        .map(|v| v.name.clone())
-                                        .collect();
-                                    let n = names.len();
-                                    let li = ds.add_vector_list("Dependent".to_string(), names);
-                                    self.collapsed_datasets.remove(&di);
-                                    self.expanded_folders.insert((di, li));
-                                    self.datasets_state.selected_dataset = di;
-                                    self.datasets_state.selected_vector_list = Some(li);
-                                    self.active_view = ActiveView::Datasets;
-                                    self.project_status = format!("Created 'Dependent' folder ({} vectors).", n);
-                                }
-                            }
-                            DsTreeAction::OpenCalcModal(di) => {
-                                self.datasets_state.selected_dataset = di;
-                                self.active_view = ActiveView::Datasets;
-                                self.datasets_state.open_create_calc_modal();
-                            }
-                            DsTreeAction::StartRename(target, current) => {
-                                self.rename_target = Some(target);
-                                self.rename_buf = current;
-                                self.rename_focus_next = true;
-                            }
-                            DsTreeAction::CommitRename => {
-                                let new_name = self.rename_buf.trim().to_string();
-                                if !new_name.is_empty() {
-                                    match self.rename_target {
-                                        Some(RenameTarget::Dataset(di)) => {
-                                            if let Some(ds) = self.project.datasets.get_mut(di) {
-                                                ds.name = new_name;
-                                            }
-                                        }
-                                        Some(RenameTarget::VectorList(di, li)) => {
-                                            if let Some(list) = self
-                                                .project
-                                                .datasets
-                                                .get_mut(di)
-                                                .and_then(|d| d.vector_lists.get_mut(li))
-                                            {
-                                                list.name = new_name;
-                                            }
-                                        }
-                                        Some(RenameTarget::Controller(ci)) => {
-                                            if let Some(ctrl) = self.project.controllers.get_mut(ci) {
-                                                ctrl.master.name = new_name;
-                                            }
-                                        }
-                                        Some(RenameTarget::Case(ci)) => {
-                                            if let Some(c) = self.project.ctrl_mut().cases.get_mut(ci) {
-                                                c.name = new_name;
-                                            }
-                                        }
-                                        Some(RenameTarget::CaseFolder(fi)) => {
-                                            let ctrl = self.project.ctrl_mut();
-                                            if let Some(old_name) = ctrl.case_folders.get(fi).cloned() {
-                                                ctrl.case_folders[fi] = new_name.clone();
-                                                for c in &mut ctrl.cases {
-                                                    if c.folder == old_name {
-                                                        c.folder = new_name.clone();
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        None => {}
-                                    }
-                                }
-                                self.rename_target = None;
-                            }
-                            DsTreeAction::CancelRename => {
-                                self.rename_target = None;
-                            }
-                            DsTreeAction::CopyDataset(di) => {
-                                if let Some(ds) = self.project.datasets.get(di).cloned() {
-                                    self.project_status = format!("Copied dataset '{}'.", ds.name);
-                                    self.clipboard = Some(SidebarClipboard::Dataset(ds));
-                                }
-                            }
-                            DsTreeAction::PasteIntoDatasets(di) => {
-                                match self.clipboard.clone() {
-                                    Some(SidebarClipboard::Dataset(mut ds)) => {
-                                        ds.name = format!("{}_copy", ds.name);
-                                        self.project_status = format!("Pasted dataset '{}'.", ds.name);
-                                        self.project.datasets.push(ds);
-                                        let new_di = self.project.datasets.len() - 1;
-                                        self.datasets_state.selected_dataset = new_di;
-                                        self.datasets_state.selected_vector_list = None;
-                                        self.expanded_all_vectors.insert(new_di);
-                                        self.project.sync_all();
-                                    }
-                                    Some(SidebarClipboard::VectorList(mut list)) => {
-                                        if let Some(ds) = self.project.datasets.get_mut(di) {
-                                            list.is_calculated_folder = false;
-                                            list.name = format!("{}_copy", list.name);
-                                            let lname = list.name.clone();
-                                            ds.vector_lists.push(list);
-                                            let new_li = ds.vector_lists.len() - 1;
-                                            self.expanded_folders.insert((di, new_li));
-                                            self.datasets_state.selected_dataset = di;
-                                            self.datasets_state.selected_vector_list = Some(new_li);
-                                            self.project_status = format!("Pasted folder '{}'.", lname);
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            DsTreeAction::DeleteDataset(di) => {
-                                if di < self.project.datasets.len() {
-                                    let rm = self.project.datasets.remove(di);
-                                    self.datasets_state.selected_dataset = di.saturating_sub(1);
-                                    self.datasets_state.selected_vector_list = None;
-                                    self.project_status = format!("Deleted dataset '{}'.", rm.name);
-                                    self.project.sync_all();
-                                }
-                            }
-                            DsTreeAction::CopyList(di, li) => {
-                                if let Some(list) = self
-                                    .project
-                                    .datasets
-                                    .get(di)
-                                    .and_then(|d| d.vector_lists.get(li))
-                                    .cloned()
-                                {
-                                    self.project_status = format!("Copied folder '{}'.", list.name);
-                                    self.clipboard = Some(SidebarClipboard::VectorList(list));
-                                }
-                            }
-                            DsTreeAction::PasteIntoList(di, li) => {
-                                if !self.datasets_state.copied_vector_names.is_empty() {
-                                    if let Some(list) = self
-                                        .project
-                                        .datasets
-                                        .get_mut(di)
-                                        .and_then(|d| d.vector_lists.get_mut(li))
-                                    {
-                                        if !list.is_calculated_folder {
-                                            for n in &self.datasets_state.copied_vector_names {
-                                                if !list.vector_names.contains(n) {
-                                                    list.vector_names.push(n.clone());
-                                                }
-                                            }
-                                            self.expanded_folders.insert((di, li));
-                                            self.project_status = format!("Pasted vector(s) into '{}'.", list.name);
-                                        }
-                                    }
-                                } else if let Some(SidebarClipboard::VectorList(mut list)) = self.clipboard.clone() {
-                                    if let Some(ds) = self.project.datasets.get_mut(di) {
-                                        list.is_calculated_folder = false;
-                                        list.name = format!("{}_copy", list.name);
-                                        ds.vector_lists.push(list);
-                                        let new_li = ds.vector_lists.len() - 1;
-                                        self.expanded_folders.insert((di, new_li));
-                                        self.datasets_state.selected_dataset = di;
-                                        self.datasets_state.selected_vector_list = Some(new_li);
-                                    }
-                                }
-                            }
-                            DsTreeAction::PlotList(di, li) => {
-                                if let Some(list) = self
-                                    .project
-                                    .datasets
-                                    .get(di)
-                                    .and_then(|d| d.vector_lists.get(li))
-                                {
-                                    if self.datasets_state.selected_dataset != di {
-                                        self.datasets_state.plotted_vectors.clear();
-                                    }
-                                    self.datasets_state.selected_dataset = di;
-                                    self.datasets_state.selected_vector_list = Some(li);
-                                    self.active_view = ActiveView::Datasets;
-                                    for n in &list.vector_names {
-                                        self.datasets_state.plotted_vectors.insert(n.clone());
-                                    }
-                                }
-                            }
-                            DsTreeAction::DeleteList(di, li) => {
-                                if let Some(ds) = self.project.datasets.get_mut(di) {
-                                    if li < ds.vector_lists.len() {
-                                        let rm = ds.vector_lists.remove(li);
-                                        self.datasets_state.selected_vector_list = None;
-                                        self.project_status = format!("Deleted folder '{}' (raw vectors preserved).", rm.name);
-                                    }
-                                }
-                            }
-                            DsTreeAction::TogglePlotVector(di, vname) => {
-                                if self.datasets_state.selected_dataset != di {
-                                    self.datasets_state.selected_dataset = di;
-                                    self.datasets_state.plotted_vectors.clear();
-                                }
-                                self.active_view = ActiveView::Datasets;
-                                if self.datasets_state.plotted_vectors.contains(&vname) {
-                                    self.datasets_state.plotted_vectors.remove(&vname);
-                                } else {
-                                    self.datasets_state.plotted_vectors.insert(vname);
-                                }
-                            }
-                            DsTreeAction::PlotOnlyVector(di, vname) => {
-                                self.datasets_state.selected_dataset = di;
-                                self.active_view = ActiveView::Datasets;
-                                self.datasets_state.plotted_vectors.clear();
-                                self.datasets_state.plotted_vectors.insert(vname);
-                            }
-                            DsTreeAction::CopyVectorName(vname) => {
-                                self.project_status = format!("Copied '{}' (paste into any folder).", vname);
-                                self.datasets_state.copied_vector_names = vec![vname];
-                            }
-                            DsTreeAction::AddVectorToFolder(di, li, vname) => {
-                                if let Some(list) = self
-                                    .project
-                                    .datasets
-                                    .get_mut(di)
-                                    .and_then(|d| d.vector_lists.get_mut(li))
-                                {
-                                    if !list.vector_names.contains(&vname) {
-                                        list.vector_names.push(vname.clone());
-                                        self.expanded_folders.insert((di, li));
-                                        self.project_status = format!("Added '{}' to '{}'.", vname, list.name);
-                                    }
-                                }
-                            }
-                            DsTreeAction::RemoveVectorFromFolder(di, li, vname) => {
-                                if let Some(list) = self
-                                    .project
-                                    .datasets
-                                    .get_mut(di)
-                                    .and_then(|d| d.vector_lists.get_mut(li))
-                                {
-                                    list.vector_names.retain(|n| n != &vname);
-                                }
-                            }
-                            DsTreeAction::EditCalculatedVector(di, vname) => {
-                                if let Some(ds) = self.project.datasets.get(di) {
-                                    self.datasets_state.selected_dataset = di;
-                                    self.active_view = ActiveView::Datasets;
-                                    self.datasets_state.open_edit_calc_modal(ds, &vname);
-                                }
-                            }
-                            DsTreeAction::DeleteCalculatedVector(di, vname) => {
-                                if let Some(ds) = self.project.datasets.get_mut(di) {
-                                    ds.vectors.retain(|v| !(v.name == vname && v.formula.is_some()));
-                                    for list in &mut ds.vector_lists {
-                                        list.vector_names.retain(|n| n != &vname);
-                                    }
-                                    self.datasets_state.plotted_vectors.remove(&vname);
-                                    self.project_status = format!("Deleted calculated vector '{}'.", vname);
-                                }
-                            }
-                        }
-                    }
-                    } else {
-                    // =============================================================
-                    // CONTROLLER SIDEBAR (Multi-Controller + Real APC Lifecycle):
-                    //   0. Controllers List (share Datasets; New / Duplicate / Rename / Delete)
-                    //   1. Active Controller's Master Model (Step-Response Matrix & RGA)
-                    //   2. Active Controller's Identification Cases (with Case Folders)
-                    //   3. Configuration, Simulation & Deployment
-                    // =============================================================
-                    let mut ctrl_to_add = false;
-                    let mut ctrl_to_switch: Option<usize> = None;
-                    let mut ctrl_to_duplicate: Option<usize> = None;
-                    let mut ctrl_to_delete: Option<usize> = None;
-                    let mut ctrl_start_rename: Option<(usize, String)> = None;
-                    let mut ctrl_commit_rename = false;
-                    let mut ctrl_cancel_rename = false;
-
-                    let n_ctrls = self.project.controllers.len();
-                    let active_ci = self.project.active_controller_idx();
-                    ui.horizontal(|ui| {
-                        tokens.section_micro_label(
-                            ui,
-                            &format!("Controllers ({})", n_ctrls),
-                            tokens.accent_master,
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .small_button("+ New")
-                                .on_hover_text("Create a new empty Controller sharing this project's Datasets")
-                                .clicked()
-                            {
-                                ctrl_to_add = true;
-                            }
-                        });
-                    });
-                    ui.add_space(3.0);
-
-                    for ci in 0..n_ctrls {
-                        let is_active_ctrl = ci == active_ci;
-                        let cname = self.project.controllers[ci].master.name.clone();
-                        let dims_str = format!(
-                            "{}×{}{}",
-                            self.project.controllers[ci].master.cvs.len(),
-                            self.project.controllers[ci].master.mvs.len(),
-                            if self.project.controllers[ci].master.dvs.is_empty() {
-                                String::new()
-                            } else {
-                                format!("+{}", self.project.controllers[ci].master.dvs.len())
-                            }
-                        );
-
-                        if self.rename_target == Some(RenameTarget::Controller(ci)) {
-                            let edit = ui.add(
-                                egui::TextEdit::singleline(&mut self.rename_buf)
-                                    .desired_width(f32::INFINITY),
-                            );
-                            if self.rename_focus_next {
-                                edit.request_focus();
-                                self.rename_focus_next = false;
-                            }
-                            if ui.input(|inp| inp.key_pressed(egui::Key::Escape)) {
-                                ctrl_cancel_rename = true;
-                            } else if ui.input(|inp| inp.key_pressed(egui::Key::Enter))
-                                || edit.lost_focus()
-                            {
-                                ctrl_commit_rename = true;
-                            }
-                        } else {
-                            let lbl = format!("{}  [{}]", cname, dims_str);
-                            let resp = tokens.icon_tree_item(
-                                ui,
-                                Icon::Layers,
-                                &lbl,
-                                0.0,
-                                is_active_ctrl,
-                                tokens.accent_master,
-                            );
-                            if resp.clicked() {
-                                ctrl_to_switch = Some(ci);
-                            }
-                            resp.context_menu(|ui| {
-                                if ui.button("Duplicate Controller").clicked() {
-                                    ctrl_to_duplicate = Some(ci);
-                                    ui.close_menu();
-                                }
-                                if ui.button("Rename Controller").clicked() {
-                                    ctrl_start_rename = Some((ci, cname.clone()));
-                                    ui.close_menu();
-                                }
-                                ui.separator();
-                                if ui
-                                    .add_enabled(n_ctrls > 1, egui::Button::new("Delete Controller"))
-                                    .on_disabled_hover_text("A project must keep at least one Controller")
-                                    .clicked()
-                                {
-                                    ctrl_to_delete = Some(ci);
-                                    ui.close_menu();
-                                }
-                            });
-                        }
-                    }
-
-                    if ctrl_to_add {
-                        let base = format!("Controller_{}", self.project.controllers.len() + 1);
-                        let new_ci = self.project.add_controller(&base);
-                        let new_name = self.project.controllers[new_ci].master.name.clone();
-                        self.cases_state.selected_case = 0;
-                self.opt_state = OptTabState::default();
-                self.sim_state.reset_for_controller_switch();
-                        self.cases_state.selected_result_cv = 0;
-                        self.matrix_state.selected_cell = None;
-                        self.matrix_state.workbench_open = false;
-                        self.sim_state.reset_for_controller_switch();
-                        self.opt_state.last_sim = None;
-                        self.active_view = ActiveView::MasterMatrix;
-                        self.rename_target = Some(RenameTarget::Controller(new_ci));
-                        self.rename_buf = new_name;
-                        self.rename_focus_next = true;
-                        self.project_status = "Created new controller".to_string();
-                    }
-                    if let Some(ci) = ctrl_to_switch {
-                        self.switch_active_controller(ci);
-                    }
-                    if let Some(ci) = ctrl_to_duplicate {
-                        if let Some(new_ci) = self.project.duplicate_controller(ci) {
-                            let new_name = self.project.controllers[new_ci].master.name.clone();
-                            self.cases_state.selected_case = 0;
-                self.opt_state = OptTabState::default();
-                self.sim_state.reset_for_controller_switch();
-                            self.cases_state.selected_result_cv = 0;
-                            self.matrix_state.selected_cell = None;
-                            self.matrix_state.workbench_open = false;
-                            self.sim_state.reset_for_controller_switch();
-                            self.opt_state.last_sim = None;
-                            self.active_view = ActiveView::MasterMatrix;
-                            self.rename_target = Some(RenameTarget::Controller(new_ci));
-                            self.rename_buf = new_name.clone();
-                            self.rename_focus_next = true;
-                            self.project_status = format!("Duplicated controller -> '{}'", new_name);
-                        }
-                    }
-                    if let Some(ci) = ctrl_to_delete {
-                        let old_name = self.project.controllers[ci].master.name.clone();
-                        if self.project.delete_controller(ci) {
-                            self.cases_state.selected_case = 0;
-                self.opt_state = OptTabState::default();
-                self.sim_state.reset_for_controller_switch();
-                            self.cases_state.selected_result_cv = 0;
-                            self.matrix_state.selected_cell = None;
-                            self.matrix_state.workbench_open = false;
-                            self.sim_state.reset_for_controller_switch();
-                            self.opt_state.last_sim = None;
-                            self.project_status = format!("Deleted controller '{}'", old_name);
-                        }
-                    }
-                    if let Some((ci, cur)) = ctrl_start_rename {
-                        self.rename_target = Some(RenameTarget::Controller(ci));
-                        self.rename_buf = cur;
-                        self.rename_focus_next = true;
-                    }
-                    if ctrl_commit_rename {
-                        let new_name = self.rename_buf.trim().to_string();
-                        if !new_name.is_empty() {
-                            if let Some(RenameTarget::Controller(ci)) = self.rename_target {
-                                if let Some(ctrl) = self.project.controllers.get_mut(ci) {
-                                    ctrl.master.name = new_name;
-                                }
-                            }
-                        }
-                        self.rename_target = None;
-                    }
-                    if ctrl_cancel_rename {
-                        self.rename_target = None;
-                    }
-
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-
-                    tokens.section_micro_label(ui, &self.project.ctrl().master.name.clone(), tokens.accent_master);
-                    ui.add_space(3.0);
-                    if tokens
-                        .icon_tree_item(
-                            ui,
-                            Icon::MatrixGrid,
-                            "Master Model",
-                            0.0,
-                            self.active_view == ActiveView::MasterMatrix,
-                            tokens.accent_master,
-                        )
-                        .clicked()
-                    {
-                        self.active_view = ActiveView::MasterMatrix;
-                    }
-
-                    ui.add_space(10.0);
-
-                    // --- IDENTIFICATION CASES & CASE FOLDERS ---
-                    let mut create_case_folder = false;
-                    let mut new_case_in_folder: Option<String> = None;
-                    ui.horizontal(|ui| {
-                        tokens.section_micro_label(
-                            ui,
-                            &format!("Cases ({})", self.project.ctrl().cases.len()),
-                            tokens.accent_cases,
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("+ New").on_hover_text("Create a new empty Identification Case").clicked() {
-                                new_case_in_folder = Some(String::new());
-                            }
-                            if ui.small_button("+ Folder").on_hover_text("Create a Case Folder (e.g. Product Qualities, Mass Balance)").clicked() {
-                                create_case_folder = true;
-                            }
-                        });
-                    });
-                    ui.add_space(3.0);
-
-                    if create_case_folder {
-                        let ctrl = self.project.ctrl_mut();
-                        let idx = ctrl.case_folders.len() + 1;
-                        let fname = format!("Case_Folder_{}", idx);
-                        ctrl.case_folders.push(fname.clone());
-                        let fi = ctrl.case_folders.len() - 1;
-                        self.rename_target = Some(RenameTarget::CaseFolder(fi));
-                        self.rename_buf = fname;
-                        self.rename_focus_next = true;
-                    }
-
-                    let mut case_to_delete: Option<usize> = None;
-                    let mut case_to_clone: Option<usize> = None;
-                    let mut case_to_copy: Option<usize> = None;
-                    let mut case_paste_folder: Option<String> = None;
-                    let mut case_move_to_folder: Option<(usize, String)> = None;
-                    let mut case_start_rename: Option<(RenameTarget, String)> = None;
-                    let mut case_commit_rename = false;
-                    let mut case_cancel_rename = false;
-                    let mut folder_to_delete: Option<usize> = None;
-                    let has_case_clip = matches!(self.clipboard, Some(SidebarClipboard::Case(_)));
-                    let n_cases = self.project.ctrl().cases.len();
-                    let all_folders = self.project.ctrl().case_folders.clone();
-
-                    // Helper closure pattern via index rendering:
-                    // 1) Named Case Folders + their member Cases
-                    for (fi, fname) in all_folders.iter().enumerate() {
-                        let is_collapsed = self.collapsed_case_folders.contains(fname);
-                        let member_indices: Vec<usize> = self
-                            .project
-                            .ctrl()
-                            .cases
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, c)| &c.folder == fname)
-                            .map(|(idx, _)| idx)
-                            .collect();
-
-                        if self.rename_target == Some(RenameTarget::CaseFolder(fi)) {
-                            let edit = ui.add(
-                                egui::TextEdit::singleline(&mut self.rename_buf)
-                                    .desired_width(f32::INFINITY),
-                            );
-                            if self.rename_focus_next {
-                                edit.request_focus();
-                                self.rename_focus_next = false;
-                            }
-                            if ui.input(|inp| inp.key_pressed(egui::Key::Escape)) {
-                                case_cancel_rename = true;
-                            } else if ui.input(|inp| inp.key_pressed(egui::Key::Enter))
-                                || edit.lost_focus()
-                            {
-                                case_commit_rename = true;
-                            }
-                        } else {
-                            let arrow = if is_collapsed { "▸" } else { "▾" };
-                            let ficon = if is_collapsed { Icon::FolderClosed } else { Icon::FolderOpen };
-                            let flbl = format!("{} {} ({})", arrow, fname, member_indices.len());
-                            let resp = tokens.icon_tree_item(ui, ficon, &flbl, 0.0, false, tokens.accent_cases);
-                            if resp.clicked() {
-                                if is_collapsed {
-                                    self.collapsed_case_folders.remove(fname);
-                                } else {
-                                    self.collapsed_case_folders.insert(fname.clone());
-                                }
-                            }
-                            resp.context_menu(|ui| {
-                                if ui.button("New Case in Folder").clicked() {
-                                    new_case_in_folder = Some(fname.clone());
-                                    ui.close_menu();
-                                }
-                                if ui.add_enabled(has_case_clip, egui::Button::new("Paste Case Here")).clicked() {
-                                    case_paste_folder = Some(fname.clone());
-                                    ui.close_menu();
-                                }
-                                ui.separator();
-                                if ui.button("Rename Folder").clicked() {
-                                    case_start_rename = Some((RenameTarget::CaseFolder(fi), fname.clone()));
-                                    ui.close_menu();
-                                }
-                                if ui.button(RichText::new("Delete Folder").color(tokens.danger)).clicked() {
-                                    folder_to_delete = Some(fi);
-                                    ui.close_menu();
-                                }
-                            });
-                        }
-
-                        if !is_collapsed {
-                            for i in member_indices {
-                                let case = &self.project.ctrl().cases[i];
-                                let selected = self.active_view == ActiveView::CaseWorkbench
-                                    && self.cases_state.selected_case == i;
-                                if self.rename_target == Some(RenameTarget::Case(i)) {
-                                    let edit = ui.add(
-                                        egui::TextEdit::singleline(&mut self.rename_buf)
-                                            .desired_width(f32::INFINITY),
-                                    );
-                                    if self.rename_focus_next {
-                                        edit.request_focus();
-                                        self.rename_focus_next = false;
-                                    }
-                                    if ui.input(|inp| inp.key_pressed(egui::Key::Escape)) {
-                                        case_cancel_rename = true;
-                                    } else if ui.input(|inp| inp.key_pressed(egui::Key::Enter))
-                                        || edit.lost_focus()
-                                    {
-                                        case_commit_rename = true;
-                                    }
-                                } else {
-                                    ui.horizontal(|ui| {
-                                        ui.set_height(24.0);
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            ui.spacing_mut().item_spacing.x = 3.0;
-                                            if n_cases > 1
-                                                && ui.small_button("×").on_hover_text("Delete Case").clicked()
-                                            {
-                                                case_to_delete = Some(i);
-                                            }
-                                            if tokens
-                                                .icon_small_button(ui, Icon::Clone, tokens.text_secondary)
-                                                .on_hover_text("Clone Case")
-                                                .clicked()
-                                            {
-                                                case_to_clone = Some(i);
-                                            }
-                                            let resp = tokens.icon_tree_item(ui, Icon::CaseCurve, &case.name, 14.0, selected, tokens.accent_cases);
-                                            if resp.clicked() {
-                                                self.cases_state.selected_case = i;
-                                                self.active_view = ActiveView::CaseWorkbench;
-                                            }
-                                            resp.context_menu(|ui| {
-                                                if ui.button("Rename").clicked() {
-                                                    case_start_rename = Some((RenameTarget::Case(i), case.name.clone()));
-                                                    ui.close_menu();
-                                                }
-                                                if ui.button("Copy").clicked() {
-                                                    case_to_copy = Some(i);
-                                                    ui.close_menu();
-                                                }
-                                                if ui.add_enabled(has_case_clip, egui::Button::new("Paste Case")).clicked() {
-                                                    case_paste_folder = Some(case.folder.clone());
-                                                    ui.close_menu();
-                                                }
-                                                ui.menu_button("Move to Folder", |ui| {
-                                                    if ui.button("(Root)").clicked() {
-                                                        case_move_to_folder = Some((i, String::new()));
-                                                        ui.close_menu();
-                                                    }
-                                                    for target_f in &all_folders {
-                                                        if ui.button(target_f).clicked() {
-                                                            case_move_to_folder = Some((i, target_f.clone()));
-                                                            ui.close_menu();
-                                                        }
-                                                    }
-                                                });
-                                                if n_cases > 1 {
-                                                    ui.separator();
-                                                    if ui.button(RichText::new("Delete Case").color(tokens.danger)).clicked() {
-                                                        case_to_delete = Some(i);
-                                                        ui.close_menu();
-                                                    }
-                                                }
-                                            });
-                                        });
-                                    });
-                                }
-                            }
-                        }
-                    }
-
-                    // 2) Ungrouped (root) Cases
-                    for (i, case) in self.project.ctrl().cases.iter().enumerate() {
-                        if !case.folder.is_empty() && all_folders.contains(&case.folder) {
-                            continue;
-                        }
-                        let selected = self.active_view == ActiveView::CaseWorkbench
-                            && self.cases_state.selected_case == i;
-                        if self.rename_target == Some(RenameTarget::Case(i)) {
-                            let edit = ui.add(
-                                egui::TextEdit::singleline(&mut self.rename_buf)
-                                    .desired_width(f32::INFINITY),
-                            );
-                            if self.rename_focus_next {
-                                edit.request_focus();
-                                self.rename_focus_next = false;
-                            }
-                            if ui.input(|inp| inp.key_pressed(egui::Key::Escape)) {
-                                case_cancel_rename = true;
-                            } else if ui.input(|inp| inp.key_pressed(egui::Key::Enter))
-                                || edit.lost_focus()
-                            {
-                                case_commit_rename = true;
-                            }
-                        } else {
-                            ui.horizontal(|ui| {
-                                ui.set_height(24.0);
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = 3.0;
-                                    if n_cases > 1
-                                        && ui.small_button("×").on_hover_text("Delete Case").clicked()
-                                    {
-                                        case_to_delete = Some(i);
-                                    }
-                                    if tokens
-                                        .icon_small_button(ui, Icon::Clone, tokens.text_secondary)
-                                        .on_hover_text("Clone Case")
-                                        .clicked()
-                                    {
-                                        case_to_clone = Some(i);
-                                    }
-                                    let resp = tokens.icon_tree_item(ui, Icon::CaseCurve, &case.name, 0.0, selected, tokens.accent_cases);
-                                    if resp.clicked() {
-                                        self.cases_state.selected_case = i;
-                                        self.active_view = ActiveView::CaseWorkbench;
-                                    }
-                                    resp.context_menu(|ui| {
-                                        if ui.button("Rename").clicked() {
-                                            case_start_rename = Some((RenameTarget::Case(i), case.name.clone()));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Copy").clicked() {
-                                            case_to_copy = Some(i);
-                                            ui.close_menu();
-                                        }
-                                        if ui.add_enabled(has_case_clip, egui::Button::new("Paste Case")).clicked() {
-                                            case_paste_folder = Some(String::new());
-                                            ui.close_menu();
-                                        }
-                                        if !all_folders.is_empty() {
-                                            ui.menu_button("Move to Folder", |ui| {
-                                                for target_f in &all_folders {
-                                                    if ui.button(target_f).clicked() {
-                                                        case_move_to_folder = Some((i, target_f.clone()));
-                                                        ui.close_menu();
-                                                    }
-                                                }
-                                            });
-                                        }
-                                        if n_cases > 1 {
-                                            ui.separator();
-                                            if ui.button(RichText::new("Delete Case").color(tokens.danger)).clicked() {
-                                                case_to_delete = Some(i);
-                                                ui.close_menu();
-                                            }
-                                        }
-                                    });
-                                });
-                            });
-                        }
-                    }
-
-                    // Deferred Case / Folder actions
-                    if let Some(folder) = new_case_in_folder {
-                        self.collapsed_case_folders.remove(&folder);
-                        self.create_new_case_in_folder(folder);
-                    }
-                    if let Some((target, cur)) = case_start_rename {
-                        self.rename_target = Some(target);
-                        self.rename_buf = cur;
-                        self.rename_focus_next = true;
-                    }
-                    if case_commit_rename {
-                        let new_name = self.rename_buf.trim().to_string();
-                        if !new_name.is_empty() {
-                            match self.rename_target {
-                                Some(RenameTarget::Controller(ci)) => {
-                                    if let Some(ctrl) = self.project.controllers.get_mut(ci) {
-                                        ctrl.master.name = new_name;
-                                    }
-                                }
-                                Some(RenameTarget::Case(ci)) => {
-                                    if let Some(c) = self.project.ctrl_mut().cases.get_mut(ci) {
-                                        c.name = new_name;
-                                    }
-                                }
-                                Some(RenameTarget::CaseFolder(fi)) => {
-                                    let ctrl = self.project.ctrl_mut();
-                                    if let Some(old_name) = ctrl.case_folders.get(fi).cloned() {
-                                        ctrl.case_folders[fi] = new_name.clone();
-                                        for c in &mut ctrl.cases {
-                                            if c.folder == old_name {
-                                                c.folder = new_name.clone();
-                                            }
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        self.rename_target = None;
-                    }
-                    if case_cancel_rename {
-                        self.rename_target = None;
-                    }
-                    if let Some(fi) = folder_to_delete {
-                        let ctrl = self.project.ctrl_mut();
-                        if fi < ctrl.case_folders.len() {
-                            let removed = ctrl.case_folders.remove(fi);
-                            for c in &mut ctrl.cases {
-                                if c.folder == removed {
-                                    c.folder.clear();
-                                }
-                            }
-                            self.project_status = format!("Deleted folder '{}' (cases moved to root).", removed);
-                        }
-                    }
-                    if let Some((ci, folder)) = case_move_to_folder {
-                        if let Some(c) = self.project.ctrl_mut().cases.get_mut(ci) {
-                            c.folder = folder;
-                        }
-                    }
-                    if let Some(ci) = case_to_copy {
-                        if let Some(c) = self.project.ctrl().cases.get(ci).cloned() {
-                            self.project_status = format!("Copied case '{}'.", c.name);
-                            self.clipboard = Some(SidebarClipboard::Case(c));
-                        }
-                    }
-                    if let Some(folder) = case_paste_folder {
-                        if let Some(SidebarClipboard::Case(mut c)) = self.clipboard.clone() {
-                            c.name = format!("{}_copy", c.name);
-                            c.folder = folder;
-                            c.results.clear();
-                            let ctrl = self.project.ctrl_mut();
-                            ctrl.cases.push(c);
-                            self.cases_state.selected_case = ctrl.cases.len() - 1;
-                            self.active_view = ActiveView::CaseWorkbench;
-                        }
-                    }
-                    if let Some(ci) = case_to_clone {
-                        let ctrl = self.project.ctrl_mut();
-                        let mut cloned = ctrl.cases[ci].clone();
-                        cloned.name = format!("{}_copy", cloned.name);
-                        cloned.results.clear();
-                        ctrl.cases.push(cloned);
-                        self.cases_state.selected_case = ctrl.cases.len() - 1;
-                        self.active_view = ActiveView::CaseWorkbench;
-                    }
-                    if let Some(di) = case_to_delete {
-                        self.project.ctrl_mut().cases.remove(di);
-                        self.cases_state.selected_case = di.saturating_sub(1);
-                    }
-
-                    ui.add_space(12.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-
-                    // --- CONFIGURATION, SIMULATION & DEPLOYMENT (After Identification!) ---
-                    tokens.section_micro_label(ui, "Configure & Verify", tokens.accent_sim);
-                    ui.add_space(3.0);
-                    if tokens
-                        .icon_tree_item(
-                            ui,
-                            Icon::Sliders,
-                            "Configuration",
-                            0.0,
-                            self.active_view == ActiveView::MasterVariables,
-                            tokens.accent_master,
-                        )
-                        .clicked()
-                    {
-                        self.active_view = ActiveView::MasterVariables;
-                    }
-                    if tokens
-                        .icon_tree_item(
-                            ui,
-                            Icon::ConstraintLock,
-                            "Optimization",
-                            0.0,
-                            self.active_view == ActiveView::Optimization,
-                            tokens.warn,
-                        )
-                        .clicked()
-                    {
-                        self.active_view = ActiveView::Optimization;
-                    }
-                    if tokens
-                        .icon_tree_item(
-                            ui,
-                            Icon::SimLoop,
-                            "Simulation",
-                            0.0,
-                            self.active_view == ActiveView::Simulator,
-                            tokens.accent_sim,
-                        )
-                        .clicked()
-                    {
-                        self.active_view = ActiveView::Simulator;
-                    }
-                    if tokens
-                        .icon_tree_item(
-                            ui,
-                            Icon::Deploy,
-                            "Deployment",
-                            0.0,
-                            self.active_view == ActiveView::Deploy,
-                            tokens.accent_deploy,
-                        )
-                        .clicked()
-                    {
-                        self.active_view = ActiveView::Deploy;
-                    }
-                    }
-                });
-            });
-
-        } // end if self.show_sidebar
+        self.show_left_sidebar(ctx, &tokens);
 
         // =====================================================================
         // 4. CONTEXTUAL COMMAND RIBBON (Aligned flush with Workspace Content)
         // =====================================================================
-        let active_accent = self.active_view.accent(&tokens);
-        egui::TopBottomPanel::top("solid_ribbon")
-            .frame(
-                Frame::new()
-                    .fill(tokens.ribbon_bg)
-                    .inner_margin(Margin::symmetric(10, 5)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    match self.active_view {
-                        ActiveView::Welcome => {
-                            if tokens
-                                .icon_accent_button(ui, Icon::Plus, "New Project", tokens.accent_primary)
-                                .clicked()
-                            {
-                                self.new_project();
-                            }
-                            if tokens
-                                .icon_accent_button(ui, Icon::FolderOpen, "Open Project...", tokens.teal)
-                                .clicked()
-                            {
-                                self.open_project_dialog();
-                            }
-                        }
-                        ActiveView::Datasets => {
-                            if !self.project.datasets.is_empty() {
-                                if tokens
-                                    .icon_accent_button(ui, Icon::Formula, "Calculated Vector...", tokens.teal)
-                                    .clicked()
-                                {
-                                    self.datasets_state.open_create_calc_modal();
-                                }
-                            } else {
-                                ui.label(
-                                    RichText::new("Use File -> Import or '+ Add' in Project Browser to load plant data.")
-                                        .small()
-                                        .color(tokens.text_muted),
-                                );
-                            }
-                        }
-                        ActiveView::MasterVariables => {
-                            if ui.button("+ Add CV").clicked() {
-                                let idx = self.project.ctrl().master.cvs.len() + 1;
-                                self.project.ctrl_mut().master.cvs.push(StudioCv::new(idx));
-                                self.project.sync_all();
-                            }
-                            if ui.button("+ Add MV").clicked() {
-                                let idx = self.project.ctrl().master.mvs.len() + 1;
-                                self.project.ctrl_mut().master.mvs.push(StudioMv::new(idx));
-                                self.project.sync_all();
-                            }
-                            if ui.button("+ Add DV").clicked() {
-                                let idx = self.project.ctrl().master.dvs.len() + 1;
-                                self.project.ctrl_mut().master.dvs.push(StudioDv::new(idx));
-                                self.project.sync_all();
-                            }
-                        }
-                        ActiveView::MasterMatrix => {
-                            tokens.toggle_button(
-                                ui,
-                                &mut self.matrix_state.show_diagnostics,
-                                "RGA & Conditioning",
-                                tokens.warn,
-                            );
-                            let locked_cnt: usize = {
-                                let m = &self.project.ctrl().master;
-                                m.mv_cell_meta
-                                    .iter()
-                                    .flatten()
-                                    .chain(m.dv_cell_meta.iter().flatten())
-                                    .filter(|c| c.locked)
-                                    .count()
-                            };
-                            if locked_cnt > 0
-                                && ui
-                                    .button(format!("Unlock All ({})", locked_cnt))
-                                    .on_hover_text("Unlock all protected Master Model cells")
-                                    .clicked()
-                            {
-                                let m = &mut self.project.ctrl_mut().master;
-                                for c in m.mv_cell_meta.iter_mut().flatten() {
-                                    c.locked = false;
-                                }
-                                for c in m.dv_cell_meta.iter_mut().flatten() {
-                                    c.locked = false;
-                                }
-                            }
-                            if tokens
-                                .icon_small_button(ui, Icon::Deploy, tokens.accent_deploy)
-                                .on_hover_text("Open Deployment & JSON Export")
-                                .clicked()
-                            {
-                                self.active_view = ActiveView::Deploy;
-                            }
-                        }
-                        ActiveView::CaseWorkbench => {
-                            // DMC3-inspired Case Sub-Views: Variables | Parameter Trials | Constraints | Models | Predict
-                            let active_con = self
-                                .project
-                                .ctrl()
-                                .cases
-                                .get(self.cases_state.selected_case)
-                                .map(|c| c.active_constraint_count())
-                                .unwrap_or(0);
-                            for &tab in CaseSubTab::ALL {
-                                let icon = match tab {
-                                    CaseSubTab::Variables => Icon::VariablesTable,
-                                    CaseSubTab::Trials => Icon::Sliders,
-                                    CaseSubTab::Constraints => Icon::ConstraintLock,
-                                    CaseSubTab::Models => Icon::StepModels,
-                                    CaseSubTab::Predict => Icon::PredictFit,
-                                };
-                                let lbl = if tab == CaseSubTab::Constraints && active_con > 0 {
-                                    format!("Constraints ({})", active_con)
-                                } else {
-                                    tab.label().to_string()
-                                };
-                                let mut is_on = self.cases_state.sub_tab == tab;
-                                if tokens
-                                    .icon_toggle_button(ui, &mut is_on, icon, &lbl, tokens.accent_cases)
-                                    .clicked()
-                                {
-                                    self.cases_state.sub_tab = tab;
-                                }
-                            }
-
-                            ui.separator();
-
-                            if self.cases_state.is_running() {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(
-                                        RichText::new("Identifying...")
-                                            .small()
-                                            .strong()
-                                            .color(tokens.warn),
-                                    );
-                                });
-                            } else if tokens.icon_accent_button(ui, Icon::Play, "Identify Case", tokens.ok).clicked() {
-                                self.cases_state.pending_run = true;
-                            }
-                            let has_results = self
-                                .project
-                                .ctrl()
-                                .cases
-                                .get(self.cases_state.selected_case)
-                                .map(|c| !c.results.is_empty())
-                                .unwrap_or(false);
-                            if has_results
-                                && tokens
-                                    .icon_accent_button(ui, Icon::Promote, "Promote All -> Master", tokens.accent_cases)
-                                    .clicked()
-                            {
-                                self.cases_state.pending_promote_all = true;
-                            }
-                            ui.separator();
-                            tokens.toggle_button(
-                                ui,
-                                &mut self.cases_state.show_tag_mapping,
-                                "Tag Mapping",
-                                tokens.info,
-                            );
-                            if tokens
-                                .icon_small_button(ui, Icon::Plus, tokens.accent_cases)
-                                .on_hover_text("Create a new empty Identification Case")
-                                .clicked()
-                            {
-                                self.create_new_case();
-                            }
-                        }
-                        ActiveView::Optimization => {
-                            for &tab in OptSubTab::ALL {
-                                let icon = match tab {
-                                    OptSubTab::Objectives => Icon::Sliders,
-                                    OptSubTab::PriorityLadder => Icon::ConstraintLock,
-                                    OptSubTab::SteadyStateSim => Icon::Play,
-                                };
-                                let mut is_on = self.opt_state.sub_tab == tab;
-                                if tokens
-                                    .icon_toggle_button(ui, &mut is_on, icon, tab.label(), tokens.warn)
-                                    .clicked()
-                                {
-                                    self.opt_state.sub_tab = tab;
-                                }
-                            }
-                            if self.opt_state.sub_tab == OptSubTab::SteadyStateSim {
-                                ui.separator();
-                                if tokens
-                                    .icon_accent_button(ui, Icon::Play, "Calculate SS", tokens.ok)
-                                    .clicked()
-                                {
-                                    self.opt_state.pending_calc = true;
-                                }
-                            }
-                        }
-                        ActiveView::Simulator => {
-                            let busy = self.sim_state.is_busy();
-                            if tokens
-                                .icon_accent_button(ui, Icon::Play, "Solve", tokens.ok)
-                                .on_hover_text("Solve current scan in the background to compute Open-Loop, Closed-Loop & Planned MV horizon")
-                                .clicked()
-                                && !busy
-                            {
-                                self.sim_state.pending_solve = true;
-                            }
-                            if ui
-                                .add_enabled(!busy, egui::Button::new("Reset (t=0)"))
-                                .on_hover_text("Reset time to 0 from your starting Measurements and solve the t=0 horizon")
-                                .clicked()
-                            {
-                                self.sim_state.pending_init = true;
-                            }
-                            if tokens
-                                .icon_accent_button(ui, Icon::Play, "Step 1", tokens.accent_sim)
-                                .on_hover_text("Advance simulation by 1 scan in the background")
-                                .clicked()
-                                && !busy
-                            {
-                                self.sim_state.pending_step_one = true;
-                            }
-                            if ui
-                                .add_enabled(!busy, egui::Button::new(format!("Step +{}", self.sim_state.step_n_count)))
-                                .on_hover_text("Advance simulation by N scans in the background")
-                                .clicked()
-                            {
-                                self.sim_state.pending_step_n = true;
-                            }
-                            ui::num_usize(ui, &mut self.sim_state.step_n_count)
-                                .width(38.0)
-                                .range(1..=200)
-                                .enabled(!busy)
-                                .show();
-                            let play_lbl = if self.sim_state.is_playing { "Pause" } else { "Play" };
-                            tokens.toggle_button(ui, &mut self.sim_state.is_playing, play_lbl, tokens.ok);
-                            if busy {
-                                ui.spinner();
-                            }
-                            ui.separator();
-                            let pop_lbl = if self.sim_state.popout_open {
-                                "Pop Out Trends (Open)"
-                            } else {
-                                "Pop Out Trends"
-                            };
-                            tokens.toggle_button(ui, &mut self.sim_state.popout_open, pop_lbl, tokens.info);
-                            tokens.toggle_button(ui, &mut self.sim_state.unlock_zoom, "Unlock Zoom", tokens.info);
-                        }
-                        ActiveView::Deploy => {
-                            let mut io_on = self.deploy_state.sub_tab == DeploySubTab::IoAndSystemTags;
-                            if tokens
-                                .icon_toggle_button(
-                                    ui,
-                                    &mut io_on,
-                                    Icon::VariablesTable,
-                                    "IO & System Tags",
-                                    tokens.accent_deploy,
-                                )
-                                .clicked()
-                            {
-                                self.deploy_state.sub_tab = DeploySubTab::IoAndSystemTags;
-                            }
-                            let mut push_on = self.deploy_state.sub_tab == DeploySubTab::DeployAndExport;
-                            if tokens
-                                .icon_toggle_button(
-                                    ui,
-                                    &mut push_on,
-                                    Icon::Deploy,
-                                    "Deploy & Export",
-                                    tokens.accent_deploy,
-                                )
-                                .clicked()
-                            {
-                                self.deploy_state.sub_tab = DeploySubTab::DeployAndExport;
-                            }
-                            ui.separator();
-                            if tokens
-                                .icon_accent_button(ui, Icon::Save, "Save Model JSON...", tokens.accent_deploy)
-                                .clicked()
-                            {
-                                self.deploy_state.trigger_save_json(&self.project.ctrl().master);
-                                self.project_status = self.deploy_state.status_message.clone();
-                            }
-                            if ui.button("Save OPC UA YAML...").clicked() {
-                                self.deploy_state.trigger_save_yaml(&self.project.ctrl().master);
-                                self.project_status = self.deploy_state.status_message.clone();
-                            }
-                            if ui.button("Export DCS IO CSV...").clicked() {
-                                self.deploy_state.trigger_save_io_csv(&self.project.ctrl().master);
-                                self.project_status = self.deploy_state.status_message.clone();
-                            }
-                            ui.separator();
-                            if ui.button("Open Model JSON...").clicked() {
-                                self.deploy_state.trigger_open_json(&mut self.project.ctrl_mut().master);
-                                self.project.sync_all();
-                                self.project_status = self.deploy_state.status_message.clone();
-                            }
-                            if ui.button("Import Legacy (.mdl)...").clicked() {
-                                self.deploy_state.trigger_import_legacy(&mut self.project.ctrl_mut().master);
-                                self.project.sync_all();
-                                self.project_status = self.deploy_state.status_message.clone();
-                            }
-                        }
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(self.active_view.breadcrumb())
-                                .size(11.0)
-                                .color(tokens.text_muted),
-                        );
-                        let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
-                        ui.painter().rect_filled(dot_rect, 2.0, active_accent);
-                    });
-                });
-
-                let rect = ui.max_rect();
-                ui.painter().hline(
-                    rect.x_range(),
-                    rect.bottom(),
-                    Stroke::new(1.0, tokens.border_subtle),
-                );
-            });
+        self.show_contextual_ribbon(ctx, &tokens);
 
         // =====================================================================
         // 5. MAIN VIEWPORT CANVAS
@@ -2634,6 +1043,68 @@ impl eframe::App for ModelStudioApp {
                 self.sim_state.tick(self.project.ctrl_mut(), ctx);
             }
             ui::sim_tab::show_popout_viewport(ctx, self.project.ctrl_mut(), &mut self.sim_state, &tokens);
+        }
+
+        // --- Unsaved Changes Confirmation Modal ---
+        if let Some(pending) = self.pending_unsaved_action.clone() {
+            let mut choice: Option<&'static str> = None;
+            egui::Window::new("Unsaved Changes")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    let action_desc = match &pending {
+                        PendingUnsavedAction::CloseWindow => "closing Model Studio",
+                        PendingUnsavedAction::NewProject => "creating a new project",
+                        PendingUnsavedAction::OpenProjectDialog
+                        | PendingUnsavedAction::OpenProjectPath(_) => "opening another project",
+                    };
+                    ui.label(
+                        RichText::new("You have unsaved project changes.")
+                            .size(13.0)
+                            .strong()
+                            .color(tokens.warn),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(format!(
+                        "Save your changes to '{}' before {}?",
+                        self.project.project_name, action_desc
+                    ));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if tokens
+                            .accent_button(ui, "Save & Continue", tokens.ok)
+                            .clicked()
+                        {
+                            choice = Some("save");
+                        }
+                        if tokens
+                            .accent_button(ui, "Discard Changes", tokens.danger)
+                            .clicked()
+                        {
+                            choice = Some("discard");
+                        }
+                        if ui.button("Cancel").clicked() {
+                            choice = Some("cancel");
+                        }
+                    });
+                });
+            match choice {
+                Some("save") => {
+                    if self.save_project() {
+                        self.pending_unsaved_action = None;
+                        self.execute_pending_action(pending, ctx);
+                    }
+                }
+                Some("discard") => {
+                    self.pending_unsaved_action = None;
+                    self.execute_pending_action(pending, ctx);
+                }
+                Some("cancel") => {
+                    self.pending_unsaved_action = None;
+                }
+                _ => {}
+            }
         }
 
         // --- Help -> Keyboard Shortcuts Modal ---
@@ -3756,5 +2227,125 @@ mod tests {
             }),
             "Duplicate NodeId collision must be flagged as blocking Error"
         );
+    }
+
+    #[test]
+    fn test_dirty_fingerprint_bak_backup_rename_rga_and_controller_diff() {
+        // 1. Fingerprint changes on edit + rolling `.bak` created on overwrite
+        let mut proj = StudioProject::new_blank();
+        proj.ctrl_mut().master = model::StudioModel::default();
+        let fp0 = proj.structural_fingerprint();
+        proj.ctrl_mut().master.mvs[0].high += 5.0;
+        let fp1 = proj.structural_fingerprint();
+        assert_ne!(fp0, fp1, "Fingerprint must detect MV limit change");
+
+        let tmp = std::env::temp_dir().join("test_bak_guard.amsp");
+        let bak = std::env::temp_dir().join("test_bak_guard.amsp.bak");
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&bak);
+        proj.save_to_file(&tmp).expect("first save");
+        assert!(!bak.exists(), "No .bak before first overwrite");
+        proj.ctrl_mut().master.mvs[0].high += 2.0;
+        proj.save_to_file(&tmp).expect("second save");
+        assert!(bak.exists(), "Rolling .amsp.bak must be written on overwrite");
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&bak);
+
+        // 2. Variable rename propagation & duplicate name detection
+        let mut m = model::StudioModel::default();
+        let old_mv = m.mvs[0].name.clone();
+        m.deploy.set_override(
+            &format!("MV:{}:SP", old_mv),
+            "DCS.CUSTOM.SP",
+            &m.deploy.default_node_id(&old_mv, "SP"),
+        );
+        m.mvs[0].name = "REBOILER_SP".to_string();
+        m.propagate_variable_rename("MV", &old_mv, "REBOILER_SP");
+        assert!(m.deploy.io_overrides.contains_key("MV:REBOILER_SP:SP"));
+        assert!(!m.deploy.io_overrides.contains_key(&format!("MV:{}:SP", old_mv)));
+        assert!(m.duplicate_variable_names().is_empty());
+        m.mvs[1].name = "REBOILER_SP".to_string();
+        assert_eq!(m.duplicate_variable_names(), vec!["REBOILER_SP".to_string()]);
+
+        // 3. Scaled Non-Square RGA (3x2 rectangular) & 2x2 collinearity scan
+        let mut m32 = model::StudioModel::default();
+        m32.cvs.push(model::StudioCv::new(3));
+        m32.sync_dimensions();
+        m32.materialize_fopdt_to_step_coefficients();
+        m32.kind = model::ModelKind::StepResponse;
+        // Make CV3 strongly coupled to MV1/MV2
+        let p = m32.prediction_horizon;
+        m32.step_coefficients[2][0] = vec![1.5; p];
+        m32.step_coefficients[2][1] = vec![-0.8; p];
+        let full = m32.analyze_full_rga().expect("3x2 non-square RGA must succeed");
+        assert!(!full.is_square);
+        assert_eq!(full.rga.nrows(), 3);
+        assert_eq!(full.rga.ncols(), 2);
+        assert!(full.cond_scaled.is_finite() && full.cond_scaled > 0.0);
+
+        let sub = m32
+            .analyze_rga_submatrix(&[0, 1], &[0, 1])
+            .expect("2x2 sub-matrix RGA must succeed");
+        assert!(sub.is_square);
+        // Square RGA row sums must equal 1.0
+        for r in 0..2 {
+            let rs = sub.rga[(r, 0)] + sub.rga[(r, 1)];
+            assert!((rs - 1.0).abs() < 1e-6, "Square RGA row sum must be 1.0, got {}", rs);
+        }
+
+        // 4. Controller-vs-Controller diff & resampled curve overlay
+        let mut m_alt = m32.clone();
+        m_alt.name = "Alt_Revamp".to_string();
+        m_alt.mvs[0].weight_r += 1.5;
+        m_alt.step_coefficients[0][0] = m_alt.step_coefficients[0][0].iter().map(|v| v * 1.25).collect();
+        let diff = m_alt.diff_against(&m32);
+        assert!(diff.gain_diffs.len() >= 1, "Gain change must appear in diff");
+        assert!(
+            diff.tuning_diffs.iter().any(|r| r.parameter == "Move Weight R"),
+            "R weight change must appear in tuning diff"
+        );
+        let overlay = m32.lookup_resampled_curve_by_name(&m_alt.cvs[0].name, &m_alt.mvs[0].name, false, 20.0, 40);
+        assert_eq!(overlay.expect("overlay curve").0.len(), 40);
+
+        // 5. Lockstep variable reordering in Master Model & Cases
+        let mut ctrl = project::StudioController::default();
+        ctrl.master.dvs.push(model::StudioDv::new(1));
+        ctrl.master.dvs.push(model::StudioDv::new(2));
+        ctrl.sync_dimensions(0);
+        ctrl.master.materialize_fopdt_to_step_coefficients();
+        ctrl.master.kind = model::ModelKind::StepResponse;
+        let orig_cv0 = ctrl.master.cvs[0].name.clone();
+        let orig_cv1 = ctrl.master.cvs[1].name.clone();
+        let orig_mv0 = ctrl.master.mvs[0].name.clone();
+        let orig_mv1 = ctrl.master.mvs[1].name.clone();
+        let orig_k01 = *ctrl.master.step_coefficients[0][1].last().unwrap();
+        ctrl.mv_provenance[0][1] = "PROV_0_1".to_string();
+        ctrl.ss_op.cv_meas = vec![11.0, 22.0];
+        ctrl.ss_op.mv_meas = vec![101.0, 202.0];
+
+        // Swap CV 0 -> 1, then MV 1 -> 0; old cell (0, 1) must land at (1, 0)!
+        ctrl.move_cv(0, 1);
+        ctrl.move_mv(1, 0);
+        assert_eq!(ctrl.master.cvs[1].name, orig_cv0);
+        assert_eq!(ctrl.master.cvs[0].name, orig_cv1);
+        assert_eq!(ctrl.master.mvs[0].name, orig_mv1);
+        assert_eq!(ctrl.master.mvs[1].name, orig_mv0);
+        assert!((*ctrl.master.step_coefficients[1][0].last().unwrap() - orig_k01).abs() < 1e-9);
+        assert_eq!(ctrl.mv_provenance[1][0], "PROV_0_1");
+        assert_eq!(ctrl.ss_op.cv_meas, vec![22.0, 11.0]);
+        assert_eq!(ctrl.ss_op.mv_meas, vec![202.0, 101.0]);
+
+        // Case dependent & independent reorder keeps gain constraints aligned
+        let mut c = project::IdCase::new("OrderTest".to_string(), &ctrl.master, 0);
+        c.add_dependent("Y1".to_string());
+        c.add_dependent("Y2".to_string());
+        c.add_independent("U1".to_string());
+        c.add_independent("U2".to_string());
+        c.gain_constraints[0][1] = "0".to_string(); // Y1 <- U2
+        c.move_dependent(0, 1); // [Y2, Y1]
+        c.move_independent(1, 0); // [U2, U1]
+        assert_eq!(c.dependents, vec!["Y2", "Y1"]);
+        assert_eq!(c.independents, vec!["U2", "U1"]);
+        assert_eq!(c.gain_constraints[1][0], "0", "Y1 <- U2 constraint must move to [1][0]");
     }
 }

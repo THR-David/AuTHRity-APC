@@ -40,6 +40,8 @@ pub enum Icon {
     Plus,
     Save,
     Clone,
+    ArrowUp,
+    ArrowDown,
 }
 
 #[inline]
@@ -326,6 +328,16 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.rect_stroke(back, CornerRadius::same(1), st_thin, StrokeKind::Inside);
             painter.rect_filled(front, CornerRadius::same(1), soft_fill);
             painter.rect_stroke(front, CornerRadius::same(1), st, StrokeKind::Inside);
+        }
+
+        Icon::ArrowUp => {
+            painter.line_segment([p(rect, 8.0, 12.8), p(rect, 8.0, 3.4)], st);
+            polyline(painter, rect, &[(4.2, 7.2), (8.0, 3.4), (11.8, 7.2)], st);
+        }
+
+        Icon::ArrowDown => {
+            painter.line_segment([p(rect, 8.0, 3.2), p(rect, 8.0, 12.6)], st);
+            polyline(painter, rect, &[(4.2, 8.8), (8.0, 12.6), (11.8, 8.8)], st);
         }
     }
 }

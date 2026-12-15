@@ -3,6 +3,8 @@ pub mod datasets_tab;
 pub mod deploy_tab;
 pub mod matrix;
 pub mod opt_tab;
+pub mod ribbon;
+pub mod sidebar;
 pub mod sim_tab;
 pub mod variables;
 
