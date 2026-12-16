@@ -2,7 +2,6 @@
 // Contextual Command Ribbon aligned flush with the active workspace content.
 
 use crate::icons::Icon;
-use crate::model::{StudioCv, StudioDv, StudioMv};
 use crate::theme::ThemeTokens;
 use crate::ui::{
     self,
@@ -55,23 +54,7 @@ impl ModelStudioApp {
                                 );
                             }
                         }
-                        ActiveView::MasterVariables => {
-                            if ui.button("+ Add CV").clicked() {
-                                let idx = self.project.ctrl().master.cvs.len() + 1;
-                                self.project.ctrl_mut().master.cvs.push(StudioCv::new(idx));
-                                self.project.sync_all();
-                            }
-                            if ui.button("+ Add MV").clicked() {
-                                let idx = self.project.ctrl().master.mvs.len() + 1;
-                                self.project.ctrl_mut().master.mvs.push(StudioMv::new(idx));
-                                self.project.sync_all();
-                            }
-                            if ui.button("+ Add DV").clicked() {
-                                let idx = self.project.ctrl().master.dvs.len() + 1;
-                                self.project.ctrl_mut().master.dvs.push(StudioDv::new(idx));
-                                self.project.sync_all();
-                            }
-                        }
+                        ActiveView::MasterVariables => {}
                         ActiveView::MasterMatrix => {
                             tokens.toggle_button(
                                 ui,
@@ -109,13 +92,6 @@ impl ModelStudioApp {
                                 for c in m.dv_cell_meta.iter_mut().flatten() {
                                     c.locked = false;
                                 }
-                            }
-                            if tokens
-                                .icon_small_button(ui, Icon::Deploy, tokens.accent_deploy)
-                                .on_hover_text("Open Deployment & JSON Export")
-                                .clicked()
-                            {
-                                self.active_view = ActiveView::Deploy;
                             }
                         }
                         ActiveView::CaseWorkbench => {
@@ -177,20 +153,6 @@ impl ModelStudioApp {
                                     .clicked()
                             {
                                 self.cases_state.pending_promote_all = true;
-                            }
-                            ui.separator();
-                            tokens.toggle_button(
-                                ui,
-                                &mut self.cases_state.show_tag_mapping,
-                                "Tag Mapping",
-                                tokens.info,
-                            );
-                            if tokens
-                                .icon_small_button(ui, Icon::Plus, tokens.accent_cases)
-                                .on_hover_text("Create a new empty Identification Case")
-                                .clicked()
-                            {
-                                self.create_new_case();
                             }
                         }
                         ActiveView::Optimization => {

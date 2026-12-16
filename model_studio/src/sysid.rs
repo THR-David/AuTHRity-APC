@@ -13,9 +13,8 @@
 
 use crate::model::{fopdt_curve, StudioModel};
 use crate::project::{
-    parse_ttss_list, CandidateModelResult, CaseCvBankResult, DataSlice, DataVector, FirTrial,
-    GainConstraint, IdCase, IdentifiedInputCurve, ModelFamily, SliceKind, StudioDataset,
-    SubspaceTrial, VectorRole,
+    CandidateModelResult, CaseCvBankResult, DataSlice, DataVector, FirTrial, GainConstraint,
+    IdCase, IdentifiedInputCurve, ModelFamily, SliceKind, StudioDataset, SubspaceTrial, VectorRole,
 };
 use anyhow::{anyhow, Context, Result};
 use chrono::DateTime;
@@ -726,58 +725,22 @@ where
         return Err(anyhow!("Enable at least Unconstrained or Constrained identification"));
     }
 
-    // Gather enabled Subspace & FIR Parameter Trials (falling back to legacy text lists if empty)
-    let fallback_dt = case.effective_sample_time(master);
+    // Gather enabled Subspace & FIR Parameter Trials
     let sub_trials: Vec<SubspaceTrial> = if case.run_subspace {
-        let active: Vec<SubspaceTrial> = case
-            .subspace_trials
+        case.subspace_trials
             .iter()
             .filter(|t| t.enabled && t.ttss_min > 0.05)
             .cloned()
-            .collect();
-        if !active.is_empty() {
-            active
-        } else {
-            parse_ttss_list(&case.subspace_ttss_text)
-                .into_iter()
-                .map(|ttss_min| {
-                    let coeffs = ((ttss_min * 60.0) / fallback_dt).round().clamp(8.0, 120.0) as usize;
-                    SubspaceTrial {
-                        ttss_min,
-                        coeffs,
-                        oversample: 3,
-                        max_order: 10,
-                        enabled: true,
-                    }
-                })
-                .collect()
-        }
+            .collect()
     } else {
         Vec::new()
     };
     let fir_trials: Vec<FirTrial> = if case.run_fir {
-        let active: Vec<FirTrial> = case
-            .fir_trials
+        case.fir_trials
             .iter()
             .filter(|t| t.enabled && t.ttss_min > 0.05)
             .cloned()
-            .collect();
-        if !active.is_empty() {
-            active
-        } else {
-            parse_ttss_list(&case.fir_ttss_text)
-                .into_iter()
-                .map(|ttss_min| {
-                    let coeffs = ((ttss_min * 60.0) / fallback_dt).round().clamp(8.0, 120.0) as usize;
-                    FirTrial {
-                        ttss_min,
-                        coeffs,
-                        smoothing: case.fir_smoothness.max(0.01),
-                        enabled: true,
-                    }
-                })
-                .collect()
-        }
+            .collect()
     } else {
         Vec::new()
     };
@@ -861,10 +824,10 @@ where
             })
             .unwrap_or_default();
         let has_any_constraint = active_inputs.iter().any(|inp| inp.constraint.is_constrained());
-        let dep_vec_name = case.resolve_vector_name(dep_name);
+        let dep_vec_name = dep_name.as_str();
         let input_vec_names: Vec<&str> = active_inputs
             .iter()
-            .map(|inp| case.resolve_vector_name(&inp.name))
+            .map(|inp| inp.name.as_str())
             .collect();
 
         // Cache anti-aliased segments per unique trial dt_ms (transformed + rate-differenced for Integrating/Ramp CVs)

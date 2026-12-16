@@ -953,19 +953,6 @@ pub struct CaseCvBankResult {
     pub selected_candidate: usize,
 }
 
-/// Parse a comma/space-separated list of TTSS values in minutes (e.g. "45, 90, 120").
-pub fn parse_ttss_list(text: &str) -> Vec<f64> {
-    let mut vals: Vec<f64> = text
-        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| s.parse::<f64>().ok())
-        .filter(|&v| v.is_finite() && v > 0.05)
-        .collect();
-    vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    vals.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
-    vals
-}
-
 /// A DMCplus-style Identification Case under the Controller section.
 /// During identification, variables are simply **Dependents (Y)** and **Independents (U)**
 /// picked freely from the Case's Dataset(s) — MV / DV / CV controller roles are only assigned
@@ -1000,9 +987,6 @@ pub struct IdCase {
     /// blank `""` = Free, `"0"` = Zero/Exclude, `"1.25"` / `"-0.4"` = Fixed Steady-State Gain, `+`/`-` = Sign.
     #[serde(default)]
     pub gain_constraints: Vec<Vec<String>>,
-    /// Optional explicit mapping from Case variable name -> Dataset vector name (defaults to exact name)
-    #[serde(default)]
-    pub tag_to_vector: HashMap<String, String>,
 
     // DMC3 / DMCplus Multi-TTSS Parameter Trials
     pub run_subspace: bool,
@@ -1012,12 +996,8 @@ pub struct IdCase {
     pub subspace_trials: Vec<SubspaceTrial>,
     #[serde(default)]
     pub fir_trials: Vec<FirTrial>,
-    #[serde(default)]
-    pub subspace_ttss_text: String, // Legacy text fallback for pre-v2.1 projects
     pub subspace_order: Option<usize>, // None = Auto via Hankel SVD knee; Some(n) = fixed state order override
     pub run_fir: bool,
-    #[serde(default)]
-    pub fir_ttss_text: String, // Legacy text fallback for pre-v2.1 projects
     pub fir_smoothness: f64,   // Default λ when adding a new FIR trial
     pub run_unconstrained: bool,
     pub run_constrained: bool,
@@ -1045,15 +1025,12 @@ impl IdCase {
             dependent_is_ramp: Vec::new(),
             dependent_transforms: HashMap::new(),
             gain_constraints: Vec::new(),
-            tag_to_vector: HashMap::new(),
             run_subspace: true,
             trial_template: tmpl.to_string(),
             subspace_trials: sub_trials,
             fir_trials,
-            subspace_ttss_text: String::new(),
             subspace_order: None,
             run_fir: true,
-            fir_ttss_text: String::new(),
             fir_smoothness: 5.0,
             run_unconstrained: true,
             run_constrained: true,
@@ -1086,32 +1063,8 @@ impl IdCase {
             row.resize(n_ind, String::new());
         }
 
-        // Seamless migration for older saved projects that stored only `subspace_ttss_text` / `fir_ttss_text`
         if self.subspace_trials.is_empty() && self.fir_trials.is_empty() {
-            let sub_vals = parse_ttss_list(&self.subspace_ttss_text);
-            let fir_vals = parse_ttss_list(&self.fir_ttss_text);
-            if !sub_vals.is_empty() || !fir_vals.is_empty() {
-                for t in sub_vals {
-                    self.subspace_trials.push(SubspaceTrial {
-                        ttss_min: t,
-                        coeffs: 90,
-                        oversample: 3,
-                        max_order: 10,
-                        enabled: true,
-                    });
-                }
-                for t in fir_vals {
-                    self.fir_trials.push(FirTrial {
-                        ttss_min: t,
-                        coeffs: 90,
-                        smoothing: self.fir_smoothness.max(1.0),
-                        enabled: true,
-                    });
-                }
-                self.trial_template = "Custom".to_string();
-            } else {
-                self.apply_trial_template("45 to 180");
-            }
+            self.apply_trial_template("45 to 180");
         }
 
         self.dataset_indices.retain(|&idx| idx < dataset_count);
@@ -1314,14 +1267,6 @@ impl IdCase {
             .filter(|s| !s.trim().is_empty())
             .count()
     }
-
-    pub fn resolve_vector_name<'a>(&'a self, var_name: &'a str) -> &'a str {
-        self.tag_to_vector
-            .get(var_name)
-            .map(|s| s.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(var_name)
-    }
 }
 
 fn default_schema_version() -> u32 {
@@ -1368,14 +1313,7 @@ impl SteadyStateOperatingPoint {
 
         for i in self.cv_meas.len()..n_cv {
             let c = &model.cvs[i];
-            let lo = c.low.min(c.high);
-            let hi = c.low.max(c.high);
-            let v = if c.target.is_finite() {
-                c.target.clamp(lo, hi)
-            } else {
-                0.5 * (lo + hi)
-            };
-            self.cv_meas.push(v);
+            self.cv_meas.push(0.5 * (c.low + c.high));
         }
         self.cv_meas.truncate(n_cv);
         self.cv_on.resize(n_cv, true);
@@ -1703,7 +1641,6 @@ impl StudioProject {
             cv.high = st.max;
             cv.low_low = st.min - st.std;
             cv.high_high = st.max + st.std;
-            cv.target = st.mean;
             cv.ece_high = (st.std * 0.5).max(0.1);
             cv.ece_low = (st.std * 0.5).max(0.1);
             cv.dyn_ece_high = cv.ece_high;

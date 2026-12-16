@@ -3,14 +3,15 @@
 // Interactive Step-by-Step Dynamic DMC Simulator (runs the real `authrity_apc_engine::DmcController`
 // on a non-blocking background thread so the entire UI + Pop-Out Trend Wall stay silky 60 FPS!):
 //   • Instant tab switch (< 0.05 ms): never solves until you press Solve / Step 1 / Step +N / Play.
-//   • Shared Starting Operating Point (`ctrl.ss_op`): edit starting Measurements, Limits, R, Max Move,
-//     Dyn ECE, Alpha, Control Horizon (M), then press Solve to inspect Open-Loop, Closed-Loop & MV Plan.
+//   • Shared Starting Operating Point (`ctrl.ss_op`): edit starting Measurements, Limits, R, MaxUp/MaxDn,
+//     Windup, Dyn ECE, Robustness, Control Horizon (M), then press Solve to inspect Open-Loop, Closed-Loop & MV Plan.
 //   • Selectable Trend Wall (Split MVs | CVs, MVs Only, CVs Only) with native Multi-Monitor Pop-Out!
 
 use crate::icons::Icon;
 use crate::project::StudioController;
 use crate::simulator::{SimHorizonSnapshot, SimSession};
 use crate::theme::ThemeTokens;
+use crate::ui::help::{card_help_button, HelpTopic};
 use crate::ui::{num_ece, num_f64, num_usize};
 use authrity_apc_engine::config::MvWindupStatus;
 use authrity_apc_engine::steady_state::is_limit_active;
@@ -394,7 +395,7 @@ pub fn show(
                 .range(1..=max_m)
                 .enabled(!busy)
                 .show()
-                .on_hover_text("Control Horizon M (scans in dense mode, or target block count up to 12 with Move Blocking)")
+                .on_hover_text("Control Horizon M (exact number of increasing-spacing blocks when Block is checked, or dense 1-scan moves when unchecked)")
                 .changed()
             {
                 dirty = true;
@@ -411,13 +412,13 @@ pub fn show(
                 .unwrap_or(0.0);
             let blk_tip = if ctrl.master.move_blocking {
                 format!(
-                    "Non-uniform logarithmic move blocking: {} blocks spanning {:.0} min (moves at {:?})",
+                    "Increasing-spacing move blocking: {} blocks spanning {:.0} min (~75% of P; moves at {:?})",
                     blk_times.len(),
                     blk_end_min,
                     blk_times
                 )
             } else {
-                "Enable DMC3 / PACE logarithmic Move Blocking (~5x faster solve & smooth moves over slow horizons)".to_string()
+                "Enable increasing-spacing Move Blocking (~75% of P coverage with smooth settling and faster solves)".to_string()
             };
             if ui
                 .add_enabled(!busy, egui::Checkbox::new(&mut ctrl.master.move_blocking, "Block"))
@@ -485,6 +486,8 @@ pub fn show(
             tokens.toggle_button(ui, &mut state.show_mismatch_drawer, mismatch_lbl, tokens.warn);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                card_help_button(ui, HelpTopic::SimControlsAndTrends, tokens, tokens.accent_sim);
+                ui.add_space(4.0);
                 ui.checkbox(&mut state.auto_preview, "Auto-Solve")
                     .on_hover_text("Automatically re-solve in the background on every edit (off by default for snappy editing)");
             });
@@ -533,15 +536,20 @@ pub fn show(
     egui::ScrollArea::vertical().id_salt("sim_main_vscroll").show(ui, |ui| {
         // --- 2. LIVE INPUTS TABLE (MVs + DVs) ---
         tokens.card_block(ui, |ui| {
-            tokens.section_micro_label(
-                ui,
-                &format!(
-                    "Inputs — MVs ({}) & DVs ({})  (Edit Starting Measurement at t=0, then Click Solve or Step 1)",
-                    ctrl.master.mvs.len(),
-                    ctrl.master.dvs.len()
-                ),
-                tokens.info,
-            );
+            ui.horizontal(|ui| {
+                tokens.section_micro_label(
+                    ui,
+                    &format!(
+                        "Inputs — MVs ({}) & DVs ({})  (Edit Starting Measurement at t=0, then Click Solve or Step 1)",
+                        ctrl.master.mvs.len(),
+                        ctrl.master.dvs.len()
+                    ),
+                    tokens.info,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    card_help_button(ui, HelpTopic::SimInputs, tokens, tokens.info);
+                });
+            });
             ui.add_space(4.0);
 
             TableBuilder::new(ui)
@@ -792,11 +800,16 @@ pub fn show(
 
         // --- 3. LIVE OUTPUTS TABLE (CVs) ---
         tokens.card_block(ui, |ui| {
-            tokens.section_micro_label(
-                ui,
-                &format!("Outputs — CVs ({})  (Dynamic Concern & Horizon Predictions)", ctrl.master.cvs.len()),
-                tokens.ok,
-            );
+            ui.horizontal(|ui| {
+                tokens.section_micro_label(
+                    ui,
+                    &format!("Outputs — CVs ({})  (Dynamic Concern & Horizon Predictions)", ctrl.master.cvs.len()),
+                    tokens.ok,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    card_help_button(ui, HelpTopic::SimOutputs, tokens, tokens.ok);
+                });
+            });
             ui.add_space(4.0);
 
             TableBuilder::new(ui)
@@ -1097,6 +1110,8 @@ fn render_trend_wall_contents(
         }
         if !is_popout {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                card_help_button(ui, HelpTopic::SimControlsAndTrends, tokens, tokens.accent_sim);
+                ui.add_space(4.0);
                 if tokens.accent_button(ui, "Pop Out to 2nd Monitor", tokens.info).clicked() {
                     state.popout_open = true;
                 }
@@ -1413,9 +1428,9 @@ fn draw_cv_horizon_plot(
 
 fn draw_move_cell(ui: &mut egui::Ui, delta: f64, tokens: &ThemeTokens) {
     if delta > 1e-4 {
-        ui.label(RichText::new(format!("▲ +{:.4}", delta)).monospace().small().color(tokens.ok));
+        ui.label(RichText::new(format!("+{:.4}", delta)).monospace().small().color(tokens.ok));
     } else if delta < -1e-4 {
-        ui.label(RichText::new(format!("▼ {:.4}", delta)).monospace().small().color(tokens.danger));
+        ui.label(RichText::new(format!("{:.4}", delta)).monospace().small().color(tokens.danger));
     } else {
         ui.label(RichText::new("0.0000").monospace().small().color(tokens.text_muted));
     }

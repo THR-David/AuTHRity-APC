@@ -262,22 +262,20 @@ pub struct Tuning {
     pub sample_time: f64,
     pub solver_tolerance: f64,
     pub max_iterations: usize,
-    #[serde(default = "default_terminal_weight")]
-    pub terminal_weight_factor: f64, // Multiply last step weight (default 1.0 = classic DMC)
     /// Master dynamic detuning / robustness factor (0.0 = nominal, 10.0 = ultra-conservative).
     /// Scales MV move suppression R and damps prediction-error feedback without altering Stage-1 SS targets.
     #[serde(default)]
     pub robustness: f64,
-    /// Non-uniform logarithmic move blocking across the prediction horizon (DMC3 / RMPCT / PACE standard).
-    /// Reduces Stage-2 QP size ~3x while planning smooth moves over slow analyzer & level horizons.
-    #[serde(default)]
+    /// Non-uniform increasing-spacing move blocking across ~75% of the prediction horizon (default: true).
+    /// Uses `control_horizon` (`M`) as the exact number of move blocks spanning toward steady state.
+    #[serde(default = "default_true")]
     pub move_blocking: bool,
     #[serde(default)]
     pub watchdog: WatchdogConfig,
 }
 
-fn default_terminal_weight() -> f64 {
-    1.0 // Classic DMC default: avoids distorting ECE / move-suppression tuning
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -313,19 +311,56 @@ impl Default for OptimizationMode {
     }
 }
 
+/// Per-CV unmeasured disturbance observer model (Kalman State Observer / Yokogawa PACE & DMC3 style).
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DisturbanceModel {
+    /// Classic DMC constant output-step bias (`y_free(k+j) += Kf * e(k)`). Best for fast loops & sensor offsets.
+    #[default]
+    OutputStep,
+    /// 2-state Kalman input-load observer (`d(k+1)=d(k)+w`, `x(k+1)=α·x(k)+(1-α)·d(k)`).
+    /// Anticipates slow upstream process disturbances (feed composition, heat load) before they finish propagating through lag τ_d.
+    InputDisturbance,
+    /// 2-state damped-ramp Kalman observer (`p(k+1)=p(k)+v(k)`, `v(k+1)=γ·v(k)+w`).
+    /// Rejects persistent unmeasured drifts (fouling, ambient shift) while keeping Stage-1 steady-state projections bounded.
+    OutputRamp,
+}
+
+impl DisturbanceModel {
+    #[allow(dead_code)]
+    pub const ALL: &'static [DisturbanceModel] = &[
+        DisturbanceModel::OutputStep,
+        DisturbanceModel::InputDisturbance,
+        DisturbanceModel::OutputRamp,
+    ];
+
+    #[allow(dead_code)]
+    pub fn label(self) -> &'static str {
+        match self {
+            DisturbanceModel::OutputStep => "Output Step",
+            DisturbanceModel::InputDisturbance => "Input Dist (Kalman)",
+            DisturbanceModel::OutputRamp => "Output Ramp (Kalman)",
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn short_label(self) -> &'static str {
+        match self {
+            DisturbanceModel::OutputStep => "Output Step",
+            DisturbanceModel::InputDisturbance => "Input Kalman",
+            DisturbanceModel::OutputRamp => "Ramp Kalman",
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Clone)]
 pub struct CvConfig {
     pub name: String,
     pub description: String,
     pub units: String,
-    #[serde(default = "default_one")]
-    pub weight: f64,
-    #[serde(default = "default_ece_factor")] // Default to 1.0 if missing (legacy fallback)
-    pub ece_factor: f64, // Equal Concern Error in engineering units (fallback for high/low)
     #[serde(default)]
-    pub ece_high: Option<f64>, // Steady-State Equal Concern Error Upper (engineering units; defaults to ece_factor)
+    pub ece_high: Option<f64>, // Steady-State Equal Concern Error Upper (engineering units; defaults to 1.0)
     #[serde(default)]
-    pub ece_low: Option<f64>, // Steady-State Equal Concern Error Lower (engineering units; defaults to ece_factor)
+    pub ece_low: Option<f64>, // Steady-State Equal Concern Error Lower (engineering units; defaults to 1.0)
     #[serde(default)]
     pub dyn_ece_high: Option<f64>, // Dynamic Equal Concern Error Upper (defaults to ece_high)
     #[serde(default)]
@@ -338,10 +373,16 @@ pub struct CvConfig {
     pub lp_cost: f64, // Steady-state LP linear cost ($/unit: negative = maximize, positive = minimize)
     #[serde(default = "default_bias_filter")]
     pub bias_filter: f64, // Observer innovation gain in (0, 1] (1.0 = deadbeat, 0.2-0.5 = filtered)
+    #[serde(default)]
+    pub disturbance_model: DisturbanceModel, // Unmeasured disturbance observer type (OutputStep / InputDisturbance / OutputRamp)
+    #[serde(default)]
+    pub disturbance_tau_min: f64, // Disturbance lag/drift time constant in minutes (0.0 = Auto from step-response lag)
+    #[serde(default)]
+    pub analyzer_delay_min: f64, // Deadtime-compensated measurement transport lag in minutes (0.0 = none)
+    #[serde(default)]
+    pub prediction_start_min: f64, // Stage-2 coincidence start window P_start in minutes (0.0 = Auto skip initial MV deadtime)
     #[serde(default)] // Default to Target mode with value from limits.target
     pub optimization_mode: OptimizationMode,
-    #[serde(default = "default_slack_weight")] // Penalty for soft constraint violations
-    pub slack_weight: f64,
     #[serde(default)] // Feature 2: Integrating variable flag
     pub is_integrating: bool, // If true, use dual-integrator disturbance observer & Stage-1 zero-slope balance
     #[serde(default)]
@@ -380,13 +421,13 @@ fn default_one() -> f64 {
 impl CvConfig {
     /// Effective Steady-State Equal Concern Error for upper-limit violations (engineering units).
     pub fn effective_ece_high(&self) -> f64 {
-        let v = self.ece_high.unwrap_or(self.ece_factor);
+        let v = self.ece_high.unwrap_or(1.0);
         if v.is_finite() && v > 1e-9 { v } else { 1.0 }
     }
 
     /// Effective Steady-State Equal Concern Error for lower-limit violations (engineering units).
     pub fn effective_ece_low(&self) -> f64 {
-        let v = self.ece_low.unwrap_or(self.ece_factor);
+        let v = self.ece_low.unwrap_or(1.0);
         if v.is_finite() && v > 1e-9 { v } else { 1.0 }
     }
 
@@ -413,20 +454,12 @@ impl CvConfig {
     }
 }
 
-fn default_ece_factor() -> f64 {
-    1.0
-}
-
 fn default_cv_rank() -> u32 {
     1
 }
 
 fn default_bias_filter() -> f64 {
     1.0
-}
-
-fn default_slack_weight() -> f64 {
-    1000.0 // High penalty for constraint violations
 }
 
 #[derive(Debug, Deserialize, Clone)]

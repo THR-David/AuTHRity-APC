@@ -6,9 +6,10 @@
 //   • DVs Table (Typical Move, Limits, Validity Clamps)
 
 use crate::model::{
-    MvOptType, StudioCv, StudioDv, StudioModel, StudioMv, VariableTransform,
+    DisturbanceModel, MvOptType, StudioCv, StudioDv, StudioModel, StudioMv, VariableTransform,
 };
 use crate::theme::ThemeTokens;
+use crate::ui::help::{card_help_button, HelpTopic};
 use crate::ui::{num_ece, num_f64, num_rank, num_u32, num_usize};
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -84,7 +85,12 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
         ui.columns(2, |cols| {
             tokens.card_block(&mut cols[0], |ui| {
                 ui.vertical(|ui| {
-                    tokens.section_micro_label(ui, "Model Metadata & Watchdog", tokens.accent_master);
+                    ui.horizontal(|ui| {
+                        tokens.section_micro_label(ui, "Model Metadata & Watchdog", tokens.accent_master);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            card_help_button(ui, HelpTopic::ConfigMetadataWatchdog, tokens, tokens.accent_master);
+                        });
+                    });
                     ui.add_space(4.0);
                     egui::Grid::new("meta_grid").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
                         ui.label(RichText::new("Controller Name:").color(tokens.text_secondary));
@@ -136,7 +142,12 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
 
             tokens.card_block(&mut cols[1], |ui| {
                 ui.vertical(|ui| {
-                    tokens.section_micro_label(ui, "Horizons & Solver Tuning", tokens.info);
+                    ui.horizontal(|ui| {
+                        tokens.section_micro_label(ui, "Horizons & Solver Tuning", tokens.info);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            card_help_button(ui, HelpTopic::ConfigHorizonsTuning, tokens, tokens.info);
+                        });
+                    });
                     ui.add_space(4.0);
                     egui::Grid::new("tuning_grid").num_columns(4).spacing([10.0, 5.0]).show(ui, |ui| {
                         ui.label(RichText::new("Sample Time (s):").color(tokens.text_secondary));
@@ -186,7 +197,7 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                                 .range(1..=model.prediction_horizon)
                                 .show();
                             ui.checkbox(&mut model.move_blocking, "Move Blocking")
-                                .on_hover_text("Logarithmic non-uniform move blocking (DMC3 / RMPCT / PACE standard): ~5x faster solve & smooth moves across full TTSS");
+                                .on_hover_text("Increasing-spacing move blocking: places M moves across ~75% of P (first 3 scans exact, then smoothly widening blocks)");
                         });
                         ui.end_row();
 
@@ -230,245 +241,18 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
 
         ui.add_space(10.0);
 
-        // --- CVs Card ---
+        // --- MVs Card (Inputs) ---
         tokens.card_block(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                tokens.section_micro_label(ui, "Controlled Variables (CVs)", tokens.accent_master);
-                if ui.small_button("+ Add CV").clicked() {
-                    let next_idx = model.cvs.len() + 1;
-                    model.cvs.push(StudioCv::new(next_idx));
-                    model.sync_dimensions();
-                }
-                ui.separator();
-                if ui
-                    .selectable_label(cv_view == CvTableView::LimitsAndTuning, "Limits & Tuning (Split Ranks / SS & Dyn ECE)")
-                    .clicked()
-                {
-                    cv_view = CvTableView::LimitsAndTuning;
-                }
-                if ui
-                    .selectable_label(cv_view == CvTableView::RampsAnalyzersValidity, "Ramps, Analyzers & Validity")
-                    .clicked()
-                {
-                    cv_view = CvTableView::RampsAnalyzersValidity;
-                }
-            });
-            ui.add_space(5.0);
-
-            let mut cv_to_remove: Option<usize> = None;
-            let mut cv_renames: Vec<(String, String)> = Vec::new();
-            egui::ScrollArea::horizontal().id_salt("cv_table_scroll").show(ui, |ui| {
-                match cv_view {
-                    CvTableView::LimitsAndTuning => {
-                        TableBuilder::new(ui)
-                            .id_salt("cfg_cv_limits_tbl")
-                            .striped(true)
-                            .resizable(false)
-                            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                            .column(Column::exact(126.0).clip(true)) // Tag
-                            .column(Column::exact(54.0).clip(true))  // Units
-                            .column(Column::exact(48.0).clip(true))  // Rank Hi
-                            .column(Column::exact(48.0).clip(true))  // Rank Lo
-                            .column(Column::exact(62.0).clip(true))  // SS ECE Hi
-                            .column(Column::exact(62.0).clip(true))  // SS ECE Lo
-                            .column(Column::exact(62.0).clip(true))  // Dyn ECE Hi
-                            .column(Column::exact(62.0).clip(true))  // Dyn ECE Lo
-                            .column(Column::exact(60.0).clip(true))  // LP Cost
-                            .column(Column::exact(50.0).clip(true))  // Bias Flt
-                            .column(Column::exact(68.0).clip(true))  // LL
-                            .column(Column::exact(68.0).clip(true))  // Low
-                            .column(Column::exact(68.0).clip(true))  // Target
-                            .column(Column::exact(68.0).clip(true))  // High
-                            .column(Column::exact(68.0).clip(true))  // HH
-                            .column(Column::exact(28.0).clip(true))  // Del
-                            .header(22.0, |mut header| {
-                                for (label, color) in [
-                                    ("Tag", tokens.text_primary),
-                                    ("Units", tokens.text_secondary),
-                                    ("Rk Hi", tokens.warn),
-                                    ("Rk Lo", tokens.warn),
-                                    ("SS Hi", tokens.purple),
-                                    ("SS Lo", tokens.purple),
-                                    ("Dyn Hi", tokens.teal),
-                                    ("Dyn Lo", tokens.teal),
-                                    ("LP Cost", tokens.teal),
-                                    ("Bias", tokens.text_secondary),
-                                    ("LL", tokens.danger),
-                                    ("Low", tokens.ok),
-                                    ("Target", tokens.accent_primary),
-                                    ("High", tokens.ok),
-                                    ("HH", tokens.danger),
-                                    ("", tokens.text_muted),
-                                ] {
-                                    header.col(|ui| {
-                                        ui.label(RichText::new(label).small().strong().color(color));
-                                    });
-                                }
-                            })
-                            .body(|mut body| {
-                                for (idx, cv) in model.cvs.iter_mut().enumerate() {
-                                    body.row(25.0, |mut row| {
-                                        row.col(|ui| {
-                                            let old = cv.name.clone();
-                                            if ui.add(egui::TextEdit::singleline(&mut cv.name).desired_width(118.0)).changed() {
-                                                cv_renames.push((old, cv.name.clone()));
-                                            }
-                                        });
-                                        row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut cv.units).desired_width(46.0)); });
-                                        row.col(|ui| { num_rank(ui, &mut cv.rank).width(40.0).show(); });
-                                        row.col(|ui| { num_rank(ui, &mut cv.rank_low).width(40.0).show(); });
-                                        row.col(|ui| { num_ece(ui, &mut cv.ece_high).width(54.0).decimals(3).show(); });
-                                        row.col(|ui| { num_ece(ui, &mut cv.ece_low).width(54.0).decimals(3).show(); });
-                                        row.col(|ui| { num_ece(ui, &mut cv.dyn_ece_high).width(54.0).decimals(3).show(); });
-                                        row.col(|ui| { num_ece(ui, &mut cv.dyn_ece_low).width(54.0).decimals(3).show(); });
-                                        row.col(|ui| { num_f64(ui, &mut cv.lp_cost).width(52.0).decimals(3).show(); });
-                                        row.col(|ui| { num_f64(ui, &mut cv.bias_filter).width(42.0).range(0.01..=1.0).decimals(2).show(); });
-                                        row.col(|ui| { num_f64(ui, &mut cv.low_low).width(60.0).decimals(3).show(); });
-                                        row.col(|ui| { num_f64(ui, &mut cv.low).width(60.0).decimals(3).show(); });
-                                        row.col(|ui| { num_f64(ui, &mut cv.target).width(60.0).decimals(3).show(); });
-                                        row.col(|ui| { num_f64(ui, &mut cv.high).width(60.0).decimals(3).show(); });
-                                        row.col(|ui| { num_f64(ui, &mut cv.high_high).width(60.0).decimals(3).show(); });
-                                        row.col(|ui| {
-                                            if ui.small_button("×").clicked() {
-                                                cv_to_remove = Some(idx);
-                                            }
-                                        });
-                                    });
-                                }
-                            });
-                    }
-                    CvTableView::RampsAnalyzersValidity => {
-                        TableBuilder::new(ui)
-                            .id_salt("cfg_cv_ramps_tbl")
-                            .striped(true)
-                            .resizable(false)
-                            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                            .column(Column::exact(126.0).clip(true)) // Tag
-                            .column(Column::exact(88.0).clip(true))  // Stability
-                            .column(Column::exact(96.0).clip(true))  // Transform
-                            .column(Column::exact(78.0).clip(true))  // Ramp Horizon
-                            .column(Column::exact(76.0).clip(true))  // Max Imbalance
-                            .column(Column::exact(68.0).clip(true))  // Ramp Rot
-                            .column(Column::exact(82.0).clip(true))  // Intermittent
-                            .column(Column::exact(78.0).clip(true))  // Timeout
-                            .column(Column::exact(60.0).clip(true))  // Bias Flt
-                            .column(Column::exact(98.0).clip(true))  // Valid Lo
-                            .column(Column::exact(98.0).clip(true))  // Valid Hi
-                            .header(22.0, |mut header| {
-                                for (label, color) in [
-                                    ("Tag", tokens.text_primary),
-                                    ("Stability", tokens.warn),
-                                    ("Transform", tokens.teal),
-                                    ("Ramp Hor", tokens.warn),
-                                    ("Max Imbal", tokens.warn),
-                                    ("Ramp Rot", tokens.warn),
-                                    ("Intermittent", tokens.purple),
-                                    ("Timeout", tokens.purple),
-                                    ("Bias Flt", tokens.text_secondary),
-                                    ("Valid Lo", tokens.danger),
-                                    ("Valid Hi", tokens.danger),
-                                ] {
-                                    header.col(|ui| {
-                                        ui.label(RichText::new(label).small().strong().color(color));
-                                    });
-                                }
-                            })
-                            .body(|mut body| {
-                                for (idx, cv) in model.cvs.iter_mut().enumerate() {
-                                    body.row(25.0, |mut row| {
-                                        row.col(|ui| { ui.label(RichText::new(&cv.name).strong()); });
-                                        row.col(|ui| {
-                                            let lbl = if cv.is_integrating { "Integrating" } else { "Stable" };
-                                            let col = if cv.is_integrating { tokens.warn } else { tokens.ok };
-                                            if ui.small_button(RichText::new(lbl).color(col)).clicked() {
-                                                cv.is_integrating = !cv.is_integrating;
-                                            }
-                                        });
-                                        row.col(|ui| {
-                                            let lbl = cv.transform.short_label();
-                                            let col = if cv.transform.is_active() { tokens.teal } else { tokens.text_muted };
-                                            if ui
-                                                .small_button(RichText::new(lbl).color(col))
-                                                .on_hover_text("Configure Piecewise Linear (PWL) or Log nonlinear transform")
-                                                .clicked()
-                                            {
-                                                xf_edit_idx = Some(idx);
-                                            }
-                                        });
-                                        row.col(|ui| {
-                                            if cv.is_integrating {
-                                                num_f64(ui, &mut cv.ramp_horizon_min).width(50.0).range(1.0..=1440.0).decimals(1).suffix("m").show();
-                                            } else {
-                                                ui.label(RichText::new("—").color(tokens.text_muted));
-                                            }
-                                        });
-                                        row.col(|ui| {
-                                            if cv.is_integrating {
-                                                num_f64(ui, &mut cv.ramp_max_imbalance).width(64.0).range(0.0..=1e6).decimals(3).show();
-                                            } else {
-                                                ui.label(RichText::new("—").color(tokens.text_muted));
-                                            }
-                                        });
-                                        row.col(|ui| {
-                                            if cv.is_integrating {
-                                                num_f64(ui, &mut cv.ramp_rotation).width(56.0).range(0.1..=10.0).decimals(2).show();
-                                            } else {
-                                                ui.label(RichText::new("—").color(tokens.text_muted));
-                                            }
-                                        });
-                                        row.col(|ui| {
-                                            ui.checkbox(&mut cv.is_intermittent, "Lab/GC")
-                                                .on_hover_text("Update bias only when PV changes; hold bias constant between analyzer samples");
-                                        });
-                                        row.col(|ui| {
-                                            if cv.is_intermittent {
-                                                num_f64(ui, &mut cv.intermittent_timeout_min).width(50.0).range(1.0..=1440.0).decimals(1).suffix("m").show();
-                                            } else {
-                                                ui.label(RichText::new("—").color(tokens.text_muted));
-                                            }
-                                        });
-                                        row.col(|ui| {
-                                            num_f64(ui, &mut cv.bias_filter).width(48.0).range(0.01..=1.0).decimals(2).show();
-                                        });
-                                        row.col(|ui| {
-                                            edit_opt_limit(ui, &mut cv.validity_low, cv.low_low - 10.0);
-                                        });
-                                        row.col(|ui| {
-                                            edit_opt_limit(ui, &mut cv.validity_high, cv.high_high + 10.0);
-                                        });
-                                    });
-                                }
-                            });
-                    }
-                }
-            });
-
-            for (old, new) in cv_renames {
-                model.propagate_variable_rename("CV", &old, &new);
-            }
-            if let Some(idx) = cv_to_remove {
-                if model.cvs.len() > 1 {
-                    model.remove_cv_row(idx);
-                }
-            }
-        });
-
-        ui.add_space(10.0);
-
-        // --- MVs Card ---
-        tokens.card_block(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 tokens.section_micro_label(ui, "Manipulated Variables (MVs)", tokens.info);
                 if ui.small_button("+ Add MV").clicked() {
                     let next_idx = model.mvs.len() + 1;
                     model.mvs.push(StudioMv::new(next_idx));
                     model.sync_dimensions();
                 }
-                ui.label(
-                    RichText::new("SS Max: steady-state travel limit (0=off) · MinMove: valve deadband · PV-SP Tol: anti-windup guard")
-                        .small()
-                        .color(tokens.text_muted),
-                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    card_help_button(ui, HelpTopic::ConfigMvs, tokens, tokens.info);
+                });
             });
             ui.add_space(5.0);
 
@@ -490,7 +274,6 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                     .column(Column::exact(60.0).clip(true))  // SS Max
                     .column(Column::exact(60.0).clip(true))  // MinMove
                     .column(Column::exact(62.0).clip(true))  // PV-SP Tol
-                    .column(Column::exact(58.0).clip(true))  // Tgt Wt
                     .column(Column::exact(68.0).clip(true))  // LL
                     .column(Column::exact(68.0).clip(true))  // Low
                     .column(Column::exact(68.0).clip(true))  // High
@@ -510,7 +293,6 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                             ("SS Max", tokens.warn),
                             ("MinMove", tokens.purple),
                             ("PV-SP Tol", tokens.purple),
-                            ("Tgt Wt", tokens.info),
                             ("LL", tokens.danger),
                             ("Low", tokens.ok),
                             ("High", tokens.ok),
@@ -584,14 +366,6 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                                 row.col(|ui| { num_f64(ui, &mut mv.max_ss_move).width(52.0).range(0.0..=1e6).decimals(3).show(); });
                                 row.col(|ui| { num_f64(ui, &mut mv.min_move).width(52.0).range(0.0..=1e4).decimals(3).show(); });
                                 row.col(|ui| { num_f64(ui, &mut mv.mv_pv_tol).width(54.0).range(0.0..=1e5).decimals(3).show(); });
-                                row.col(|ui| {
-                                    num_f64(ui, &mut mv.target_weight)
-                                        .width(50.0)
-                                        .range(0.0..=1e4)
-                                        .decimals(3)
-                                        .enabled(mv.opt_type == MvOptType::Target)
-                                        .show();
-                                });
                                 row.col(|ui| { num_f64(ui, &mut mv.low_low).width(60.0).decimals(3).show(); });
                                 row.col(|ui| { num_f64(ui, &mut mv.low).width(60.0).decimals(3).show(); });
                                 row.col(|ui| { num_f64(ui, &mut mv.high).width(60.0).decimals(3).show(); });
@@ -620,7 +394,7 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
 
         ui.add_space(10.0);
 
-        // --- DVs Card ---
+        // --- DVs Card (Feedforward Inputs) ---
         tokens.card_block(ui, |ui| {
             ui.horizontal(|ui| {
                 tokens.section_micro_label(ui, "Disturbance Variables (DVs — Feedforward)", tokens.pink);
@@ -629,6 +403,9 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                     model.dvs.push(StudioDv::new(next_idx));
                     model.sync_dimensions();
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    card_help_button(ui, HelpTopic::ConfigDvs, tokens, tokens.pink);
+                });
             });
             ui.add_space(5.0);
 
@@ -689,6 +466,302 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
             }
             if let Some(idx) = dv_to_remove {
                 model.remove_dv_col(idx);
+            }
+        });
+
+        ui.add_space(10.0);
+
+        // --- CVs Card (Outputs) ---
+        tokens.card_block(ui, |ui| {
+            ui.horizontal(|ui| {
+                tokens.section_micro_label(ui, "Controlled Variables (CVs)", tokens.accent_master);
+                if ui.small_button("+ Add CV").clicked() {
+                    let next_idx = model.cvs.len() + 1;
+                    model.cvs.push(StudioCv::new(next_idx));
+                    model.sync_dimensions();
+                }
+                ui.separator();
+                if ui
+                    .selectable_label(cv_view == CvTableView::LimitsAndTuning, "Limits & Tuning (Split Ranks / SS & Dyn ECE)")
+                    .clicked()
+                {
+                    cv_view = CvTableView::LimitsAndTuning;
+                }
+                if ui
+                    .selectable_label(cv_view == CvTableView::RampsAnalyzersValidity, "Observer, Ramps, Analyzers & Validity")
+                    .clicked()
+                {
+                    cv_view = CvTableView::RampsAnalyzersValidity;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    card_help_button(ui, HelpTopic::ConfigCvs, tokens, tokens.accent_master);
+                });
+            });
+            ui.add_space(5.0);
+
+            let mut cv_to_remove: Option<usize> = None;
+            let mut cv_renames: Vec<(String, String)> = Vec::new();
+            egui::ScrollArea::horizontal().id_salt("cv_table_scroll").show(ui, |ui| {
+                match cv_view {
+                    CvTableView::LimitsAndTuning => {
+                        TableBuilder::new(ui)
+                            .id_salt("cfg_cv_limits_tbl")
+                            .striped(true)
+                            .resizable(false)
+                            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                            .column(Column::exact(126.0).clip(true)) // Tag
+                            .column(Column::exact(54.0).clip(true))  // Units
+                            .column(Column::exact(48.0).clip(true))  // Rank Hi
+                            .column(Column::exact(48.0).clip(true))  // Rank Lo
+                            .column(Column::exact(62.0).clip(true))  // SS ECE Hi
+                            .column(Column::exact(62.0).clip(true))  // SS ECE Lo
+                            .column(Column::exact(62.0).clip(true))  // Dyn ECE Hi
+                            .column(Column::exact(62.0).clip(true))  // Dyn ECE Lo
+                            .column(Column::exact(60.0).clip(true))  // LP Cost
+                            .column(Column::exact(68.0).clip(true))  // LL
+                            .column(Column::exact(68.0).clip(true))  // Low
+                            .column(Column::exact(68.0).clip(true))  // High
+                            .column(Column::exact(68.0).clip(true))  // HH
+                            .column(Column::exact(28.0).clip(true))  // Del
+                            .header(22.0, |mut header| {
+                                for (label, color) in [
+                                    ("Tag", tokens.text_primary),
+                                    ("Units", tokens.text_secondary),
+                                    ("Rk Hi", tokens.warn),
+                                    ("Rk Lo", tokens.warn),
+                                    ("SS Hi", tokens.purple),
+                                    ("SS Lo", tokens.purple),
+                                    ("Dyn Hi", tokens.teal),
+                                    ("Dyn Lo", tokens.teal),
+                                    ("LP Cost", tokens.teal),
+                                    ("LL", tokens.danger),
+                                    ("Low", tokens.ok),
+                                    ("High", tokens.ok),
+                                    ("HH", tokens.danger),
+                                    ("", tokens.text_muted),
+                                ] {
+                                    header.col(|ui| {
+                                        ui.label(RichText::new(label).small().strong().color(color));
+                                    });
+                                }
+                            })
+                            .body(|mut body| {
+                                for (idx, cv) in model.cvs.iter_mut().enumerate() {
+                                    body.row(25.0, |mut row| {
+                                        row.col(|ui| {
+                                            let old = cv.name.clone();
+                                            if ui.add(egui::TextEdit::singleline(&mut cv.name).desired_width(118.0)).changed() {
+                                                cv_renames.push((old, cv.name.clone()));
+                                            }
+                                        });
+                                        row.col(|ui| { ui.add(egui::TextEdit::singleline(&mut cv.units).desired_width(46.0)); });
+                                        row.col(|ui| { num_rank(ui, &mut cv.rank).width(40.0).show(); });
+                                        row.col(|ui| { num_rank(ui, &mut cv.rank_low).width(40.0).show(); });
+                                        row.col(|ui| { num_ece(ui, &mut cv.ece_high).width(54.0).decimals(3).show(); });
+                                        row.col(|ui| { num_ece(ui, &mut cv.ece_low).width(54.0).decimals(3).show(); });
+                                        row.col(|ui| { num_ece(ui, &mut cv.dyn_ece_high).width(54.0).decimals(3).show(); });
+                                        row.col(|ui| { num_ece(ui, &mut cv.dyn_ece_low).width(54.0).decimals(3).show(); });
+                                        row.col(|ui| { num_f64(ui, &mut cv.lp_cost).width(52.0).decimals(3).show(); });
+                                        row.col(|ui| { num_f64(ui, &mut cv.low_low).width(60.0).decimals(3).show(); });
+                                        row.col(|ui| { num_f64(ui, &mut cv.low).width(60.0).decimals(3).show(); });
+                                        row.col(|ui| { num_f64(ui, &mut cv.high).width(60.0).decimals(3).show(); });
+                                        row.col(|ui| { num_f64(ui, &mut cv.high_high).width(60.0).decimals(3).show(); });
+                                        row.col(|ui| {
+                                            if ui.small_button("×").clicked() {
+                                                cv_to_remove = Some(idx);
+                                            }
+                                        });
+                                    });
+                                }
+                            });
+                    }
+                    CvTableView::RampsAnalyzersValidity => {
+                        TableBuilder::new(ui)
+                            .id_salt("cfg_cv_ramps_tbl")
+                            .striped(true)
+                            .resizable(false)
+                            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                            .column(Column::exact(126.0).clip(true)) // Tag
+                            .column(Column::exact(84.0).clip(true))  // Stability
+                            .column(Column::exact(118.0).clip(true)) // Observer (Kalman)
+                            .column(Column::exact(68.0).clip(true))  // Dist Tau
+                            .column(Column::exact(68.0).clip(true))  // Anlz Delay
+                            .column(Column::exact(68.0).clip(true))  // P_start
+                            .column(Column::exact(92.0).clip(true))  // Transform
+                            .column(Column::exact(72.0).clip(true))  // Ramp Horizon
+                            .column(Column::exact(72.0).clip(true))  // Max Imbalance
+                            .column(Column::exact(64.0).clip(true))  // Ramp Rot
+                            .column(Column::exact(78.0).clip(true))  // Intermittent
+                            .column(Column::exact(72.0).clip(true))  // Timeout
+                            .column(Column::exact(56.0).clip(true))  // Bias Flt
+                            .column(Column::exact(96.0).clip(true))  // Valid Lo
+                            .column(Column::exact(96.0).clip(true))  // Valid Hi
+                            .header(22.0, |mut header| {
+                                for (label, color) in [
+                                    ("Tag", tokens.text_primary),
+                                    ("Stability", tokens.warn),
+                                    ("Observer", tokens.info),
+                                    ("Dist τ", tokens.info),
+                                    ("Delay", tokens.purple),
+                                    ("P_start", tokens.info),
+                                    ("Transform", tokens.teal),
+                                    ("Ramp Hor", tokens.warn),
+                                    ("Max Imbal", tokens.warn),
+                                    ("Ramp Rot", tokens.warn),
+                                    ("Intermittent", tokens.purple),
+                                    ("Timeout", tokens.purple),
+                                    ("Bias Flt", tokens.text_secondary),
+                                    ("Valid Lo", tokens.danger),
+                                    ("Valid Hi", tokens.danger),
+                                ] {
+                                    header.col(|ui| {
+                                        ui.label(RichText::new(label).small().strong().color(color));
+                                    });
+                                }
+                            })
+                            .body(|mut body| {
+                                for (idx, cv) in model.cvs.iter_mut().enumerate() {
+                                    body.row(25.0, |mut row| {
+                                        row.col(|ui| { ui.label(RichText::new(&cv.name).strong()); });
+                                        row.col(|ui| {
+                                            let lbl = if cv.is_integrating { "Integrating" } else { "Stable" };
+                                            let col = if cv.is_integrating { tokens.warn } else { tokens.ok };
+                                            if ui.small_button(RichText::new(lbl).color(col)).clicked() {
+                                                cv.is_integrating = !cv.is_integrating;
+                                            }
+                                        });
+                                        row.col(|ui| {
+                                            if cv.is_integrating {
+                                                ui.label(RichText::new("Dual-Int Ramp").small().color(tokens.warn))
+                                                    .on_hover_text("Integrating CVs automatically use the dual-integrator ramp observer");
+                                            } else {
+                                                let col = match cv.disturbance_model {
+                                                    DisturbanceModel::OutputStep => tokens.text_secondary,
+                                                    DisturbanceModel::InputDisturbance => tokens.info,
+                                                    DisturbanceModel::OutputRamp => tokens.teal,
+                                                };
+                                                egui::ComboBox::from_id_salt(("cv_dist_obs", idx))
+                                                    .width(110.0)
+                                                    .selected_text(RichText::new(cv.disturbance_model.short_label()).small().color(col))
+                                                    .show_ui(ui, |ui| {
+                                                        for &m in DisturbanceModel::ALL {
+                                                            ui.selectable_value(&mut cv.disturbance_model, m, m.label());
+                                                        }
+                                                    });
+                                            }
+                                        });
+                                        row.col(|ui| {
+                                            if !cv.is_integrating && cv.disturbance_model != DisturbanceModel::OutputStep {
+                                                if cv.disturbance_tau_min <= 1e-6 {
+                                                    let mut v = 0.0;
+                                                    if num_f64(ui, &mut v)
+                                                        .width(58.0)
+                                                        .range(0.0..=1440.0)
+                                                        .decimals(1)
+                                                        .suffix("m")
+                                                        .show()
+                                                        .on_hover_text("Disturbance lag τ in minutes (0 = Auto estimated from step-response lag)")
+                                                        .changed()
+                                                    {
+                                                        cv.disturbance_tau_min = v;
+                                                    }
+                                                } else {
+                                                    num_f64(ui, &mut cv.disturbance_tau_min)
+                                                        .width(58.0)
+                                                        .range(0.0..=1440.0)
+                                                        .decimals(1)
+                                                        .suffix("m")
+                                                        .show()
+                                                        .on_hover_text("Disturbance lag τ in minutes (0 = Auto estimated from step-response lag)");
+                                                }
+                                            } else {
+                                                ui.label(RichText::new("—").color(tokens.text_muted));
+                                            }
+                                        });
+                                        row.col(|ui| {
+                                            num_f64(ui, &mut cv.analyzer_delay_min)
+                                                .width(56.0)
+                                                .range(0.0..=240.0)
+                                                .decimals(1)
+                                                .suffix("m")
+                                                .show()
+                                                .on_hover_text("Analyzer sample/transport delay (minutes) for deadtime-compensated bias. Leave at 0m if deadtime is already baked into the MV/CV step curves; use for unshifted models or late lab samples.");
+                                        });
+                                        row.col(|ui| {
+                                            num_f64(ui, &mut cv.prediction_start_min)
+                                                .width(56.0)
+                                                .range(0.0..=240.0)
+                                                .decimals(1)
+                                                .suffix("m")
+                                                .show()
+                                                .on_hover_text("Stage-2 coincidence start window P_start in minutes (0 = Auto skip initial MV deadtime; set > 0 to skip inverse-response dips)");
+                                        });
+                                        row.col(|ui| {
+                                            let lbl = cv.transform.short_label();
+                                            let col = if cv.transform.is_active() { tokens.teal } else { tokens.text_muted };
+                                            if ui
+                                                .small_button(RichText::new(lbl).color(col))
+                                                .on_hover_text("Configure Piecewise Linear (PWL) or Log nonlinear transform")
+                                                .clicked()
+                                            {
+                                                xf_edit_idx = Some(idx);
+                                            }
+                                        });
+                                        row.col(|ui| {
+                                            if cv.is_integrating {
+                                                num_f64(ui, &mut cv.ramp_horizon_min).width(50.0).range(1.0..=1440.0).decimals(1).suffix("m").show();
+                                            } else {
+                                                ui.label(RichText::new("—").color(tokens.text_muted));
+                                            }
+                                        });
+                                        row.col(|ui| {
+                                            if cv.is_integrating {
+                                                num_f64(ui, &mut cv.ramp_max_imbalance).width(64.0).range(0.0..=1e6).decimals(3).show();
+                                            } else {
+                                                ui.label(RichText::new("—").color(tokens.text_muted));
+                                            }
+                                        });
+                                        row.col(|ui| {
+                                            if cv.is_integrating {
+                                                num_f64(ui, &mut cv.ramp_rotation).width(56.0).range(0.1..=10.0).decimals(2).show();
+                                            } else {
+                                                ui.label(RichText::new("—").color(tokens.text_muted));
+                                            }
+                                        });
+                                        row.col(|ui| {
+                                            ui.checkbox(&mut cv.is_intermittent, "Lab/GC")
+                                                .on_hover_text("Update bias only when PV changes; hold bias constant between analyzer samples");
+                                        });
+                                        row.col(|ui| {
+                                            if cv.is_intermittent {
+                                                num_f64(ui, &mut cv.intermittent_timeout_min).width(50.0).range(1.0..=1440.0).decimals(1).suffix("m").show();
+                                            } else {
+                                                ui.label(RichText::new("—").color(tokens.text_muted));
+                                            }
+                                        });
+                                        row.col(|ui| {
+                                            num_f64(ui, &mut cv.bias_filter).width(48.0).range(0.01..=1.0).decimals(2).show();
+                                        });
+                                        row.col(|ui| {
+                                            edit_opt_limit(ui, &mut cv.validity_low, cv.low_low - 10.0);
+                                        });
+                                        row.col(|ui| {
+                                            edit_opt_limit(ui, &mut cv.validity_high, cv.high_high + 10.0);
+                                        });
+                                    });
+                                }
+                            });
+                    }
+                }
+            });
+
+            for (old, new) in cv_renames {
+                model.propagate_variable_rename("CV", &old, &new);
+            }
+            if let Some(idx) = cv_to_remove {
+                if model.cvs.len() > 1 {
+                    model.remove_cv_row(idx);
+                }
             }
         });
     });

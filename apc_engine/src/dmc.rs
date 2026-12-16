@@ -1,15 +1,19 @@
 // src/dmc.rs
-use crate::config::{MvWindupStatus, UnifiedModel};
+use crate::config::{DisturbanceModel, MvWindupStatus, UnifiedModel};
 use crate::steady_state::{solve_steady_state, SteadyStateInput};
 use clarabel::algebra::CscMatrix;
 use clarabel::solver::{
     DefaultSettings, DefaultSolver, IPSolver, SolverStatus, SupportedConeT,
 };
 use nalgebra::{DMatrix, DVector};
+use std::collections::VecDeque;
 
 /// Filtered velocity/ramp observer gain for integrating CVs (dual-integrator disturbance model).
 /// 0.5 converges exponentially with zero steady-state offset while damping measurement noise.
 const INTEGRATOR_RAMP_GAIN: f64 = 0.5;
+
+/// Base Stage-2 soft-constraint penalty scale (scaled per CV by `1 / DynECE^2` and rank tier separation).
+const BASE_SLACK_WEIGHT: f64 = 1000.0;
 
 /// The Rich Output from the DMC Controller
 #[derive(Debug, Clone)]
@@ -43,8 +47,11 @@ pub struct DmcController {
     num_cv: usize,
     num_mv: usize,
     num_dv: usize,
-    active_hi_cvs: Vec<usize>,
-    active_lo_cvs: Vec<usize>,
+    /// Active Stage-2 soft upper/lower CV slack slots `(t, cv_i)` in strictly ascending row order
+    /// (skips disabled sides AND initial deadtime / inverse-response steps `t < cv_p_start_scans[cv_i]`).
+    hi_slack_slots: Vec<(usize, usize)>,
+    lo_slack_slots: Vec<(usize, usize)>,
+    cv_p_start_scans: Vec<usize>,
     num_slack_hi: usize,
     num_slack_lo: usize,
 
@@ -74,12 +81,14 @@ pub struct DmcController {
 
     // Open-loop free-response memory (unforced trajectory for [k, k+1, ..., k+P-1], in transformed Xf space)
     free_response_state: Option<Vec<f64>>,
+    /// Per-CV ring buffer of past one-step predictions `[ŷ(k-D), ..., ŷ(k-1)]` for deadtime-compensated analyzer bias.
+    predicted_history: Vec<VecDeque<f64>>,
     prev_mvs: Option<Vec<f64>>,
     last_raw_pvs: Option<Vec<f64>>,
     scans_since_pv_change: Vec<usize>,
     sample_time_sec: f64,
 
-    // CV Configuration (Split Ranks, SS vs Dyn ECE, LP Cost, Bias Filter, Intermittent, Ramps, Transforms)
+    // CV Configuration (Split Ranks, SS vs Dyn ECE, LP Cost, Bias Filter, Disturbance Observer, Intermittent, Ramps, Transforms)
     cv_ece_high: Vec<f64>,
     cv_ece_low: Vec<f64>,
     cv_dyn_ece_high: Vec<f64>,
@@ -88,7 +97,9 @@ pub struct DmcController {
     cv_ranks_low: Vec<u32>,
     cv_lp_costs: Vec<f64>,
     cv_bias_filters: Vec<f64>,
-    cv_slack_weights: Vec<f64>,
+    cv_disturbance_model: Vec<DisturbanceModel>,
+    cv_disturbance_alpha: Vec<f64>,
+    cv_analyzer_delay_scans: Vec<usize>,
     cv_optimization_modes: Vec<crate::config::OptimizationMode>,
     cv_is_integrating: Vec<bool>,
     cv_ramp_horizon_min: Vec<f64>,
@@ -96,7 +107,6 @@ pub struct DmcController {
     cv_is_intermittent: Vec<bool>,
     cv_intermittent_timeout_scans: Vec<usize>,
     cv_transforms: Vec<crate::config::VariableTransform>,
-    terminal_weight_factor: f64,
     /// Master dynamic robustness detuning dial (`0.0` = nominal .. `10.0` = conservative).
     robustness: f64,
 
@@ -106,10 +116,117 @@ pub struct DmcController {
 }
 
 impl DmcController {
+    /// Solve the 2×2 Discrete Algebraic Riccati Equation (Joseph-form recursion) for a scalar-output
+    /// disturbance state model `x(k+1) = A x(k) + [0, w]^T`, `y(k) = x_0(k) + v(k)`, returning steady-state
+    /// Kalman filter gains `(L_0, L_1)` guaranteed to place observer poles strictly inside the unit circle.
+    pub fn solve_2x2_kalman_gains(a: [[f64; 2]; 2], q_22: f64, r: f64) -> (f64, f64) {
+        let q22 = q_22.max(1e-9);
+        let rv = r.max(1e-9);
+        let mut p = [[1.0, 0.0], [0.0, 1.0]];
+        let mut l0 = 0.0;
+        let mut l1 = 0.0;
+
+        for _ in 0..160 {
+            // P_pred = A P A^T + Q
+            let ap00 = a[0][0] * p[0][0] + a[0][1] * p[1][0];
+            let ap01 = a[0][0] * p[0][1] + a[0][1] * p[1][1];
+            let ap10 = a[1][0] * p[0][0] + a[1][1] * p[1][0];
+            let ap11 = a[1][0] * p[0][1] + a[1][1] * p[1][1];
+
+            let pp00 = ap00 * a[0][0] + ap01 * a[0][1];
+            let pp01 = ap00 * a[1][0] + ap01 * a[1][1];
+            let pp10 = ap10 * a[0][0] + ap11 * a[0][1];
+            let pp11 = ap10 * a[1][0] + ap11 * a[1][1] + q22;
+
+            // S = C P_pred C^T + R = pp00 + R
+            let s = (pp00 + rv).max(1e-12);
+            let nl0 = pp00 / s;
+            let nl1 = pp10 / s;
+
+            // Joseph update: P = (I - L C) P_pred (I - L C)^T + L R L^T
+            // I - L C = [[1 - nl0, 0], [-nl1, 1]]
+            let k00 = 1.0 - nl0;
+            let k10 = -nl1;
+            let kp00 = k00 * pp00;
+            let kp01 = k00 * pp01;
+            let kp10 = k10 * pp00 + pp10;
+            let kp11 = k10 * pp01 + pp11;
+
+            p[0][0] = kp00 * k00 + nl0 * nl0 * rv;
+            p[0][1] = kp00 * k10 + kp01 + nl0 * nl1 * rv;
+            p[1][0] = kp10 * k00 + nl1 * nl0 * rv;
+            p[1][1] = kp10 * k10 + kp11 + nl1 * nl1 * rv;
+
+            if (nl0 - l0).abs() < 1e-11 && (nl1 - l1).abs() < 1e-11 {
+                l0 = nl0;
+                l1 = nl1;
+                break;
+            }
+            l0 = nl0;
+            l1 = nl1;
+        }
+        (l0.clamp(0.0, 1.0), l1)
+    }
+
+    /// Estimate a CV's dominant lag time constant (in scans) directly from its active MV step-response curves
+    /// (`t_63 - t_05` median across non-zero curves) for zero-tuning `Auto` disturbance lag.
+    fn estimate_dominant_tau_scans(cv_curves: &[Vec<f64>], p_horizon: usize) -> f64 {
+        let mut taus: Vec<f64> = Vec::new();
+        for curve in cv_curves {
+            if curve.len() < 3 {
+                continue;
+            }
+            let ss = curve.last().copied().unwrap_or(0.0).abs();
+            if ss < 1e-9 {
+                continue;
+            }
+            let mut t05: Option<usize> = None;
+            let mut t63: Option<usize> = None;
+            for (k, &v) in curve.iter().enumerate() {
+                let frac = v.abs() / ss;
+                if t05.is_none() && frac >= 0.05 {
+                    t05 = Some(k);
+                }
+                if t63.is_none() && frac >= 0.632 {
+                    t63 = Some(k);
+                    break;
+                }
+            }
+            if let (Some(a), Some(b)) = (t05, t63) {
+                let tau = (b.saturating_sub(a)).max(2) as f64;
+                taus.push(tau);
+            }
+        }
+        if taus.is_empty() {
+            return (p_horizon as f64 * 0.15).clamp(3.0, 20.0);
+        }
+        taus.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let med = taus[taus.len() / 2];
+        med.clamp(2.0, (p_horizon as f64 * 0.4).max(3.0))
+    }
+
+    /// Auto-detect minimum MV deadtime (in scans) for a CV: the earliest step `t` where any active
+    /// MV curve reaches >= 2% of its peak magnitude (clamped to leave >= 2 active horizon steps).
+    fn estimate_min_deadtime_scans(cv_curves: &[Vec<f64>], p_horizon: usize) -> usize {
+        let max_skip = p_horizon.saturating_sub(2);
+        let mut best: Option<usize> = None;
+        for curve in cv_curves {
+            let peak = curve.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+            if peak < 1e-9 {
+                continue;
+            }
+            let thresh = 0.02 * peak;
+            if let Some(first_t) = curve.iter().position(|v| v.abs() >= thresh) {
+                best = Some(best.map_or(first_t, |prev| prev.min(first_t)));
+            }
+        }
+        best.unwrap_or(0).min(max_skip)
+    }
+
     /// Build the Stage-2 MV move schedule `(move_times, block_spans)`.
-    /// - When `move_blocking == false` (or tiny horizon `P <= 12` / `M <= 3`): classic dense `[0, 1, ..., M-1]`, spans `[1; M]`.
-    /// - When `move_blocking == true`: keeps first 3 scans exact (`[0, 1, 2]`) and places remaining blocks logarithmically
-    ///   across `~65%` of `P` (at most 12 blocks total), giving ~5-8x faster QP solves and smooth long-horizon moves.
+    /// - When `move_blocking == false` (or `P <= 6` / `M <= 3` / `M >= P`): classic dense `[0, 1, ..., M-1]`, spans `[1; M]`.
+    /// - When `move_blocking == true`: places EXACTLY `M` non-uniform blocks with increasing spacing across `~75%` of `P`
+    ///   (keeping `[0, 1, 2]` exact 1-scan moves, then smoothly stretching blocks toward steady state).
     pub fn build_move_block_schedule(
         p_horizon: usize,
         m_horizon: usize,
@@ -117,11 +234,11 @@ impl DmcController {
     ) -> (Vec<usize>, Vec<usize>) {
         let p = p_horizon.max(1);
         let m = m_horizon.clamp(1, p);
-        if !move_blocking || p <= 12 || m <= 3 {
+        if !move_blocking || p <= 6 || m <= 3 || m >= p {
             return ((0..m).collect(), vec![1; m]);
         }
-        let n_blocks = m.clamp(4, 12).min(p);
-        let t_end = ((p as f64 * 0.65).round() as usize)
+        let n_blocks = m;
+        let t_end = ((p as f64 * 0.75).round() as usize)
             .max(n_blocks)
             .min(p - 1);
 
@@ -130,18 +247,19 @@ impl DmcController {
         times.push(1);
         times.push(2);
         let rem = n_blocks - 3;
-        let t_start_f = 3.0_f64;
-        let t_end_f = (t_end as f64).max(t_start_f + rem as f64);
+        let n_gaps = rem.saturating_sub(1);
+        let total_span = t_end.saturating_sub(3);
+        let extra = total_span.saturating_sub(n_gaps) as f64;
         for k in 0..rem {
-            let frac = if rem <= 1 {
-                1.0
+            let t_k = if n_gaps == 0 {
+                t_end
             } else {
-                (k as f64) / ((rem - 1) as f64)
+                let frac = (k as f64) / (n_gaps as f64);
+                3 + ((k as f64) + extra * frac.powf(2.2)).round() as usize
             };
-            let raw = (t_start_f * (t_end_f / t_start_f).powf(frac)).round() as usize;
             let prev = *times.last().unwrap();
             let max_allowed = p - 1 - (rem - 1 - k);
-            times.push(raw.max(prev + 1).min(max_allowed));
+            times.push(t_k.max(prev + 1).min(max_allowed));
         }
 
         let mut spans = Vec::with_capacity(n_blocks);
@@ -151,7 +269,7 @@ impl DmcController {
             } else {
                 let prev_span = spans.last().copied().unwrap_or(1);
                 let tail_avail = p.saturating_sub(times[b]).max(1);
-                spans.push((tail_avail / 3).clamp(1, prev_span).min(tail_avail));
+                spans.push(prev_span.min(tail_avail).max(1));
             }
         }
         (times, spans)
@@ -192,24 +310,73 @@ impl DmcController {
         let cv_ranks_high: Vec<u32> = model.variables.cvs.iter().map(|cv| cv.effective_rank_high()).collect();
         let cv_ranks_low: Vec<u32> = model.variables.cvs.iter().map(|cv| cv.effective_rank_low()).collect();
 
-        // Only allocate Stage-2 slack variables & rows for ACTIVE dynamic limit sides!
-        // Disabled sides (Rank 0/9999 or Dyn ECE >= 1e6) are skipped completely (exact, faster QP!).
-        let active_hi_cvs: Vec<usize> = (0..num_cv)
-            .filter(|&i| crate::steady_state::is_limit_active(cv_ranks_high[i], cv_dyn_ece_high[i]))
+        // Per-CV Prediction Start Window (`P_start`): skip Stage-2 slacks & tracking weights during
+        // unavoidable initial MV deadtime (auto) or explicit inverse-response window (`prediction_start_min > 0`).
+        let max_p_skip = p_horizon.saturating_sub(2);
+        let cv_p_start_scans: Vec<usize> = model.variables.cvs.iter().enumerate()
+            .map(|(cv_i, cv)| {
+                if cv.prediction_start_min.is_finite() && cv.prediction_start_min > 1e-6 {
+                    (((cv.prediction_start_min * 60.0) / sample_time_sec).round() as usize).min(max_p_skip)
+                } else {
+                    let curves = step_coefficients.get(cv_i).map(|v| v.as_slice()).unwrap_or(&[]);
+                    Self::estimate_min_deadtime_scans(curves, p_horizon)
+                }
+            })
             .collect();
-        let active_lo_cvs: Vec<usize> = (0..num_cv)
-            .filter(|&i| crate::steady_state::is_limit_active(cv_ranks_low[i], cv_dyn_ece_low[i]))
-            .collect();
-        let num_slack_hi = active_hi_cvs.len() * p_horizon;
-        let num_slack_lo = active_lo_cvs.len() * p_horizon;
+
+        // Only allocate Stage-2 slack variables & rows for ACTIVE dynamic limit sides at `t >= P_start[cv_i]`!
+        let mut hi_slack_slots: Vec<(usize, usize)> = Vec::new();
+        let mut lo_slack_slots: Vec<(usize, usize)> = Vec::new();
+        for t in 0..p_horizon {
+            for cv_i in 0..num_cv {
+                if t >= cv_p_start_scans[cv_i]
+                    && crate::steady_state::is_limit_active(cv_ranks_high[cv_i], cv_dyn_ece_high[cv_i])
+                {
+                    hi_slack_slots.push((t, cv_i));
+                }
+            }
+        }
+        for t in 0..p_horizon {
+            for cv_i in 0..num_cv {
+                if t >= cv_p_start_scans[cv_i]
+                    && crate::steady_state::is_limit_active(cv_ranks_low[cv_i], cv_dyn_ece_low[cv_i])
+                {
+                    lo_slack_slots.push((t, cv_i));
+                }
+            }
+        }
+        let num_slack_hi = hi_slack_slots.len();
+        let num_slack_lo = lo_slack_slots.len();
         let num_slack = num_slack_hi + num_slack_lo;
         let n_total_vars = n_delta_u + num_slack;
         let cv_lp_costs: Vec<f64> = model.variables.cvs.iter().map(|cv| cv.lp_cost).collect();
         let cv_bias_filters: Vec<f64> = model.variables.cvs.iter()
             .map(|cv| if cv.bias_filter.is_finite() { cv.bias_filter.clamp(0.01, 1.0) } else { 1.0 })
             .collect();
-        let cv_slack_weights: Vec<f64> = model.variables.cvs.iter()
-            .map(|cv| cv.slack_weight.max(0.0))
+        let cv_disturbance_model: Vec<DisturbanceModel> = model.variables.cvs.iter()
+            .map(|cv| cv.disturbance_model)
+            .collect();
+        let cv_disturbance_alpha: Vec<f64> = model.variables.cvs.iter().enumerate()
+            .map(|(cv_i, cv)| {
+                let tau_scans = if cv.disturbance_tau_min.is_finite() && cv.disturbance_tau_min > 1e-6 {
+                    ((cv.disturbance_tau_min * 60.0) / sample_time_sec).clamp(1.0, (p_horizon as f64).max(2.0))
+                } else {
+                    let curves = step_coefficients.get(cv_i).map(|v| v.as_slice()).unwrap_or(&[]);
+                    Self::estimate_dominant_tau_scans(curves, p_horizon)
+                };
+                (-1.0 / tau_scans).exp().clamp(0.2, 0.985)
+            })
+            .collect();
+        let cv_analyzer_delay_scans: Vec<usize> = model.variables.cvs.iter()
+            .map(|cv| {
+                if cv.analyzer_delay_min.is_finite() && cv.analyzer_delay_min > 1e-6 {
+                    ((cv.analyzer_delay_min * 60.0) / sample_time_sec)
+                        .round()
+                        .clamp(1.0, (p_horizon as f64).max(1.0)) as usize
+                } else {
+                    0
+                }
+            })
             .collect();
         let cv_optimization_modes = model.variables.cvs.iter()
             .map(|cv| cv.optimization_mode.clone())
@@ -233,23 +400,14 @@ impl DmcController {
             .map(|cv| cv.transform.clone())
             .collect();
 
-        let terminal_weight_factor = if model.tuning.terminal_weight_factor.is_finite()
-            && model.tuning.terminal_weight_factor > 0.0
-        {
-            model.tuning.terminal_weight_factor
-        } else {
-            1.0
-        };
-
         println!(
-            "   -> Dimensions: {} CVs, {} MVs, {} DVs, {} ΔU Vars, {} Slacks (ε+, ε-)",
-            num_cv, num_mv, num_dv, n_delta_u, num_slack
+            "   -> Dimensions: {} CVs, {} MVs, {} DVs, {} ΔU Vars ({} blocks -> {} scans), {} Slacks (ε+, ε-)",
+            num_cv, num_mv, num_dv, n_delta_u, n_blocks, plan_horizon, num_slack
         );
         println!(
-            "   -> Features: Soft Constraints={}, Integrators={}, Terminal Weight={:.1}x, Ranks={:?}",
-            cv_slack_weights.iter().any(|&w| w > 0.0),
+            "   -> Features: MoveBlocking={}, Integrators={}, Ranks={:?}",
+            model.tuning.move_blocking,
             cv_is_integrating.iter().any(|&x| x),
-            terminal_weight_factor,
             cv_ranks_high
         );
 
@@ -300,11 +458,9 @@ impl DmcController {
 
         let soft_constraint_start = mv_constraints;
         let slack_nn_start = mv_constraints + soft_cv_constraints;
-        let n_hi_cv = active_hi_cvs.len();
-        let n_lo_cv = active_lo_cvs.len();
 
         let mut col_ptr = Vec::with_capacity(n_total_vars + 1);
-        let mut row_val = Vec::with_capacity(2 * num_slack + n_delta_u * (4 + (n_hi_cv + n_lo_cv) * p_horizon / 2));
+        let mut row_val = Vec::with_capacity(2 * num_slack + n_delta_u * (4 + num_slack / 2));
         let mut values = Vec::with_capacity(row_val.capacity());
         col_ptr.push(0);
 
@@ -334,27 +490,29 @@ impl DmcController {
                     values.push(-1.0);
                 }
 
-                // Block 5: Soft CV Upper (+A * ΔU) for ACTIVE upper limits only
-                for t in t_start..p_horizon {
-                    for (hi_pos, &cv_i) in active_hi_cvs.iter().enumerate() {
-                        let flat = (t * num_cv) + cv_i;
-                        let a_val = matrix_a[(flat, col_idx)];
-                        if a_val.abs() > 1e-12 {
-                            row_val.push(soft_constraint_start + (t * n_hi_cv) + hi_pos);
-                            values.push(a_val);
-                        }
+                // Block 5: Soft CV Upper (+A * ΔU) for ACTIVE upper limits at t >= P_start[cv_i]
+                for (s_idx, &(t, cv_i)) in hi_slack_slots.iter().enumerate() {
+                    if t < t_start {
+                        continue;
+                    }
+                    let flat = (t * num_cv) + cv_i;
+                    let a_val = matrix_a[(flat, col_idx)];
+                    if a_val.abs() > 1e-12 {
+                        row_val.push(soft_constraint_start + s_idx);
+                        values.push(a_val);
                     }
                 }
 
-                // Block 6: Soft CV Lower (-A * ΔU) for ACTIVE lower limits only
-                for t in t_start..p_horizon {
-                    for (lo_pos, &cv_i) in active_lo_cvs.iter().enumerate() {
-                        let flat = (t * num_cv) + cv_i;
-                        let a_val = matrix_a[(flat, col_idx)];
-                        if a_val.abs() > 1e-12 {
-                            row_val.push(soft_constraint_start + num_slack_hi + (t * n_lo_cv) + lo_pos);
-                            values.push(-a_val);
-                        }
+                // Block 6: Soft CV Lower (-A * ΔU) for ACTIVE lower limits at t >= P_start[cv_i]
+                for (s_idx, &(t, cv_i)) in lo_slack_slots.iter().enumerate() {
+                    if t < t_start {
+                        continue;
+                    }
+                    let flat = (t * num_cv) + cv_i;
+                    let a_val = matrix_a[(flat, col_idx)];
+                    if a_val.abs() > 1e-12 {
+                        row_val.push(soft_constraint_start + num_slack_hi + s_idx);
+                        values.push(-a_val);
                     }
                 }
 
@@ -430,8 +588,9 @@ impl DmcController {
             num_cv,
             num_mv,
             num_dv,
-            active_hi_cvs,
-            active_lo_cvs,
+            hi_slack_slots,
+            lo_slack_slots,
+            cv_p_start_scans,
             num_slack_hi,
             num_slack_lo,
             a_constraints_csc,
@@ -449,6 +608,7 @@ impl DmcController {
             mv_lp_quad_costs,
             mv_optimization_modes,
             free_response_state: None,
+            predicted_history: (0..num_cv).map(|_| VecDeque::new()).collect(),
             prev_mvs: None,
             last_raw_pvs: None,
             scans_since_pv_change: vec![0; num_cv],
@@ -461,7 +621,9 @@ impl DmcController {
             cv_ranks_low,
             cv_lp_costs,
             cv_bias_filters,
-            cv_slack_weights,
+            cv_disturbance_model,
+            cv_disturbance_alpha,
+            cv_analyzer_delay_scans,
             cv_optimization_modes,
             cv_is_integrating,
             cv_ramp_horizon_min,
@@ -469,7 +631,6 @@ impl DmcController {
             cv_is_intermittent,
             cv_intermittent_timeout_scans,
             cv_transforms,
-            terminal_weight_factor,
             robustness: model.tuning.robustness.clamp(0.0, 10.0),
             dv_coefficients,
             prev_dv_values: None,
@@ -479,6 +640,9 @@ impl DmcController {
     /// Reset internal open-loop prediction memory (call when entering Idle or after fault/reconnect).
     pub fn reset_state(&mut self) {
         self.free_response_state = None;
+        for q in &mut self.predicted_history {
+            q.clear();
+        }
         self.prev_mvs = None;
         self.prev_dv_values = None;
         self.last_raw_pvs = None;
@@ -609,6 +773,7 @@ impl DmcController {
         mv_windup: &[MvWindupStatus],
     ) -> DmcResult {
         let saved_free = self.free_response_state.clone();
+        let saved_pred_hist = self.predicted_history.clone();
         let saved_mvs = self.prev_mvs.clone();
         let saved_raw_pvs = self.last_raw_pvs.clone();
         let saved_dvs = self.prev_dv_values.clone();
@@ -632,6 +797,7 @@ impl DmcController {
         );
 
         self.free_response_state = saved_free;
+        self.predicted_history = saved_pred_hist;
         self.prev_mvs = saved_mvs;
         self.last_raw_pvs = saved_raw_pvs;
         self.prev_dv_values = saved_dvs;
@@ -766,9 +932,10 @@ impl DmcController {
             }
         }
 
-        // --- 1. SHIFT-AND-CORRECT: Open-Loop Free Response Update ---
+        // --- 1. SHIFT-AND-CORRECT: Open-Loop Free Response & Kalman State Observer Update ---
         let mut free_response = DVector::zeros(total_preds);
         let mut cv_bias = vec![0.0; self.num_cv];
+        let mut next_pred_history = self.predicted_history.clone();
 
         if let Some(prev_free) = &self.free_response_state {
             // Step 1a: Propagate actual realized MV deltas from scan k-1 -> k
@@ -789,9 +956,15 @@ impl DmcController {
                 }
             }
 
-            // Step 1b: Measure raw prediction error at NOW (index t = 0 of y_curr)
+            // Step 1b: Measure raw innovation e(k) — deadtime-compensated against ŷ(k - D) when analyzer_delay > 0!
             for cv_i in 0..self.num_cv {
-                cv_bias[cv_i] = current_pvs[cv_i] - y_curr[cv_i];
+                let d_scans = self.cv_analyzer_delay_scans[cv_i];
+                let ref_pred = if d_scans > 0 && next_pred_history[cv_i].len() >= d_scans {
+                    next_pred_history[cv_i].front().copied().unwrap_or(y_curr[cv_i])
+                } else {
+                    y_curr[cv_i]
+                };
+                cv_bias[cv_i] = current_pvs[cv_i] - ref_pred;
             }
 
             // Step 1c: Shift left by 1 scan so free_response covers [k+1, k+2, ..., k+P]
@@ -803,51 +976,169 @@ impl DmcController {
                 }
             }
 
-            // Tail extrapolation at t = P - 1
+            // Tail extrapolation at t = P - 1 (exact exponential decay for Kalman InputDist/OutputRamp, linear for Integrators)
             let last_t = self.p_horizon - 1;
             for cv_i in 0..self.num_cv {
                 let last_idx = last_t * self.num_cv + cv_i;
-                if self.cv_is_integrating[cv_i] && self.p_horizon >= 2 {
+                if self.p_horizon >= 2 {
                     let prev_last_idx = (self.p_horizon - 2) * self.num_cv + cv_i;
                     let slope = y_curr[last_idx] - y_curr[prev_last_idx];
-                    free_response[last_idx] = y_curr[last_idx] + slope;
+                    if self.cv_is_integrating[cv_i] {
+                        free_response[last_idx] = y_curr[last_idx] + slope;
+                    } else if matches!(
+                        self.cv_disturbance_model[cv_i],
+                        DisturbanceModel::InputDisturbance | DisturbanceModel::OutputRamp
+                    ) {
+                        free_response[last_idx] =
+                            y_curr[last_idx] + self.cv_disturbance_alpha[cv_i] * slope;
+                    } else {
+                        free_response[last_idx] = y_curr[last_idx];
+                    }
                 } else {
                     free_response[last_idx] = y_curr[last_idx];
                 }
             }
 
-            // Step 1d: Feedback correction with per-CV bias filter gain kf in (0, 1]
-            // For Intermittent analyzers: update bias ONLY on fresh sample within timeout; hold bias constant in between!
+            // Step 1d: Kalman Disturbance State Observer correction (with Intermittent & Deadtime Compensation)
+            let rob_bias_scale = Self::robustness_bias_scale(self.robustness);
             for cv_i in 0..self.num_cv {
+                let d_scans = self.cv_analyzer_delay_scans[cv_i];
                 let apply_update = if self.cv_is_intermittent[cv_i] {
                     pv_fresh[cv_i]
                         && self.scans_since_pv_change[cv_i] <= self.cv_intermittent_timeout_scans[cv_i]
                 } else {
                     true
                 };
+
                 if !apply_update {
+                    // Still advance the deadtime prediction ring buffer in lockstep with real time!
+                    if d_scans > 0 {
+                        if next_pred_history[cv_i].len() >= d_scans {
+                            next_pred_history[cv_i].pop_front();
+                        }
+                        next_pred_history[cv_i].push_back(y_curr[cv_i]);
+                    }
                     continue;
                 }
-                let kf = self.cv_bias_filters[cv_i] * Self::robustness_bias_scale(self.robustness);
-                let filtered_err = kf * cv_bias[cv_i];
+
+                let kf = (self.cv_bias_filters[cv_i] * rob_bias_scale).clamp(0.01, 1.0);
+                let err = cv_bias[cv_i];
+
                 if self.cv_is_integrating[cv_i] {
+                    let filtered_err = kf * err;
                     for t in 0..self.p_horizon {
                         let idx = t * self.num_cv + cv_i;
+                        let lag_j = (d_scans + t + 1) as f64;
                         free_response[idx] +=
-                            filtered_err + INTEGRATOR_RAMP_GAIN * filtered_err * ((t + 1) as f64);
+                            filtered_err + INTEGRATOR_RAMP_GAIN * filtered_err * lag_j;
+                    }
+                    if d_scans > 0 {
+                        let hist_len = next_pred_history[cv_i].len();
+                        for (s, h_val) in next_pred_history[cv_i].iter_mut().enumerate() {
+                            *h_val += filtered_err + INTEGRATOR_RAMP_GAIN * filtered_err * (s as f64);
+                        }
+                        if hist_len >= d_scans {
+                            next_pred_history[cv_i].pop_front();
+                        }
+                        next_pred_history[cv_i].push_back(
+                            y_curr[cv_i]
+                                + filtered_err
+                                + INTEGRATOR_RAMP_GAIN * filtered_err * (d_scans as f64),
+                        );
                     }
                 } else {
-                    for t in 0..self.p_horizon {
-                        let idx = t * self.num_cv + cv_i;
-                        free_response[idx] += filtered_err;
+                    match self.cv_disturbance_model[cv_i] {
+                        DisturbanceModel::OutputStep => {
+                            let filtered_err = kf * err;
+                            for t in 0..self.p_horizon {
+                                free_response[t * self.num_cv + cv_i] += filtered_err;
+                            }
+                            if d_scans > 0 {
+                                for h_val in next_pred_history[cv_i].iter_mut() {
+                                    *h_val += filtered_err;
+                                }
+                                if next_pred_history[cv_i].len() >= d_scans {
+                                    next_pred_history[cv_i].pop_front();
+                                }
+                                next_pred_history[cv_i].push_back(y_curr[cv_i] + filtered_err);
+                            }
+                        }
+                        DisturbanceModel::InputDisturbance => {
+                            // Exact 2-state Input-Load Kalman Observer:
+                            //   x_d(k+1) = α x_d(k) + (1 - α) d(k),  d(k+1) = d(k) + w(k)
+                            //   Δy(k + j) = [α^j L_x + (1 - α^j) L_d] * e(k)
+                            // Scale Q_dd inversely with (1 - α)^2 so observer bandwidth is invariant to τ_d!
+                            let alpha = self.cv_disturbance_alpha[cv_i];
+                            let one_minus_a = (1.0 - alpha).max(0.02);
+                            let q22 = 1.5 * (kf / one_minus_a) * (kf / one_minus_a);
+                            let (l_x, l_d_raw) = Self::solve_2x2_kalman_gains(
+                                [[alpha, 1.0 - alpha], [0.0, 1.0]],
+                                q22,
+                                1.0,
+                            );
+                            let l_d = l_d_raw.clamp(l_x, 6.0);
+                            let eval_step = |j: usize| -> f64 {
+                                let aj = alpha.powi(j as i32);
+                                (aj * l_x + (1.0 - aj) * l_d) * err
+                            };
+                            for t in 0..self.p_horizon {
+                                free_response[t * self.num_cv + cv_i] += eval_step(d_scans + t + 1);
+                            }
+                            if d_scans > 0 {
+                                for (s, h_val) in next_pred_history[cv_i].iter_mut().enumerate() {
+                                    *h_val += eval_step(s);
+                                }
+                                if next_pred_history[cv_i].len() >= d_scans {
+                                    next_pred_history[cv_i].pop_front();
+                                }
+                                next_pred_history[cv_i].push_back(y_curr[cv_i] + eval_step(d_scans));
+                            }
+                        }
+                        DisturbanceModel::OutputRamp => {
+                            // Exact 2-state Damped-Ramp Kalman Observer:
+                            //   p(k+1) = p(k) + v(k),  v(k+1) = γ v(k) + w(k)
+                            //   Δy(k + j) = [L_p + L_v * (1 - γ^j)/(1 - γ)] * e(k)
+                            let gamma = self.cv_disturbance_alpha[cv_i];
+                            let q22 = 0.5 * kf * kf;
+                            let (l_p, l_v_raw) = Self::solve_2x2_kalman_gains(
+                                [[1.0, 1.0], [0.0, gamma]],
+                                q22,
+                                1.0,
+                            );
+                            let inv_one_minus_g = 1.0 / (1.0 - gamma).max(1e-4);
+                            let l_v = l_v_raw.clamp(0.0, 1.0);
+                            let eval_step = |j: usize| -> f64 {
+                                let geom = (1.0 - gamma.powi(j as i32)) * inv_one_minus_g;
+                                (l_p + l_v * geom) * err
+                            };
+                            for t in 0..self.p_horizon {
+                                free_response[t * self.num_cv + cv_i] += eval_step(d_scans + t + 1);
+                            }
+                            if d_scans > 0 {
+                                for (s, h_val) in next_pred_history[cv_i].iter_mut().enumerate() {
+                                    *h_val += eval_step(s);
+                                }
+                                if next_pred_history[cv_i].len() >= d_scans {
+                                    next_pred_history[cv_i].pop_front();
+                                }
+                                next_pred_history[cv_i].push_back(y_curr[cv_i] + eval_step(d_scans));
+                            }
+                        }
                     }
                 }
             }
         } else {
-            // Cold start: initialize flat open-loop prediction at current PV
+            // Cold start: initialize flat open-loop prediction at current PV & seed deadtime history ring buffer
             for t in 0..self.p_horizon {
                 for cv_i in 0..self.num_cv {
                     free_response[t * self.num_cv + cv_i] = current_pvs[cv_i];
+                }
+            }
+            for cv_i in 0..self.num_cv {
+                let d_scans = self.cv_analyzer_delay_scans[cv_i];
+                next_pred_history[cv_i].clear();
+                for _ in 0..d_scans {
+                    next_pred_history[cv_i].push_back(current_pvs[cv_i]);
                 }
             }
         }
@@ -1080,22 +1371,8 @@ impl DmcController {
                     effective_cv_base_weights[cv_i] = live_w / (ece * ece);
                 }
                 crate::config::OptimizationMode::Zone => {
-                    if self.cv_slack_weights[cv_i] > 0.0 {
-                        effective_cv_base_weights[cv_i] = 0.0;
-                    } else {
-                        let pv = current_pvs[cv_i];
-                        if pv > hi && dyn_hi_active[cv_i] {
-                            active_targets[cv_i] = hi;
-                            effective_cv_base_weights[cv_i] =
-                                live_w / (eff_dyn_ece_hi[cv_i] * eff_dyn_ece_hi[cv_i]);
-                        } else if pv < lo && dyn_lo_active[cv_i] {
-                            active_targets[cv_i] = lo;
-                            effective_cv_base_weights[cv_i] =
-                                live_w / (eff_dyn_ece_lo[cv_i] * eff_dyn_ece_lo[cv_i]);
-                        } else {
-                            effective_cv_base_weights[cv_i] = 0.0;
-                        }
-                    }
+                    // Zone CVs rely on L1+L2 soft constraints (free inside [lo, hi], penalized outside).
+                    effective_cv_base_weights[cv_i] = 0.0;
                 }
                 crate::config::OptimizationMode::Target { .. } => {
                     active_targets[cv_i] = ss_cv_tgt;
@@ -1109,16 +1386,13 @@ impl DmcController {
             }
         }
 
-        // Per-step effective CV weight vector W_eff (live CV weights, ECE High/Low, terminal weight)
+        // Per-step effective CV weight vector W_eff (skips t < P_start[cv_i] deadtime/inverse-response window!)
         let mut w_eff = DVector::zeros(total_preds);
         for t in 0..self.p_horizon {
-            let term_mult = if t == self.p_horizon - 1 {
-                self.terminal_weight_factor
-            } else {
-                1.0
-            };
             for cv_i in 0..self.num_cv {
-                w_eff[t * self.num_cv + cv_i] = effective_cv_base_weights[cv_i] * term_mult;
+                if t >= self.cv_p_start_scans[cv_i] {
+                    w_eff[t * self.num_cv + cv_i] = effective_cv_base_weights[cv_i];
+                }
             }
         }
 
@@ -1243,40 +1517,38 @@ impl DmcController {
             10.0_f64.powf(5.5 / (max_tier as f64)).clamp(12.0, 40.0)
         };
 
-        let mut slack_quad_hi = vec![0.0_f64; self.active_hi_cvs.len()];
-        let mut slack_quad_lo = vec![0.0_f64; self.active_lo_cvs.len()];
-        let n_hi_cv = self.active_hi_cvs.len();
-        let n_lo_cv = self.active_lo_cvs.len();
-
-        for (hi_pos, &cv_i) in self.active_hi_cvs.iter().enumerate() {
-            let slack_weight = self.cv_slack_weights[cv_i];
-            let tier_pos = active_rank_tiers
-                .binary_search(&self.cv_ranks_high[cv_i])
-                .unwrap_or(max_tier);
-            let tier_diff = max_tier.saturating_sub(tier_pos) as i32;
-            let scaled_w_hi = slack_weight * tier_ratio.powi(tier_diff);
-            let ece_hi = eff_dyn_ece_hi[cv_i];
-            let quad_hi = 2.0 * (scaled_w_hi / (ece_hi * ece_hi));
-            let lin_hi = scaled_w_hi / ece_hi;
-            slack_quad_hi[hi_pos] = quad_hi;
-            for t in 0..self.p_horizon {
-                q_vec[eps_hi_offset + (t * n_hi_cv) + hi_pos] = lin_hi;
+        let mut cv_quad_hi = vec![0.0_f64; self.num_cv];
+        let mut cv_lin_hi = vec![0.0_f64; self.num_cv];
+        let mut cv_quad_lo = vec![0.0_f64; self.num_cv];
+        let mut cv_lin_lo = vec![0.0_f64; self.num_cv];
+        for cv_i in 0..self.num_cv {
+            if dyn_hi_active[cv_i] {
+                let tier_pos = active_rank_tiers
+                    .binary_search(&self.cv_ranks_high[cv_i])
+                    .unwrap_or(max_tier);
+                let tier_diff = max_tier.saturating_sub(tier_pos) as i32;
+                let scaled_w_hi = BASE_SLACK_WEIGHT * tier_ratio.powi(tier_diff);
+                let ece_hi = eff_dyn_ece_hi[cv_i];
+                cv_quad_hi[cv_i] = 2.0 * (scaled_w_hi / (ece_hi * ece_hi));
+                cv_lin_hi[cv_i] = scaled_w_hi / ece_hi;
+            }
+            if dyn_lo_active[cv_i] {
+                let tier_pos = active_rank_tiers
+                    .binary_search(&self.cv_ranks_low[cv_i])
+                    .unwrap_or(max_tier);
+                let tier_diff = max_tier.saturating_sub(tier_pos) as i32;
+                let scaled_w_lo = BASE_SLACK_WEIGHT * tier_ratio.powi(tier_diff);
+                let ece_lo = eff_dyn_ece_lo[cv_i];
+                cv_quad_lo[cv_i] = 2.0 * (scaled_w_lo / (ece_lo * ece_lo));
+                cv_lin_lo[cv_i] = scaled_w_lo / ece_lo;
             }
         }
-        for (lo_pos, &cv_i) in self.active_lo_cvs.iter().enumerate() {
-            let slack_weight = self.cv_slack_weights[cv_i];
-            let tier_pos = active_rank_tiers
-                .binary_search(&self.cv_ranks_low[cv_i])
-                .unwrap_or(max_tier);
-            let tier_diff = max_tier.saturating_sub(tier_pos) as i32;
-            let scaled_w_lo = slack_weight * tier_ratio.powi(tier_diff);
-            let ece_lo = eff_dyn_ece_lo[cv_i];
-            let quad_lo = 2.0 * (scaled_w_lo / (ece_lo * ece_lo));
-            let lin_lo = scaled_w_lo / ece_lo;
-            slack_quad_lo[lo_pos] = quad_lo;
-            for t in 0..self.p_horizon {
-                q_vec[eps_lo_offset + (t * n_lo_cv) + lo_pos] = lin_lo;
-            }
+
+        for (s_idx, &(_t, cv_i)) in self.hi_slack_slots.iter().enumerate() {
+            q_vec[eps_hi_offset + s_idx] = cv_lin_hi[cv_i];
+        }
+        for (s_idx, &(_t, cv_i)) in self.lo_slack_slots.iter().enumerate() {
+            q_vec[eps_lo_offset + s_idx] = cv_lin_lo[cv_i];
         }
 
         // Build upper-triangular CSC directly from p_du + active slack diagonals
@@ -1294,27 +1566,23 @@ impl DmcController {
             }
             p_col_ptr.push(p_values.len());
         }
-        for t in 0..self.p_horizon {
-            for hi_pos in 0..n_hi_cv {
-                let col = eps_hi_offset + (t * n_hi_cv) + hi_pos;
-                let val = slack_quad_hi[hi_pos];
-                if val.abs() > 1e-12 {
-                    p_row_val.push(col);
-                    p_values.push(val);
-                }
-                p_col_ptr.push(p_values.len());
+        for (s_idx, &(_t, cv_i)) in self.hi_slack_slots.iter().enumerate() {
+            let col = eps_hi_offset + s_idx;
+            let val = cv_quad_hi[cv_i];
+            if val.abs() > 1e-12 {
+                p_row_val.push(col);
+                p_values.push(val);
             }
+            p_col_ptr.push(p_values.len());
         }
-        for t in 0..self.p_horizon {
-            for lo_pos in 0..n_lo_cv {
-                let col = eps_lo_offset + (t * n_lo_cv) + lo_pos;
-                let val = slack_quad_lo[lo_pos];
-                if val.abs() > 1e-12 {
-                    p_row_val.push(col);
-                    p_values.push(val);
-                }
-                p_col_ptr.push(p_values.len());
+        for (s_idx, &(_t, cv_i)) in self.lo_slack_slots.iter().enumerate() {
+            let col = eps_lo_offset + s_idx;
+            let val = cv_quad_lo[cv_i];
+            if val.abs() > 1e-12 {
+                p_row_val.push(col);
+                p_values.push(val);
             }
+            p_col_ptr.push(p_values.len());
         }
         let p_dynamic_csc = CscMatrix::new(n_vars, n_vars, p_col_ptr, p_row_val, p_values);
         let q_slice = q_vec;
@@ -1387,22 +1655,18 @@ impl DmcController {
             }
         }
 
-        // Block 5: Soft CV Upper Bounds (ACTIVE upper limits only!)
-        for t in 0..self.p_horizon {
-            for &cv_i in &self.active_hi_cvs {
-                let flat = (t * self.num_cv) + cv_i;
-                let (_, hi) = sanitized_cv_bounds[cv_i];
-                b_constraints.push(hi - free_response[flat]);
-            }
+        // Block 5: Soft CV Upper Bounds (ACTIVE upper limits at t >= P_start[cv_i] only!)
+        for &(t, cv_i) in &self.hi_slack_slots {
+            let flat = (t * self.num_cv) + cv_i;
+            let (_, hi) = sanitized_cv_bounds[cv_i];
+            b_constraints.push(hi - free_response[flat]);
         }
 
-        // Block 6: Soft CV Lower Bounds (ACTIVE lower limits only!)
-        for t in 0..self.p_horizon {
-            for &cv_i in &self.active_lo_cvs {
-                let flat = (t * self.num_cv) + cv_i;
-                let (lo, _) = sanitized_cv_bounds[cv_i];
-                b_constraints.push(free_response[flat] - lo);
-            }
+        // Block 6: Soft CV Lower Bounds (ACTIVE lower limits at t >= P_start[cv_i] only!)
+        for &(t, cv_i) in &self.lo_slack_slots {
+            let flat = (t * self.num_cv) + cv_i;
+            let (lo, _) = sanitized_cv_bounds[cv_i];
+            b_constraints.push(free_response[flat] - lo);
         }
 
         // Block 7: Slack Non-negativity (-ε+ <= 0, -ε- <= 0)
@@ -1518,6 +1782,7 @@ impl DmcController {
 
                 if commit {
                     self.free_response_state = Some(free_response.as_slice().to_vec());
+                    self.predicted_history = next_pred_history;
                     self.prev_mvs = Some(current_mvs.to_vec());
                     self.last_raw_pvs = Some(raw_pvs.to_vec());
                     self.prev_dv_values = if self.num_dv > 0 && current_dvs.len() == self.num_dv {
@@ -1527,6 +1792,9 @@ impl DmcController {
                     };
                 } else {
                     self.free_response_state = None;
+                    for q in &mut self.predicted_history {
+                        q.clear();
+                    }
                     self.prev_mvs = None;
                     self.last_raw_pvs = None;
                     self.prev_dv_values = None;

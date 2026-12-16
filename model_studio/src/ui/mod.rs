@@ -1,6 +1,7 @@
 pub mod cases_tab;
 pub mod datasets_tab;
 pub mod deploy_tab;
+pub mod help;
 pub mod matrix;
 pub mod opt_tab;
 pub mod ribbon;

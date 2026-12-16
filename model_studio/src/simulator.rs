@@ -111,15 +111,11 @@ pub fn run_closed_loop_sim(model: &StudioModel, cfg: &SimConfig) -> SimResult {
 
     let mut controller = DmcController::new_from_coefficients(mv_curves.clone(), dv_curves.clone(), &unified);
 
-    // Initial nominal operating point: CVs at target (or midpoint of zone), MVs at midpoint of [low, high]
+    // Initial nominal operating point: CVs at midpoint of [low, high], MVs at midpoint of [low, high]
     let y0: Vec<f64> = model
         .cvs
         .iter()
-        .map(|cv| {
-            let lo = cv.low.min(cv.high);
-            let hi = cv.low.max(cv.high);
-            cv.target.clamp(lo, hi)
-        })
+        .map(|cv| 0.5 * (cv.low + cv.high))
         .collect();
     let mut current_mvs: Vec<f64> = model
         .mvs
@@ -145,7 +141,7 @@ pub fn run_closed_loop_sim(model: &StudioModel, cfg: &SimConfig) -> SimResult {
 
     let cv_min: Vec<f64> = model.cvs.iter().map(|c| c.low).collect();
     let cv_max: Vec<f64> = model.cvs.iter().map(|c| c.high).collect();
-    let cv_weights: Vec<f64> = model.cvs.iter().map(|c| c.weight).collect();
+    let cv_weights: Vec<f64> = vec![1.0; model.cvs.len()];
 
     let mv_available: Vec<bool> = (0..n_mv)
         .map(|j| cfg.mv_in_rcas.get(j).copied().unwrap_or(true))
@@ -438,7 +434,6 @@ fn compute_model_sig(model: &StudioModel, cv_on: &[bool]) -> u64 {
     model.control_horizon.hash(&mut h);
     model.move_blocking.hash(&mut h);
     hash_f64(&mut h, model.sample_time);
-    hash_f64(&mut h, model.terminal_weight_factor);
     hash_f64(&mut h, model.solver_tolerance);
     model.max_iterations.hash(&mut h);
     model.cvs.len().hash(&mut h);
@@ -454,7 +449,10 @@ fn compute_model_sig(model: &StudioModel, cv_on: &[bool]) -> u64 {
         hash_f64(&mut h, cv.dyn_ece_low);
         hash_f64(&mut h, cv.lp_cost);
         hash_f64(&mut h, cv.bias_filter);
-        hash_f64(&mut h, cv.slack_weight);
+        (cv.disturbance_model as u8).hash(&mut h);
+        hash_f64(&mut h, cv.disturbance_tau_min);
+        hash_f64(&mut h, cv.analyzer_delay_min);
+        hash_f64(&mut h, cv.prediction_start_min);
         cv.is_integrating.hash(&mut h);
         cv.is_intermittent.hash(&mut h);
         hash_f64(&mut h, cv.ramp_horizon_min);
@@ -912,19 +910,8 @@ impl SimSession {
 
         let cv_min: Vec<f64> = model.cvs.iter().map(|c| c.low.min(c.high)).collect();
         let cv_max: Vec<f64> = model.cvs.iter().map(|c| c.low.max(c.high)).collect();
-        let cv_targets: Vec<f64> = model
-            .cvs
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let lo = cv_min[i];
-                let hi = cv_max[i];
-                if c.target.is_finite() {
-                    c.target.clamp(lo, hi)
-                } else {
-                    0.5 * (lo + hi)
-                }
-            })
+        let cv_targets: Vec<f64> = (0..model.cvs.len())
+            .map(|i| 0.5 * (cv_min[i] + cv_max[i]))
             .collect();
         // Dynamic CV weighting is owned exclusively by Dyn ECE (legacy CV:Weight fixed at 1.0)
         let cv_weights: Vec<f64> = vec![1.0; model.cvs.len()];
@@ -991,7 +978,7 @@ impl SimSession {
         SimHorizonSnapshot {
             now_min,
             horizon_time_min,
-            control_horizon_end_min: now_min + (m as f64) * ts_min,
+            control_horizon_end_min: now_min + (plan_len.max(m) as f64) * ts_min,
             mv_plan,
             mv_current_move,
             mv_ss_targets: res.mv_ss_targets.clone(),

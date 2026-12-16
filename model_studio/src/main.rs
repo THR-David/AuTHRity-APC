@@ -1107,6 +1107,9 @@ impl eframe::App for ModelStudioApp {
             }
         }
 
+        // --- Contextual Parameter Reference Popup (`?` buttons in Configuration / Optimization / Simulation) ---
+        ui::help::show_popup_if_open(ctx, &tokens);
+
         // --- Help -> Keyboard Shortcuts Modal ---
         if self.show_shortcuts_modal {
             let mut open = self.show_shortcuts_modal;

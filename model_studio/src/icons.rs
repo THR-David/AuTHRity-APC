@@ -42,6 +42,7 @@ pub enum Icon {
     Clone,
     ArrowUp,
     ArrowDown,
+    Help,
 }
 
 #[inline]
@@ -338,6 +339,31 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::ArrowDown => {
             painter.line_segment([p(rect, 8.0, 3.2), p(rect, 8.0, 12.6)], st);
             polyline(painter, rect, &[(4.2, 8.8), (8.0, 12.6), (11.8, 8.8)], st);
+        }
+
+        Icon::Help => {
+            // Crisp geometric question mark inside a subtle circle
+            let center = p(rect, 8.0, 8.0);
+            let radius = rect.width() * 0.42;
+            painter.circle(center, radius, soft_fill, st_thin);
+            // Question-mark hook
+            polyline(
+                painter,
+                rect,
+                &[
+                    (6.0, 6.2),
+                    (6.5, 4.9),
+                    (8.0, 4.4),
+                    (9.6, 5.0),
+                    (9.9, 6.4),
+                    (9.0, 7.6),
+                    (8.0, 8.4),
+                    (8.0, 9.6),
+                ],
+                st,
+            );
+            // Dot
+            painter.circle_filled(p(rect, 8.0, 11.7), (sw * 0.65).max(0.95), color);
         }
     }
 }

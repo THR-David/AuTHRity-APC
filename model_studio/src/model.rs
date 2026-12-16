@@ -11,7 +11,7 @@ use authrity_apc_engine::config::{
     MvConfig, MvLimits, MvNodes, MvOptimizationMode, OptimizationMode, Physics, Tuning,
     UnifiedModel, Variables,
 };
-pub use authrity_apc_engine::config::{VariableTransform, WatchdogConfig};
+pub use authrity_apc_engine::config::{DisturbanceModel, VariableTransform, WatchdogConfig};
 use nalgebra::DMatrix;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -46,6 +46,10 @@ fn default_ramp_horizon() -> f64 {
 
 fn default_one() -> f64 {
     1.0
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Non-destructive Master Model Curve Operation (stored in `MasterCellMeta.ops` & replayed deterministically).
@@ -111,7 +115,6 @@ pub struct StudioCv {
     pub name: String,
     pub description: String,
     pub units: String,
-    pub weight: f64,
     /// High-limit priority rank (1 = highest priority; preserved as `rank` for backward compatibility).
     pub rank: u32,
     /// Low-limit priority rank (1 = highest priority; 0 on legacy load syncs to `rank`).
@@ -129,7 +132,18 @@ pub struct StudioCv {
     pub dyn_ece_low: f64,
     pub lp_cost: f64,
     pub bias_filter: f64,
-    pub slack_weight: f64,
+    /// Unmeasured disturbance observer model (OutputStep / InputDisturbance Kalman / OutputRamp Kalman).
+    #[serde(default)]
+    pub disturbance_model: DisturbanceModel,
+    /// Disturbance lag/drift time constant in minutes (0.0 = Auto from step-response lag).
+    #[serde(default)]
+    pub disturbance_tau_min: f64,
+    /// Deadtime-compensated measurement transport delay in minutes (0.0 = none; prevents GC/lab analyzer hunting).
+    #[serde(default)]
+    pub analyzer_delay_min: f64,
+    /// Stage-2 coincidence start window P_start in minutes (0.0 = Auto skip initial MV deadtime).
+    #[serde(default)]
+    pub prediction_start_min: f64,
     pub is_integrating: bool,
     /// Intermittent / lab analyzer mode (only update bias when PV changes; hold between updates).
     #[serde(default)]
@@ -156,7 +170,6 @@ pub struct StudioCv {
     pub transform: VariableTransform,
     pub low_low: f64,
     pub low: f64,
-    pub target: f64,
     pub high: f64,
     pub high_high: f64,
 }
@@ -167,7 +180,6 @@ impl StudioCv {
             name: format!("CV{}", index),
             description: String::new(),
             units: "degC".to_string(),
-            weight: 1.0,
             rank: 1,
             rank_low: 1,
             ece_high: 2.0,
@@ -176,7 +188,10 @@ impl StudioCv {
             dyn_ece_low: 2.0,
             lp_cost: 0.0,
             bias_filter: 0.5,
-            slack_weight: 1000.0,
+            disturbance_model: DisturbanceModel::OutputStep,
+            disturbance_tau_min: 0.0,
+            analyzer_delay_min: 0.0,
+            prediction_start_min: 0.0,
             is_integrating: false,
             is_intermittent: false,
             intermittent_timeout_min: 60.0,
@@ -188,7 +203,6 @@ impl StudioCv {
             transform: VariableTransform::None,
             low_low: 0.0,
             low: 10.0,
-            target: 50.0,
             high: 90.0,
             high_high: 100.0,
         }
@@ -543,10 +557,9 @@ pub struct StudioModel {
     pub control_horizon: usize,
     pub solver_tolerance: f64,
     pub max_iterations: usize,
-    pub terminal_weight_factor: f64,
     #[serde(default)]
     pub robustness: f64,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub move_blocking: bool,
     #[serde(default)]
     pub watchdog: WatchdogConfig,
@@ -590,7 +603,6 @@ impl Default for StudioModel {
             control_horizon: 10,
             solver_tolerance: 1e-5,
             max_iterations: 100,
-            terminal_weight_factor: 1.0,
             robustness: 0.0,
             move_blocking: true,
             watchdog: WatchdogConfig::default(),
@@ -600,7 +612,6 @@ impl Default for StudioModel {
                     name: "Top_Comp".to_string(),
                     description: "Top Product Composition".to_string(),
                     units: "mol%".to_string(),
-                    weight: 1.0,
                     rank: 1,
                     rank_low: 1,
                     ece_high: 0.5,
@@ -609,7 +620,10 @@ impl Default for StudioModel {
                     dyn_ece_low: 1.0,
                     lp_cost: 0.0,
                     bias_filter: 0.5,
-                    slack_weight: 1000.0,
+                    disturbance_model: DisturbanceModel::OutputStep,
+                    disturbance_tau_min: 0.0,
+                    analyzer_delay_min: 0.0,
+                    prediction_start_min: 0.0,
                     is_integrating: false,
                     is_intermittent: false,
                     intermittent_timeout_min: 60.0,
@@ -621,7 +635,6 @@ impl Default for StudioModel {
                     transform: VariableTransform::None,
                     low_low: 90.0,
                     low: 94.0,
-                    target: 96.0,
                     high: 98.0,
                     high_high: 100.0,
                 },
@@ -629,7 +642,6 @@ impl Default for StudioModel {
                     name: "Btm_Temp".to_string(),
                     description: "Bottom Tray Temperature".to_string(),
                     units: "degC".to_string(),
-                    weight: 1.0,
                     rank: 2,
                     rank_low: 2,
                     ece_high: 1.5,
@@ -638,7 +650,10 @@ impl Default for StudioModel {
                     dyn_ece_low: 2.0,
                     lp_cost: 0.0,
                     bias_filter: 0.5,
-                    slack_weight: 1000.0,
+                    disturbance_model: DisturbanceModel::OutputStep,
+                    disturbance_tau_min: 0.0,
+                    analyzer_delay_min: 0.0,
+                    prediction_start_min: 0.0,
                     is_integrating: false,
                     is_intermittent: false,
                     intermittent_timeout_min: 60.0,
@@ -650,7 +665,6 @@ impl Default for StudioModel {
                     transform: VariableTransform::None,
                     low_low: 100.0,
                     low: 115.0,
-                    target: 125.0,
                     high: 140.0,
                     high_high: 150.0,
                 },
@@ -1591,6 +1605,33 @@ impl StudioModel {
                         rcv.is_integrating.to_string(),
                     );
                 }
+                if cv.disturbance_model != rcv.disturbance_model {
+                    push_t(
+                        &cv.name,
+                        "CV",
+                        "Observer",
+                        cv.disturbance_model.short_label().to_string(),
+                        rcv.disturbance_model.short_label().to_string(),
+                    );
+                }
+                if (cv.analyzer_delay_min - rcv.analyzer_delay_min).abs() > 1e-6 {
+                    push_t(
+                        &cv.name,
+                        "CV",
+                        "Analyzer Delay (m)",
+                        format!("{:.1}", cv.analyzer_delay_min),
+                        format!("{:.1}", rcv.analyzer_delay_min),
+                    );
+                }
+                if (cv.prediction_start_min - rcv.prediction_start_min).abs() > 1e-6 {
+                    push_t(
+                        &cv.name,
+                        "CV",
+                        "P_start (m)",
+                        format!("{:.1}", cv.prediction_start_min),
+                        format!("{:.1}", rcv.prediction_start_min),
+                    );
+                }
             }
         }
 
@@ -1740,8 +1781,6 @@ impl StudioModel {
                 name: cv.name.clone(),
                 description: cv.description.clone(),
                 units: cv.units.clone(),
-                weight: cv.weight,
-                ece_factor: cv.ece_high,
                 ece_high: Some(cv.ece_high),
                 ece_low: Some(cv.ece_low),
                 dyn_ece_high: Some(cv.dyn_ece_high),
@@ -1750,12 +1789,15 @@ impl StudioModel {
                 rank_low: Some(cv.rank_low.max(1)),
                 lp_cost: cv.lp_cost,
                 bias_filter: cv.bias_filter.clamp(0.01, 1.0),
+                disturbance_model: cv.disturbance_model,
+                disturbance_tau_min: cv.disturbance_tau_min.max(0.0),
+                analyzer_delay_min: cv.analyzer_delay_min.max(0.0),
+                prediction_start_min: cv.prediction_start_min.max(0.0),
                 optimization_mode: if (cv.high - cv.low).abs() < 1e-6 {
                     OptimizationMode::Target { value: cv.low }
                 } else {
                     OptimizationMode::Zone
                 },
-                slack_weight: cv.slack_weight,
                 is_integrating: cv.is_integrating,
                 is_intermittent: cv.is_intermittent,
                 intermittent_timeout_min: cv.intermittent_timeout_min,
@@ -1768,7 +1810,7 @@ impl StudioModel {
                 limits: CvLimits {
                     low_low: cv.low_low,
                     low: cv.low,
-                    target: cv.target,
+                    target: 0.5 * (cv.low + cv.high),
                     high: cv.high,
                     high_high: cv.high_high,
                 },
@@ -1994,7 +2036,6 @@ impl StudioModel {
                 sample_time: self.sample_time,
                 solver_tolerance: self.solver_tolerance,
                 max_iterations: self.max_iterations,
-                terminal_weight_factor: self.terminal_weight_factor,
                 robustness: self.robustness.clamp(0.0, 10.0),
                 move_blocking: self.move_blocking,
                 watchdog: self.watchdog.clone(),
@@ -2020,7 +2061,6 @@ impl StudioModel {
                 name: cv.name.clone(),
                 description: cv.description.clone(),
                 units: cv.units.clone(),
-                weight: cv.weight,
                 rank: cv.effective_rank_high(),
                 rank_low: cv.effective_rank_low(),
                 ece_high: cv.effective_ece_high(),
@@ -2037,7 +2077,10 @@ impl StudioModel {
                     }
                 },
                 bias_filter: cv.bias_filter,
-                slack_weight: cv.slack_weight,
+                disturbance_model: cv.disturbance_model,
+                disturbance_tau_min: cv.disturbance_tau_min,
+                analyzer_delay_min: cv.analyzer_delay_min,
+                prediction_start_min: cv.prediction_start_min,
                 is_integrating: cv.is_integrating,
                 is_intermittent: cv.is_intermittent,
                 intermittent_timeout_min: cv.intermittent_timeout_min,
@@ -2052,7 +2095,6 @@ impl StudioModel {
                     OptimizationMode::Target { value } => value,
                     _ => cv.limits.low,
                 },
-                target: cv.limits.target,
                 high: match cv.optimization_mode {
                     OptimizationMode::Target { value } => value,
                     _ => cv.limits.high,
@@ -2133,7 +2175,6 @@ impl StudioModel {
             control_horizon: u.tuning.control_horizon,
             solver_tolerance: u.tuning.solver_tolerance,
             max_iterations: u.tuning.max_iterations,
-            terminal_weight_factor: u.tuning.terminal_weight_factor,
             robustness: u.tuning.robustness.clamp(0.0, 10.0),
             move_blocking: u.tuning.move_blocking,
             watchdog: u.tuning.watchdog,
@@ -2173,8 +2214,6 @@ impl StudioModel {
                     "name": cv.name,
                     "description": cv.description,
                     "units": cv.units,
-                    "weight": cv.weight,
-                    "ece_factor": cv.ece_factor,
                     "ece_high": cv.effective_ece_high(),
                     "ece_low": cv.effective_ece_low(),
                     "dyn_ece_high": cv.effective_dyn_ece_high(),
@@ -2183,7 +2222,10 @@ impl StudioModel {
                     "rank_low": cv.effective_rank_low(),
                     "lp_cost": cv.lp_cost,
                     "bias_filter": cv.bias_filter,
-                    "slack_weight": cv.slack_weight,
+                    "disturbance_model": cv.disturbance_model,
+                    "disturbance_tau_min": cv.disturbance_tau_min,
+                    "analyzer_delay_min": cv.analyzer_delay_min,
+                    "prediction_start_min": cv.prediction_start_min,
                     "is_integrating": cv.is_integrating,
                     "is_intermittent": cv.is_intermittent,
                     "intermittent_timeout_min": cv.intermittent_timeout_min,
@@ -2337,7 +2379,6 @@ impl StudioModel {
                 "sample_time": u.tuning.sample_time,
                 "solver_tolerance": u.tuning.solver_tolerance,
                 "max_iterations": u.tuning.max_iterations,
-                "terminal_weight_factor": u.tuning.terminal_weight_factor,
                 "robustness": u.tuning.robustness,
                 "move_blocking": u.tuning.move_blocking,
                 "watchdog": u.tuning.watchdog
@@ -2752,7 +2793,7 @@ impl StudioModel {
                 "CV constraint/quality status (Normal / HighLimit / LowLimit / Violation / BadQuality)",
             );
             for (param, val, desc) in [
-                ("Target", cv.target, "CV target setpoint"),
+                ("Target", 0.5 * (cv.low + cv.high), "CV setpoint (used when Low == High)"),
                 ("LowLimit", cv.low, "Operator low limit"),
                 ("HighLimit", cv.high, "Operator high limit"),
                 ("LowLowLimit", cv.low_low, "Engineering low-low limit"),
@@ -3222,7 +3263,7 @@ impl StudioModel {
             }
             for (suffix, val) in [
                 ("PV", 0.0),
-                ("Target", cv.target),
+                ("Target", 0.5 * (cv.low + cv.high)),
                 ("LowLimit", cv.low),
                 ("HighLimit", cv.high),
                 ("LowLowLimit", cv.low_low),
@@ -3528,7 +3569,6 @@ impl StudioModel {
             control_horizon: (horizon / 3).clamp(1, horizon),
             solver_tolerance: 1e-5,
             max_iterations: 100,
-            terminal_weight_factor: 1.0,
             robustness: 0.0,
             move_blocking: true,
             watchdog: WatchdogConfig::default(),

@@ -61,7 +61,45 @@ pub fn install_crisp_fonts(ctx: &egui::Context) {
         }
     }
 
+    let bold_candidates = [
+        "/usr/share/fonts/inter/Inter-SemiBold.ttf",
+        "/usr/share/fonts/TTF/Inter-SemiBold.ttf",
+        "/usr/share/fonts/inter/Inter-Bold.ttf",
+        "/usr/share/fonts/TTF/Inter-Bold.ttf",
+        "/usr/share/fonts/noto/NotoSans-SemiBold.ttf",
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/TTF/FiraSans-SemiBold.ttf",
+        "/usr/share/fonts/TTF/FiraSans-Bold.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "C:\\Windows\\Fonts\\segoeuib.ttf",
+    ];
+
+    let mut bold_family = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    for path in bold_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("crisp_bold".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            bold_family.insert(0, "crisp_bold".to_owned());
+            break;
+        }
+    }
+    fonts
+        .families
+        .insert(FontFamily::Name("bold".into()), bold_family);
+
     ctx.set_fonts(fonts);
+}
+
+/// Crisp bold/semibold proportional font (falls back cleanly to regular sans & glyph fallbacks).
+pub fn bold_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("bold".into()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -655,6 +693,38 @@ impl ThemeTokens {
         resp
     }
 
+    /// Subtle circular `?` contextual help button pinned to the top-right corner of card headers.
+    pub fn help_icon_button(
+        &self,
+        ui: &mut egui::Ui,
+        active: bool,
+        accent: Color32,
+        tooltip: &str,
+    ) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+        if ui.is_rect_visible(rect) {
+            let icon_col = if active {
+                accent
+            } else if resp.hovered() {
+                accent
+            } else {
+                self.text_muted
+            };
+            if active || resp.hovered() {
+                let bg = Color32::from_rgba_unmultiplied(
+                    accent.r(),
+                    accent.g(),
+                    accent.b(),
+                    if active { 42 } else { 24 },
+                );
+                ui.painter().circle_filled(rect.center(), 9.5, bg);
+            }
+            let icon_r = egui::Rect::from_center_size(rect.center(), egui::vec2(15.0, 15.0));
+            icons::paint(ui.painter(), icon_r, Icon::Help, icon_col);
+        }
+        resp.on_hover_text(tooltip)
+    }
+
     /// Top workspace ribbon tab with a crisp 2px bottom accent underline when active (SolidCraft signature).
     #[allow(dead_code)]
     pub fn workspace_tab(
@@ -736,6 +806,23 @@ impl ThemeTokens {
                     egui::pos2(full_rect.left() + 2.5, full_rect.bottom() - 3.0),
                 );
                 ui.painter().rect_filled(rail, 1.0, accent);
+            }
+
+            if indent_px >= 12.0 {
+                let guide_col = Color32::from_rgba_unmultiplied(
+                    self.border_strong.r(),
+                    self.border_strong.g(),
+                    self.border_strong.b(),
+                    75,
+                );
+                let gx = full_rect.left() + 10.0;
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(gx, full_rect.top()),
+                        egui::pos2(gx, full_rect.bottom()),
+                    ],
+                    Stroke::new(1.0, guide_col),
+                );
             }
 
             let icon_sz = 13.5;
@@ -845,7 +932,152 @@ impl ThemeTokens {
         resp
     }
 
-    /// Compact sidebar vector row showing plot checkbox + Name + Description + Units
+    /// Left-sidebar collapsible folder / dataset tree row with crisp vector disclosure chevron,
+    /// subtle vertical tree guide rails, bold folder label, and right-aligned muted item count.
+    #[allow(clippy::too_many_arguments)]
+    pub fn folder_tree_row(
+        &self,
+        ui: &mut egui::Ui,
+        icon: Icon,
+        name: &str,
+        count_badge: &str,
+        depth: usize,
+        expanded: bool,
+        selected: bool,
+        accent: Color32,
+    ) -> egui::Response {
+        let avail = ui.available_rect_before_wrap();
+        let row_h = 25.0;
+        let full_w = avail.width().max(40.0);
+        let full_rect = egui::Rect::from_min_size(avail.min, egui::vec2(full_w, row_h));
+
+        let min_w = full_w.min(60.0);
+        let (id, _) = ui.allocate_space(egui::vec2(min_w, row_h));
+        let resp = ui.interact(full_rect, id, egui::Sense::click());
+
+        if ui.is_rect_visible(full_rect) {
+            let fill = if selected {
+                self.active_bg
+            } else if resp.hovered() {
+                self.hover_bg
+            } else {
+                Color32::TRANSPARENT
+            };
+            if fill != Color32::TRANSPARENT {
+                ui.painter()
+                    .rect_filled(full_rect, CornerRadius::same(self.radius_sm), fill);
+            }
+
+            if selected {
+                let rail = egui::Rect::from_min_max(
+                    egui::pos2(full_rect.left(), full_rect.top() + 3.0),
+                    egui::pos2(full_rect.left() + 2.5, full_rect.bottom() - 3.0),
+                );
+                ui.painter().rect_filled(rail, 1.0, accent);
+            }
+
+            // Subtle vertical tree guide lines for ancestor levels
+            let guide_col = Color32::from_rgba_unmultiplied(
+                self.border_strong.r(),
+                self.border_strong.g(),
+                self.border_strong.b(),
+                75,
+            );
+            for lvl in 0..depth {
+                let gx = full_rect.left() + 10.0 + (lvl as f32) * 14.0;
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(gx, full_rect.top()),
+                        egui::pos2(gx, full_rect.bottom()),
+                    ],
+                    Stroke::new(1.0, guide_col),
+                );
+            }
+
+            // Crisp vector disclosure chevron (BEFORE folder icon — standard CAD / IDE tree)
+            let chev_cx = full_rect.left() + 10.0 + (depth as f32) * 14.0;
+            let chev_cy = full_rect.center().y;
+            let chev_col = if selected || resp.hovered() {
+                self.text_primary
+            } else {
+                self.text_muted
+            };
+            let chev_stroke = Stroke::new(1.35, chev_col);
+            if expanded {
+                ui.painter().line_segment(
+                    [egui::pos2(chev_cx - 3.0, chev_cy - 1.5), egui::pos2(chev_cx, chev_cy + 2.0)],
+                    chev_stroke,
+                );
+                ui.painter().line_segment(
+                    [egui::pos2(chev_cx, chev_cy + 2.0), egui::pos2(chev_cx + 3.0, chev_cy - 1.5)],
+                    chev_stroke,
+                );
+            } else {
+                ui.painter().line_segment(
+                    [egui::pos2(chev_cx - 1.5, chev_cy - 3.0), egui::pos2(chev_cx + 2.0, chev_cy)],
+                    chev_stroke,
+                );
+                ui.painter().line_segment(
+                    [egui::pos2(chev_cx + 2.0, chev_cy), egui::pos2(chev_cx - 1.5, chev_cy + 3.0)],
+                    chev_stroke,
+                );
+            }
+
+            // Vector folder / database icon
+            let icon_sz = 13.5;
+            let icon_left = chev_cx + 7.0;
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(icon_left + icon_sz * 0.5, chev_cy),
+                egui::vec2(icon_sz, icon_sz),
+            );
+            let icon_col = if selected || expanded {
+                accent
+            } else {
+                accent.gamma_multiply(0.84)
+            };
+            icons::paint(ui.painter(), icon_rect, icon, icon_col);
+
+            // Right-aligned muted count badge
+            let mut right_edge = full_rect.right() - 7.0;
+            if !count_badge.is_empty() {
+                let c_galley = ui.painter().layout_no_wrap(
+                    count_badge.to_string(),
+                    FontId::proportional(10.5),
+                    self.text_muted,
+                );
+                let cw = c_galley.size().x;
+                let c_pos = egui::pos2(right_edge - cw, chev_cy - c_galley.size().y * 0.5);
+                ui.painter().galley(c_pos, c_galley, self.text_muted);
+                right_edge -= cw + 6.0;
+            }
+
+            // Bold folder / dataset name clipped cleanly before count badge
+            let text_left = icon_rect.right() + 6.0;
+            if right_edge > text_left + 8.0 {
+                let text_col = if depth == 0 || selected || expanded {
+                    self.text_primary
+                } else {
+                    self.text_primary.gamma_multiply(0.92)
+                };
+                let text_rect = egui::Rect::from_min_max(
+                    egui::pos2(text_left, full_rect.top()),
+                    egui::pos2(right_edge, full_rect.bottom()),
+                );
+                let galley = ui.painter().layout_no_wrap(
+                    name.to_string(),
+                    bold_font(if depth == 0 { 12.4 } else { 12.0 }),
+                    text_col,
+                );
+                let painter = ui.painter().with_clip_rect(text_rect);
+                let text_pos = egui::pos2(text_rect.left(), chev_cy - galley.size().y * 0.5);
+                painter.galley(text_pos, galley, text_col);
+            }
+        }
+
+        resp
+    }
+
+    /// Compact sidebar vector row showing vertical tree guides + properly indented plot checkbox + Name + Description + Units
     /// without ever inflating the SidePanel width or height.
     pub fn vector_tree_row(
         &self,
@@ -858,7 +1090,7 @@ impl ThemeTokens {
         accent: Color32,
     ) -> egui::Response {
         let avail = ui.available_rect_before_wrap();
-        let row_h = 24.0;
+        let row_h = 23.0;
         let full_w = avail.width().max(60.0);
         let full_rect = egui::Rect::from_min_size(avail.min, egui::vec2(full_w, row_h));
 
@@ -879,8 +1111,26 @@ impl ThemeTokens {
                     .rect_filled(full_rect, CornerRadius::same(self.radius_sm), fill);
             }
 
-            // Indented plot checkbox square
-            let cb_x = full_rect.left() + 18.0;
+            // Vertical tree guide rails aligned under Dataset (lvl 0) & Folder (lvl 1) chevrons
+            let guide_col = Color32::from_rgba_unmultiplied(
+                self.border_strong.r(),
+                self.border_strong.g(),
+                self.border_strong.b(),
+                75,
+            );
+            for lvl in 0..2 {
+                let gx = full_rect.left() + 10.0 + (lvl as f32) * 14.0;
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(gx, full_rect.top()),
+                        egui::pos2(gx, full_rect.bottom()),
+                    ],
+                    Stroke::new(1.0, guide_col),
+                );
+            }
+
+            // Properly nested level-2 plot checkbox (clearly indented inside parent folder)
+            let cb_x = full_rect.left() + 40.0;
             let cb_rect = egui::Rect::from_center_size(
                 egui::pos2(cb_x, full_rect.center().y),
                 egui::vec2(12.0, 12.0),
@@ -912,7 +1162,7 @@ impl ThemeTokens {
             }
 
             // Right-aligned units badge
-            let mut right_edge = full_rect.right() - 6.0;
+            let mut right_edge = full_rect.right() - 7.0;
             if !units.is_empty() {
                 let u_galley = ui.painter().layout_no_wrap(
                     units.to_string(),
@@ -949,7 +1199,7 @@ impl ThemeTokens {
                 };
                 let name_galley = painter.layout_no_wrap(
                     name.to_string(),
-                    FontId::proportional(12.0),
+                    FontId::proportional(11.8),
                     name_col,
                 );
                 let name_w = name_galley.size().x;
@@ -959,7 +1209,7 @@ impl ThemeTokens {
                 if !description.is_empty() && text_left + name_w + 14.0 < right_edge {
                     let desc_galley = painter.layout_no_wrap(
                         format!("· {}", description),
-                        FontId::proportional(11.0),
+                        FontId::proportional(10.8),
                         self.text_muted,
                     );
                     let desc_pos = egui::pos2(

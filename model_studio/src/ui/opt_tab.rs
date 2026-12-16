@@ -8,6 +8,7 @@
 use crate::model::{MvOptType, StudioModel};
 use crate::project::StudioController;
 use crate::theme::ThemeTokens;
+use crate::ui::help::{card_help_button, HelpTopic};
 use crate::ui::{num_ece, num_f64, num_rank};
 use authrity_apc_engine::steady_state::{
     is_limit_active, is_rank_active, solve_steady_state, SteadyStateInput, SteadyStateResult,
@@ -342,11 +343,16 @@ pub fn show(
 fn show_objectives(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         tokens.card_block(ui, |ui| {
-            tokens.section_micro_label(
-                ui,
-                &format!("MV Optimization Objectives ({})", model.mvs.len()),
-                tokens.accent_master,
-            );
+            ui.horizontal(|ui| {
+                tokens.section_micro_label(
+                    ui,
+                    &format!("MV Optimization Objectives ({})", model.mvs.len()),
+                    tokens.accent_master,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    card_help_button(ui, HelpTopic::OptObjectives, tokens, tokens.accent_master);
+                });
+            });
             ui.label(
                 RichText::new("Min Cost: minimize linear LP Cost · Min Move: move only to hold CV constraints · Target: track resting target")
                     .small()
@@ -366,12 +372,11 @@ fn show_objectives(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTok
                 .column(Column::initial(105.0)) // Target
                 .column(Column::initial(75.0))  // Target Wt
                 .column(Column::initial(85.0))  // SS Move Lim
-                .column(Column::initial(75.0))  // Quad Cost
-                .column(Column::remainder().at_least(110.0)) // Description
+                .column(Column::remainder().at_least(120.0)) // Description
                 .header(22.0, |mut h| {
                     for title in [
                         "MV", "Units", "Opt Type", "LP Cost", "Ideal Target", "Target Wt",
-                        "SS Max Move", "Quad Cost", "Description",
+                        "SS Max Move", "Description",
                     ] {
                         h.col(|ui| {
                             ui.label(RichText::new(title).small().strong().color(tokens.text_muted));
@@ -434,13 +439,6 @@ fn show_objectives(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTok
                                     .on_hover_text("Max steady-state travel from current MV (0 = unlimited inside [Lo, Hi])");
                             });
                             row.col(|ui| {
-                                num_f64(ui, &mut mv.lp_quad_cost)
-                                    .width(64.0)
-                                    .range(1e-6..=1000.0)
-                                    .decimals(5)
-                                    .show();
-                            });
-                            row.col(|ui| {
                                 ui.label(RichText::new(&mv.description).small().color(tokens.text_muted));
                             });
                         });
@@ -451,11 +449,16 @@ fn show_objectives(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTok
         ui.add_space(10.0);
 
         tokens.card_block(ui, |ui| {
-            tokens.section_micro_label(
-                ui,
-                &format!("CV Economics & Integrating Flags ({})", model.cvs.len()),
-                tokens.info,
-            );
+            ui.horizontal(|ui| {
+                tokens.section_micro_label(
+                    ui,
+                    &format!("CV Economics & Integrating Flags ({})", model.cvs.len()),
+                    tokens.info,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    card_help_button(ui, HelpTopic::OptObjectives, tokens, tokens.info);
+                });
+            });
             ui.add_space(5.0);
 
             TableBuilder::new(ui)
@@ -619,14 +622,19 @@ fn show_priority_ladder(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &The
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         tokens.card_block(ui, |ui| {
-            tokens.section_micro_label(
-                ui,
-                &format!(
-                    "Active Constraint Priority Ladder ({}) — Rank 1 = Protected First · Higher Rank Sheds First",
-                    active_rows.len()
-                ),
-                tokens.warn,
-            );
+            ui.horizontal(|ui| {
+                tokens.section_micro_label(
+                    ui,
+                    &format!(
+                        "Active Constraint Priority Ladder ({}) — Rank 1 = Protected First · Higher Rank Sheds First",
+                        active_rows.len()
+                    ),
+                    tokens.warn,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    card_help_button(ui, HelpTopic::OptPriorityLadder, tokens, tokens.warn);
+                });
+            });
             ui.label(
                 RichText::new("Stage 1 resolves feasibility strictly from lowest Rank to highest; ties share violation by SS Concern (ECE). Clear Rank or ECE to disable a limit side.")
                     .small()
@@ -717,11 +725,16 @@ fn show_steady_state_sim(
     egui::ScrollArea::vertical().show(ui, |ui| {
         // --- 1. INPUTS (MVs + DVs) ---
         tokens.card_block(ui, |ui| {
-            tokens.section_micro_label(
-                ui,
-                &format!("Inputs — MVs ({}) & DVs ({})", ctrl.master.mvs.len(), ctrl.master.dvs.len()),
-                tokens.accent_master,
-            );
+            ui.horizontal(|ui| {
+                tokens.section_micro_label(
+                    ui,
+                    &format!("Inputs — MVs ({}) & DVs ({})", ctrl.master.mvs.len(), ctrl.master.dvs.len()),
+                    tokens.accent_master,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    card_help_button(ui, HelpTopic::OptSteadyStateSim, tokens, tokens.accent_master);
+                });
+            });
             ui.add_space(4.0);
 
             TableBuilder::new(ui)
@@ -910,11 +923,16 @@ fn show_steady_state_sim(
 
         // --- 2. OUTPUTS (CVs) ---
         tokens.card_block(ui, |ui| {
-            tokens.section_micro_label(
-                ui,
-                &format!("Outputs — CVs ({})", ctrl.master.cvs.len()),
-                tokens.info,
-            );
+            ui.horizontal(|ui| {
+                tokens.section_micro_label(
+                    ui,
+                    &format!("Outputs — CVs ({})", ctrl.master.cvs.len()),
+                    tokens.info,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    card_help_button(ui, HelpTopic::OptSteadyStateSim, tokens, tokens.info);
+                });
+            });
             ui.add_space(4.0);
 
             TableBuilder::new(ui)

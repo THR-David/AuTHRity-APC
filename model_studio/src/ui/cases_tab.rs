@@ -61,7 +61,6 @@ pub struct CasesTabState {
     pub selected_case: usize,
     pub sub_tab: CaseSubTab,
     pub selected_result_cv: usize,
-    pub show_tag_mapping: bool,
 
     // Ribbon trigger flags
     pub pending_run: bool,
@@ -154,7 +153,6 @@ impl Default for CasesTabState {
             selected_case: 0,
             sub_tab: CaseSubTab::Variables,
             selected_result_cv: 0,
-            show_tag_mapping: false,
             pending_run: false,
             pending_promote_all: false,
             active_job: None,
@@ -329,7 +327,7 @@ pub fn show(
     // --- Active Sub-Tab Viewport ---
     match state.sub_tab {
         CaseSubTab::Variables => {
-            show_variables_subtab(ui, project, case_idx, state, tokens);
+            show_variables_subtab(ui, project, case_idx, tokens);
         }
         CaseSubTab::Trials => {
             show_trials_subtab(ui, project, case_idx, tokens);
@@ -403,7 +401,6 @@ fn show_variables_subtab(
     ui: &mut egui::Ui,
     project: &mut StudioProject,
     case_idx: usize,
-    state: &mut CasesTabState,
     tokens: &ThemeTokens,
 ) {
     let mut vec_meta: HashMap<String, VectorSummary> = HashMap::new();
@@ -828,34 +825,6 @@ fn show_variables_subtab(
                 case.remove_dependent(i);
             }
         });
-
-        // Optional Tag-to-Vector Mapping Override Panel
-        if state.show_tag_mapping {
-            ui.add_space(8.0);
-            tokens.card_block(ui, |ui| {
-                tokens.section_micro_label(
-                    ui,
-                    "Variable -> Dataset Vector Override (blank = exact name match)",
-                    tokens.info,
-                );
-                ui.add_space(4.0);
-                let case = &mut project.ctrl_mut().cases[case_idx];
-                egui::Grid::new("tag_map_grid").num_columns(4).spacing([8.0, 4.0]).show(ui, |ui| {
-                    for dep in &case.dependents.clone() {
-                        ui.label(format!("Dep {}", dep));
-                        let entry = case.tag_to_vector.entry(dep.clone()).or_default();
-                        ui.add(egui::TextEdit::singleline(entry).hint_text(dep).desired_width(140.0));
-                        ui.end_row();
-                    }
-                    for ind in &case.independents.clone() {
-                        ui.label(format!("Ind {}", ind));
-                        let entry = case.tag_to_vector.entry(ind.clone()).or_default();
-                        ui.add(egui::TextEdit::singleline(entry).hint_text(ind).desired_width(140.0));
-                        ui.end_row();
-                    }
-                });
-            });
-        }
     });
 }
 

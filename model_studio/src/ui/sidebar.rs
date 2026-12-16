@@ -179,9 +179,17 @@ impl ModelStudioApp {
                                     ds_action = Some(DsTreeAction::CommitRename);
                                 }
                             } else {
-                                let arrow = if is_collapsed { "▸" } else { "▾" };
-                                let label = format!("{} {} ({}v)", arrow, ds.name, ds.vectors.len());
-                                let resp = tokens.icon_tree_item(ui, Icon::Database, &label, 0.0, ds_selected, tokens.accent_datasets);
+                                let count_badge = format!("{}v", ds.vectors.len());
+                                let resp = tokens.folder_tree_row(
+                                    ui,
+                                    Icon::Database,
+                                    &ds.name,
+                                    &count_badge,
+                                    0,
+                                    !is_collapsed,
+                                    ds_selected,
+                                    tokens.accent_datasets,
+                                );
                                 if resp.clicked() {
                                     if self.active_view == ActiveView::Datasets
                                         && self.datasets_state.selected_dataset == i
@@ -251,9 +259,20 @@ impl ModelStudioApp {
                             if !is_collapsed {
                                 // 1. Expandable "All Vectors" branch
                                 let all_exp = self.expanded_all_vectors.contains(&i);
-                                let all_arrow = if all_exp { "▾" } else { "▸" };
-                                let all_lbl = format!("{} All Vectors ({})", all_arrow, ds.vectors.len());
-                                if tokens.icon_tree_item(ui, Icon::Wave, &all_lbl, 12.0, false, tokens.accent_datasets).clicked() {
+                                let all_cnt = format!("{}", ds.vectors.len());
+                                if tokens
+                                    .folder_tree_row(
+                                        ui,
+                                        Icon::Wave,
+                                        "All Vectors",
+                                        &all_cnt,
+                                        1,
+                                        all_exp,
+                                        false,
+                                        tokens.accent_datasets,
+                                    )
+                                    .clicked()
+                                {
                                     self.datasets_state.selected_dataset = i;
                                     self.datasets_state.selected_vector_list = None;
                                     self.active_view = ActiveView::Datasets;
@@ -350,7 +369,6 @@ impl ModelStudioApp {
                                             ds_action = Some(DsTreeAction::CommitRename);
                                         }
                                     } else {
-                                        let farrow = if f_exp { "▾" } else { "▸" };
                                         let ficon = if list.is_calculated_folder {
                                             Icon::Formula
                                         } else if f_exp {
@@ -358,8 +376,17 @@ impl ModelStudioApp {
                                         } else {
                                             Icon::FolderClosed
                                         };
-                                        let flbl = format!("{} {} ({})", farrow, list.name, list.vector_names.len());
-                                        let resp = tokens.icon_tree_item(ui, ficon, &flbl, 12.0, list_sel, list_accent);
+                                        let fcnt = format!("{}", list.vector_names.len());
+                                        let resp = tokens.folder_tree_row(
+                                            ui,
+                                            ficon,
+                                            &list.name,
+                                            &fcnt,
+                                            1,
+                                            f_exp,
+                                            list_sel,
+                                            list_accent,
+                                        );
                                         if resp.clicked() {
                                             self.datasets_state.selected_dataset = i;
                                             self.datasets_state.selected_vector_list = Some(li);
@@ -1040,10 +1067,18 @@ impl ModelStudioApp {
                                 case_commit_rename = true;
                             }
                         } else {
-                            let arrow = if is_collapsed { "▸" } else { "▾" };
                             let ficon = if is_collapsed { Icon::FolderClosed } else { Icon::FolderOpen };
-                            let flbl = format!("{} {} ({})", arrow, fname, member_indices.len());
-                            let resp = tokens.icon_tree_item(ui, ficon, &flbl, 0.0, false, tokens.accent_cases);
+                            let fcnt = format!("{}", member_indices.len());
+                            let resp = tokens.folder_tree_row(
+                                ui,
+                                ficon,
+                                fname,
+                                &fcnt,
+                                0,
+                                !is_collapsed,
+                                false,
+                                tokens.accent_cases,
+                            );
                             if resp.clicked() {
                                 if is_collapsed {
                                     self.collapsed_case_folders.remove(fname);

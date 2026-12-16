@@ -115,11 +115,6 @@ async fn save_configuration(
     
     // Update CV parameters from OPC UA
     for cv in &mut updated_model.variables.cvs {
-        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:Weight", cv.name))]).await {
-            if let Some(&weight) = vals.first() { cv.weight = weight; }
-        }
-        // Note: ece_factor is typically static (from model config), not tuned live
-        // If needed for live tuning, add OPC UA node read here
         if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:Target", cv.name))]).await {
             if let Some(&target) = vals.first() { cv.limits.target = target; }
         }
@@ -176,7 +171,6 @@ async fn save_configuration(
             "sample_time": updated_model.tuning.sample_time,
             "solver_tolerance": updated_model.tuning.solver_tolerance,
             "max_iterations": updated_model.tuning.max_iterations,
-            "terminal_weight_factor": updated_model.tuning.terminal_weight_factor,
             "robustness": updated_model.tuning.robustness,
             "move_blocking": updated_model.tuning.move_blocking
         },
@@ -185,14 +179,18 @@ async fn save_configuration(
                 "name": cv.name,
                 "description": cv.description,
                 "units": cv.units,
-                "weight": cv.weight,
-                "ece_factor": cv.ece_factor,
                 "ece_high": cv.effective_ece_high(),
                 "ece_low": cv.effective_ece_low(),
+                "dyn_ece_high": cv.effective_dyn_ece_high(),
+                "dyn_ece_low": cv.effective_dyn_ece_low(),
                 "rank": cv.rank,
+                "rank_low": cv.effective_rank_low(),
                 "lp_cost": cv.lp_cost,
                 "bias_filter": cv.bias_filter,
-                "slack_weight": cv.slack_weight,
+                "disturbance_model": cv.disturbance_model,
+                "disturbance_tau_min": cv.disturbance_tau_min,
+                "analyzer_delay_min": cv.analyzer_delay_min,
+                "prediction_start_min": cv.prediction_start_min,
                 "is_integrating": cv.is_integrating,
                 "optimization_mode": match &cv.optimization_mode {
                     config::OptimizationMode::Target { value } => json!({ "type": "Target", "value": value }),
@@ -619,11 +617,6 @@ async fn main() -> Result<()> {
         // --- PUSH INITIAL MODEL VALUES TO OPC UA ---
         println!("📤 Pushing initial model configuration to OPC UA...");
         
-        // CV Weight nodes
-        let cv_weight_nodes: Vec<NodeId> = model.variables.cvs.iter()
-            .map(|cv| NodeId::new(ns, format!("{}:Weight", cv.name)))
-            .collect();
-
         // CV Limit nodes
         let cv_high_nodes: Vec<NodeId> = model.variables.cvs.iter()
             .map(|cv| NodeId::new(ns, format!("{}:HighLimit", cv.name)))
@@ -648,13 +641,12 @@ async fn main() -> Result<()> {
 
         // Push CV parameters
         for (i, cv) in model.variables.cvs.iter().enumerate() {
-            let _ = opc_interface::write_single(&session, &cv_weight_nodes[i], cv.weight).await;
             let _ = opc_interface::write_single(&session, &cv_high_nodes[i], cv.limits.high).await;
             let _ = opc_interface::write_single(&session, &cv_low_nodes[i], cv.limits.low).await;
             let _ = opc_interface::write_single(&session, &cv_hh_nodes[i], cv.limits.high_high).await;
             let _ = opc_interface::write_single(&session, &cv_ll_nodes[i], cv.limits.low_low).await;
             let _ = opc_interface::write_single(&session, &target_nodes[i], cv.limits.target).await;
-            println!("   ✅ {}: Weight={:.2}, Target={:.2}", cv.name, cv.weight, cv.limits.target);
+            println!("   ✅ {}: Limits=[{:.2}, {:.2}]", cv.name, cv.limits.low, cv.limits.high);
         }
         
         // Push DV limits
@@ -780,10 +772,8 @@ async fn main() -> Result<()> {
             let cv_hh_res = opc_interface::read_bulk(&session, &cv_hh_nodes).await;
             let cv_ll_res = opc_interface::read_bulk(&session, &cv_ll_nodes).await;
             
-            // Tuning Parameters (CV) - CV:Weight is optional (modern DMC uses Dyn ECE directly; falls back to 1.0)
-            let cv_weights: Vec<f64> = opc_interface::read_bulk(&session, &cv_weight_nodes)
-                .await
-                .unwrap_or_else(|_| model.variables.cvs.iter().map(|c| c.weight).collect());
+            // Dynamic CV weighting is owned exclusively by Dyn ECE (unit CV weights)
+            let cv_weights: Vec<f64> = vec![1.0; model.variables.cvs.len()];
             // Live controller Robustness factor (optional node — falls back to model baseline)
             if let Ok(rob_vals) = opc_interface::read_bulk(&session, &[node_robustness.clone()]).await {
                 if let Some(&rob) = rob_vals.first() {

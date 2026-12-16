@@ -34,7 +34,8 @@ These design decisions come directly from real-world Aspen DMCplus / APC enginee
 
 5. **Controller / Engine Contracts**:
    - Pure native DCS **RCAS** only — never emit `ModeTarget` in OPC UA YAML or JSON exports.
-   - `apc_engine/src/config.rs::default_terminal_weight()` is `1.0` (changed from `10.0`).
+   - Dynamic CV weighting is owned exclusively by `Dyn ECE`; `move_blocking` defaults to `true` (`M` increasing-spacing blocks across ~75% of $P$).
+   - Legacy `Alpha`, `CV:Weight`, `ece_factor`, `slack_weight`, and `terminal_weight_factor` are completely removed.
 
 ---
 
@@ -118,7 +119,59 @@ Verified against real plant test file `resources/DC4 2011 Response Test.clc` (6.
 
 ---
 
-## 6. Verification & Tests
+## 6. Active `UnifiedModel` JSON & OPC UA Parameter Contract (HMI / Runtime Reference)
+
+Single source of truth for the parameters exported by `model_studio`, executed by `apc_engine`, and exposed to the **HMI** & **DCS** (OPC UA Client ↔ AuTHRity OPC UA Server, Pure Native RCAS):
+
+### Global Tuning (`tuning` & Controller System OPC UA Nodes)
+| JSON Field | Default / Units | OPC UA Tag (`<Ctrl>:<Suffix>`) | Purpose |
+|---|---|---|---|
+| `sample_time` | `60.0` s | — | Controller scan interval $T_s$ |
+| `prediction_horizon` | `180` scans | — | Horizon $P$ (`TTSS = P · Ts / 60` min) |
+| `control_horizon` | `30` blocks | — | Move degrees of freedom $M$ (when `move_blocking = true`, exact $M$ increasing-spacing blocks spanning ~75% of $P$) |
+| `move_blocking` | `true` | — | Non-uniform increasing-spacing blocking (default ON) vs. dense 1-scan moves |
+| `robustness` | `0.0` (`0..10`) | `Robustness` (R/W) | Master dynamic detuning dial (`R × 10^(0.2·rob)` + damped observer feedback; never alters Stage-1 SS optimum) |
+| `solver_tolerance` / `max_iterations` | `1e-5` / `100` | — | Clarabel LP/QP convergence settings |
+| `watchdog` | `HB 10s, Fail 3, Miss 3, MinCV/MV 1` | `Heartbeat`, `OperatingMode`, `ControllerStatus`, `WhyOff`, `LastRunTime`, `SolverStatus`, `Feasible`, `ActiveConstraints`, `ExecutionTimeMs`, `NextRun`, `ObjectiveFunction`, `SaveConfiguration`, `ConfigurationStatus` | Safety interlocks, DCS watchdog & HMI diagnostics |
+
+### Controlled Variables (`variables.cvs[]`)
+| JSON Field | Units / Default | OPC UA Tag (`<CV>:<Suffix>`) | Purpose |
+|---|---|---|---|
+| `limits.{low_low, low, high, high_high}` | EU | `LowLowLimit`, `LowLimit`, `HighLimit`, `HighHighLimit` | Engineering & operator bounds (`Low == High` = Setpoint; `Low < High` = Zone) |
+| `rank` / `rank_low` | `1..9999` (`9999` = off) | — | Split High / Low lexicographic priority ranks (`1` = highest) |
+| `ece_high` / `ece_low` | EU (`>=1e6` = off) | — | Steady-State Equal Concern Error (Stage-1 LP/QP) |
+| `dyn_ece_high` / `dyn_ece_low` | EU (`>=1e6` = off) | — | Dynamic Equal Concern Error (Stage-2 QP — sole owner of dynamic CV weighting) |
+| `lp_cost` | `$/EU` (`0.0`) | — | Optional CV economic linear cost (`<0` maximize, `>0` minimize) |
+| `disturbance_model` / `disturbance_tau_min` | `OutputStep` / `InputDisturbance` / `OutputRamp`, `0m = Auto` | — | Per-CV Kalman disturbance observer + lag/drift time constant |
+| `bias_filter` | `0.01..1.0` (`0.5`) | — | Observer innovation gain $K_f$ |
+| `analyzer_delay_min` | `0.0` min | — | Deadtime-compensated analyzer bias delay (leave `0` if deadtime is already in step curves) |
+| `prediction_start_min` | `0.0` min (`0 = Auto`) | — | Stage-2 coincidence start window $P_{\text{start}}$ (auto-skips deadtime; set `>0` for inverse-response dips) |
+| `is_integrating`, `ramp_horizon_min`, `ramp_max_imbalance`, `ramp_rotation` | `false`, `60m`, `0`, `1.0` | — | Integrating / ramp CV Stage-1 zero-slope balance & dual-integrator observer |
+| `is_intermittent`, `intermittent_timeout_min` | `false`, `60m` | — | Lab/GC hold bias between fresh PV updates |
+| `validity_low` / `validity_high` | `Option<f64>` | — | Instrument bad-quality clamp bounds |
+| `transform` | `None` / `PiecewiseLinear` / `Log` | — | Monotonic nonlinear EU ↔ Xf transform |
+| *(Runtime Outputs)* | — | `PV`, `Target`, `Prediction`, `Bias`, `SteadyState`, `Status` | Live measurements, horizon predictions & constraint status |
+
+### Manipulated Variables (`variables.mvs[]`)
+| JSON Field | Units / Default | OPC UA Tag (`<MV>:<Suffix>`) | Purpose |
+|---|---|---|---|
+| `limits.{low_low, low, high, high_high}` | EU | `LowLowLimit`, `LowLimit`, `HighLimit`, `HighHighLimit` | Engineering & operator MV bounds |
+| `weight_r` | `> 0` | `Weight` (R/W) | Dynamic move suppression $R$ |
+| `max_move` / `max_move_down` | EU/scan (`None` = symmetric) | — | Asymmetric per-scan rate limits (`MaxUp` / `MaxDn`) |
+| `max_ss_move` / `min_move` | EU (`0` = off) | — | Steady-state travel limit & minimum valve deadband |
+| `mv_pv_tol` | EU (`0` = off) | — | Directional PV–SP anti-windup guard (combined with `OP >= 99.5%` / `<= 0.5%`) |
+| `optimization_mode`, `lp_cost`, `lp_quad_cost`, `target`, `target_weight` | `MinCost` / `MinMove` / `Target` | `Target` (when IRV active) | Stage-1 economic objective or Ideal Resting Value (IRV) |
+| `validity_low` / `validity_high` | `Option<f64>` | — | MV instrument validity range |
+| *(Runtime IO — Pure RCAS)* | — | `PV`, `SP`, `OP`, `Mode` (`3 = RCAS`), `WhyOff`, `FuturePlan`, `SteadyState`, `LastMove` | Native DCS RCAS handshake (zero `ModeTarget`) |
+
+### Disturbance Variables (`variables.dvs[]`)
+| JSON Field | Units / Default | OPC UA Tag (`<DV>:<Suffix>`) | Purpose |
+|---|---|---|---|
+| `limits.{low, high}`, `validity_low`, `validity_high` | EU | `PV`, `LowLimit`, `HighLimit` | Feedforward measured disturbances |
+
+---
+
+## 7. Verification & Tests
 
 Run all tests offline inside the workspace:
 
@@ -127,16 +180,5 @@ cargo test --offline --release --manifest-path model_studio/Cargo.toml
 cargo test --offline --manifest-path apc_engine/Cargo.toml
 ```
 
-Current `model_studio` tests (`src/main.rs`):
-1. `test_extensible_vector_ops_formulas`: arithmetic, `despike`, composed nonlinear+filter formulas.
-2. `test_dmcplus_multi_ttss_subspace_fir_unconstrained_and_constrained_bank`: empty new Case check, Dependents/Independents, 12-candidate Multi-TTSS Subspace+FIR bank, exact steady-state gain equality (`< 1e-4` in both Subspace & FIR), sign constraints, Master promotion (auto-detecting MV vs DV), 50-scan Clarabel closed-loop simulation, Pure-RCAS YAML & JSON export.
-3. `test_load_real_dc4_clc_and_run_subspace_fir_bank`: real 21-tag × 21,526-row `DC4 2011 Response Test.clc` parse (`20s` dt, start timestamp), non-destructive interpolation & removal restoring sacred raw values, `Calculated` folder auto-creation, Multi-TTSS Subspace+FIR identification (`AI_RVP_PV` & `TI_TOPTR_PV`), Master auto-creation on promote, and atomic `.amsp` Save & Reload round-trip.
-
----
-
-## 7. Current State & Natural Next Steps
-
-- **Completed**: Full SolidCraft CAD shell with procedural vector icon set (`icons.rs`), Menu Bar & shortcuts, atomic `.amsp` project persistence, Aspen `.clc` loader, Sidebar `Datasets | Controller` mode switcher, `Distributed | Overlay | Common` plot modes, `START`/`END` gutters, non-destructive interpolation ledger, `Create/Edit Calculated Vector` modal, Sub-Tabbed Case Editor (`Variables | Parameter Trials | Constraints | Models | Predict`) with DMC3-style TTSS trial templates, per-trial anti-aliased cadence, Real Schur + Output-Error Subspace + unit-invariant FIR, **Integrating / Ramp CV identification** (rate-differenced sysid + ramp integration + Stage-1 zero-slope balance in `apc_engine`), **Variable Nonlinear Transforms** (`PiecewiseLinear` + `Log` + Equal-% / Quick-Opening valve presets in both Cases & Master + `apc_engine`), editable Master Model `TTSS (min)` & `Ts (s)`, right-click **Master Curve Workbench** (`TimeShift`, `GainScale`, `TargetGain`, `FitFopdt`, `Smooth`, `FlattenTail`, `PureRamp`, `Lock`, `Copy/Paste`, `Reset`), upgraded Configuration (Split `Rank Hi/Lo`, `SS/Dyn ECE`, Intermittent analyzers, MV `SS Max`/`MinMove`/`PV-SP Tol`/`Validity`, Watchdog health), Simulator, and Deploy tabs.
-- **Verified Benchmarks & Tests**:
-  - `model_studio`: **6/6 release tests passed (0 warnings)** — including real `DC4 2011 Response Test.clc` `DP_DEBUT_PV` (`R² = 0.9216–0.9231` across Subspace `240m/300m/360m`) and real `LI_ACCUM_PV` integrating ramp mass-balance validation.
-  - `apc_engine`: **49/49 tests passed (0 warnings in lib/bin)** — including Split High/Low Ranks, `max_ss_move` & `min_move` deadband, Stage-1 integrating zero-slope balance, intermittent analyzer bias hold, and PWL/Log transforms.
+- **`model_studio`**: **13/13 release tests passed (0 warnings)** — covering formula ops, real `DC4 2011 Response Test.clc` identification (`AI_RVP_PV`, `DP_DEBUT_PV`, `LI_ACCUM_PV` integrating ramp), vector-scoped vs. global slices, Curve Workbench ops & lock, PWL/Log transforms, multi-controller gzip `.amsp` round-trip, dirty fingerprint + `.amsp.bak` + scaled non-square RGA + Controller Diff, steady-state shadow prices, and Deployment YAML/CSV/pre-deploy contract.
+- **`apc_engine`**: **55/55 tests passed (0 warnings in lib/bin)** — covering sequential lexicographic Stage-1 LP/QP, rank-strict 6-tier Stage-2 QP, increasing-spacing Move Blocking (`M` exact blocks), `Robustness` dial, Directional Anti-Windup + Asymmetric `MaxUp/MaxDn`, 2-state DARE Kalman `InputDisturbance` / `OutputRamp` observers + deadtime-compensated analyzer bias, `P_start` inverse-response skip, integrating zero-slope balance, intermittent analyzer hold, and PWL/Log transforms.

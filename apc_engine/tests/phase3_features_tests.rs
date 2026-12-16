@@ -8,7 +8,7 @@
 
 mod test_helpers;
 
-use authrity_apc_engine::config::{MvWindupStatus, OptimizationMode, VariableTransform};
+use authrity_apc_engine::config::{DisturbanceModel, MvWindupStatus, OptimizationMode, VariableTransform};
 use authrity_apc_engine::dmc::DmcController;
 use clarabel::solver::SolverStatus;
 
@@ -290,12 +290,13 @@ fn test_robustness_damps_moves_and_preserves_steady_state() {
 
 #[test]
 fn test_move_blocking_long_horizon_and_six_tier_rank_strictness() {
-    // 1. Verify logarithmic move blocking schedule & valid expanded plan on a P=180, M=30 model
+    // 1. Verify non-uniform increasing-spacing move blocking uses exact M blocks across ~75% of P
     let (times, spans) = DmcController::build_move_block_schedule(180, 30, true);
-    assert_eq!(times.len(), 12, "P=180, M=30 should compress cleanly to 12 logarithmic blocks");
+    assert_eq!(times.len(), 30, "P=180, M=30 in Block mode should allocate exact 30 increasing-spacing blocks");
     assert_eq!(&times[0..3], &[0, 1, 2], "First 3 scans must remain exact 1-scan moves");
     assert_eq!(spans[0], 1, "Immediate move at t=0 must have span 1 (exact MaxMove)");
-    assert!(*times.last().unwrap() >= 90, "Blocked horizon should span deep into slow 180m dynamics");
+    assert!(*times.last().unwrap() >= 130, "Blocked horizon should span ~75% of P=180 toward steady state");
+    assert!(spans.last().unwrap() > &spans[0], "Later blocks should widen smoothly compared to early 1-scan moves");
 
     // Build a P=180 1x1 FOPDT model and verify Move Blocking tracks cleanly & respects MaxMove at t=0
     let mut m = test_helpers::create_simple_1x1_model();
@@ -486,5 +487,213 @@ fn test_directional_windup_and_asymmetric_max_move() {
         r_dn.next_move[0] < -2.5 && r_dn.next_move[0] >= -3.0 - 1e-4,
         "Asymmetric MaxMove Down=3.0 must permit fast cut up to -3.0: got {:.4}",
         r_dn.next_move[0]
+    );
+}
+
+#[test]
+fn test_kalman_disturbance_observers_and_deadtime_compensated_analyzer_bias() {
+    // --- 1. InputDisturbance (2-state Kalman) vs classic OutputStep on slow unmeasured input load ---
+    let run_input_load = |mode: DisturbanceModel| -> (f64, f64) {
+        let mut m = test_helpers::create_simple_1x1_model();
+        m.tuning.sample_time = 60.0;
+        m.tuning.prediction_horizon = 40;
+        m.tuning.control_horizon = 12;
+        m.variables.mvs[0].weight_r = 0.2;
+        m.variables.mvs[0].max_move = 5.0;
+        m.variables.cvs[0].optimization_mode = OptimizationMode::Target { value: 50.0 };
+        m.variables.cvs[0].disturbance_model = mode;
+        m.variables.cvs[0].disturbance_tau_min = 0.0; // Auto from step response!
+        m.variables.cvs[0].bias_filter = 1.0;
+        // First-order lag process (K = 1.0, tau = 10 scans)
+        let tau = 10.0_f64;
+        let curve: Vec<f64> = (1..=40).map(|k| 1.0 - (-(k as f64) / tau).exp()).collect();
+        m.physics.step_coefficients = vec![vec![curve.clone()]];
+
+        let mut ctrl = DmcController::new_from_coefficients(m.physics.step_coefficients.clone(), vec![], &m);
+        let mut u = 50.0_f64;
+        let mut y_mv = 0.0_f64; // exact process response to MV
+        let mut y_dist = 0.0_f64; // unmeasured input step (+6.0) filtered through same slow lag tau=10
+        let alpha = (-1.0 / tau).exp();
+        let mut iae = 0.0;
+        let mut last_y = 50.0;
+
+        for k in 0..80 {
+            let y_meas = 50.0 + y_mv + y_dist;
+            last_y = y_meas;
+            if k >= 5 {
+                iae += (y_meas - 50.0).abs();
+            }
+            let res = ctrl.next_move(
+                &[y_meas], &[50.0], &[u], &[], &[50.0], &[0.0], &[100.0], &[0.0], &[100.0],
+                &[1.0], &[0.2], true,
+            );
+            assert!(matches!(res.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
+            u += res.next_move[0];
+            // Advance 1st-order plant & unmeasured input load step at k >= 5
+            let d_in = if k >= 5 { 6.0 } else { 0.0 };
+            y_mv = alpha * y_mv + (1.0 - alpha) * (u - 50.0);
+            y_dist = alpha * y_dist + (1.0 - alpha) * d_in;
+        }
+        (iae, (last_y - 50.0).abs())
+    };
+
+    let (iae_step, ss_err_step) = run_input_load(DisturbanceModel::OutputStep);
+    let (iae_kalman, ss_err_kalman) = run_input_load(DisturbanceModel::InputDisturbance);
+    assert!(
+        iae_kalman < iae_step * 0.85,
+        "InputDisturbance Kalman observer must reject slow unmeasured input load significantly faster than OutputStep: iae_kalman={:.3}, iae_step={:.3}",
+        iae_kalman, iae_step
+    );
+    assert!(
+        ss_err_kalman < 0.15 && ss_err_step < 0.15,
+        "Both observers must settle with zero steady-state offset: kalman={:.4}, step={:.4}",
+        ss_err_kalman, ss_err_step
+    );
+
+    // --- 2. OutputRamp (2-state damped-ramp Kalman) vs OutputStep on persistent unmeasured drift ---
+    let run_ramp_drift = |mode: DisturbanceModel| -> f64 {
+        let mut m = test_helpers::create_simple_1x1_model();
+        m.tuning.sample_time = 60.0;
+        m.tuning.prediction_horizon = 30;
+        m.tuning.control_horizon = 10;
+        m.variables.mvs[0].weight_r = 0.2;
+        m.variables.mvs[0].max_move = 5.0;
+        m.variables.cvs[0].optimization_mode = OptimizationMode::Target { value: 50.0 };
+        m.variables.cvs[0].disturbance_model = mode;
+        m.variables.cvs[0].disturbance_tau_min = 12.0;
+        m.variables.cvs[0].bias_filter = 1.0;
+        let curve: Vec<f64> = (1..=30).map(|k| 1.0 - (-(k as f64) / 4.0).exp()).collect();
+        m.physics.step_coefficients = vec![vec![curve]];
+
+        let mut ctrl = DmcController::new_from_coefficients(m.physics.step_coefficients.clone(), vec![], &m);
+        let mut u = 50.0;
+        let mut y_mv = 0.0;
+        let alpha = (-1.0_f64 / 4.0).exp();
+        let mut tail_iae = 0.0;
+
+        for k in 0..50 {
+            let drift = if k >= 5 { 0.35 * ((k - 5) as f64) } else { 0.0 };
+            let y_meas = 50.0 + y_mv + drift;
+            if k >= 20 {
+                tail_iae += (y_meas - 50.0).abs();
+            }
+            let res = ctrl.next_move(
+                &[y_meas], &[50.0], &[u], &[], &[50.0], &[0.0], &[100.0], &[0.0], &[100.0],
+                &[1.0], &[0.2], true,
+            );
+            assert!(matches!(res.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
+            u += res.next_move[0];
+            y_mv = alpha * y_mv + (1.0 - alpha) * (u - 50.0);
+        }
+        tail_iae
+    };
+
+    let ramp_err_step = run_ramp_drift(DisturbanceModel::OutputStep);
+    let ramp_err_kalman = run_ramp_drift(DisturbanceModel::OutputRamp);
+    assert!(
+        ramp_err_kalman < ramp_err_step * 0.5,
+        "OutputRamp Kalman observer must cut tracking lag on persistent drift by >50%: ramp={:.3}, step={:.3}",
+        ramp_err_kalman, ramp_err_step
+    );
+
+    // --- 3. Deadtime-Compensated Analyzer Bias (`analyzer_delay_min = 5.0`) vs uncompensated ---
+    let run_delayed_analyzer = |comp_delay_min: f64| -> (f64, f64) {
+        let mut m = test_helpers::create_simple_1x1_model();
+        m.tuning.sample_time = 60.0;
+        m.tuning.prediction_horizon = 25;
+        m.tuning.control_horizon = 8;
+        m.variables.mvs[0].weight_r = 0.05;
+        m.variables.mvs[0].max_move = 10.0;
+        m.variables.cvs[0].optimization_mode = OptimizationMode::Target { value: 50.0 };
+        m.variables.cvs[0].analyzer_delay_min = comp_delay_min;
+        m.variables.cvs[0].bias_filter = 1.0;
+        // Fast plant (tau = 2 scans) behind a 5-scan analyzer sample-transport delay!
+        let curve: Vec<f64> = (1..=25).map(|k| 1.0 - (-(k as f64) / 2.0).exp()).collect();
+        m.physics.step_coefficients = vec![vec![curve]];
+
+        let mut ctrl = DmcController::new_from_coefficients(m.physics.step_coefficients.clone(), vec![], &m);
+        let mut u = 50.0;
+        let mut y_mv = 0.0;
+        let alpha = (-1.0_f64 / 2.0).exp();
+        let delay = 5usize;
+        let mut y_true_hist = std::collections::VecDeque::from(vec![50.0; delay]);
+        let mut total_mv_travel = 0.0;
+        let mut true_iae = 0.0;
+
+        for k in 0..45 {
+            let y_meas_delayed = y_true_hist.front().copied().unwrap_or(50.0);
+            let res = ctrl.next_move(
+                &[y_meas_delayed], &[50.0], &[u], &[], &[50.0], &[0.0], &[100.0], &[0.0], &[100.0],
+                &[1.0], &[0.05], true,
+            );
+            assert!(matches!(res.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
+            let du = res.next_move[0];
+            total_mv_travel += du.abs();
+            u += du;
+            y_mv = alpha * y_mv + (1.0 - alpha) * (u - 50.0);
+            let dist = if k >= 3 { 4.0 } else { 0.0 };
+            let y_true = 50.0 + y_mv + dist;
+            if k >= 3 {
+                true_iae += (y_true - 50.0).abs();
+            }
+            y_true_hist.pop_front();
+            y_true_hist.push_back(y_true);
+        }
+        (true_iae, total_mv_travel)
+    };
+
+    let (iae_uncomp, travel_uncomp) = run_delayed_analyzer(0.0);
+    let (iae_comp, travel_comp) = run_delayed_analyzer(5.0);
+    assert!(
+        iae_comp < iae_uncomp * 0.5 && travel_comp < travel_uncomp * 0.5,
+        "Deadtime-compensated analyzer bias must eliminate double-correction hunting: comp=(iae {:.2}, mv_travel {:.2}) vs uncomp=(iae {:.2}, mv_travel {:.2})",
+        iae_comp, travel_comp, iae_uncomp, travel_uncomp
+    );
+}
+
+#[test]
+fn test_prediction_start_window_skips_inverse_response_dip() {
+    // Non-minimum-phase (inverse-response) CV: stepping MV UP initially pushes CV DOWN
+    // for 4 scans (-0.35, -0.40, -0.25, -0.05) before rising to +1.0!
+    // When CV is sitting right at its Low limit (50.0) and needs to rise to 55.0:
+    // - Without P_start (enforcing Low limit at t=0..3), the initial wrong-way dip violates Low
+    //   and triggers huge soft slacks that choke the upward MV move!
+    // - With P_start = 4 min (skipping the unavoidable 4-scan inverse-response window),
+    //   the controller makes a clean, decisive upward MV move!
+    let mut inv_curve = vec![-0.35, -0.40, -0.25, -0.05, 0.25, 0.55, 0.80, 0.92, 0.98];
+    inv_curve.resize(25, 1.0);
+
+    let run_one = |p_start_min: f64| -> f64 {
+        let mut m = test_helpers::create_simple_1x1_model();
+        m.tuning.sample_time = 60.0;
+        m.tuning.prediction_horizon = 25;
+        m.tuning.control_horizon = 8;
+        m.variables.mvs[0].weight_r = 0.5;
+        m.variables.mvs[0].max_move = 10.0;
+        m.variables.cvs[0].optimization_mode = OptimizationMode::Target { value: 55.0 };
+        m.variables.cvs[0].prediction_start_min = p_start_min;
+        m.physics.step_coefficients = vec![vec![inv_curve.clone()]];
+
+        let mut ctrl = DmcController::new_from_coefficients(
+            m.physics.step_coefficients.clone(),
+            vec![],
+            &m,
+        );
+        let res = ctrl.next_move(
+            &[50.0], &[55.0], &[50.0], &[], &[50.0], &[0.0], &[100.0],
+            &[50.0], // Low limit sits right at current PV = 50.0!
+            &[80.0],
+            &[1.0], &[0.5], false,
+        );
+        assert!(matches!(res.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
+        res.next_move[0]
+    };
+
+    let du_no_skip = run_one(0.0);
+    let du_with_skip = run_one(4.0);
+    assert!(
+        du_with_skip > du_no_skip * 2.0 && du_with_skip > 1.0,
+        "P_start=4m must stop Stage-2 slacks from choking MV on unavoidable inverse-response dip: du_skip={:.4} vs du_no_skip={:.4}",
+        du_with_skip, du_no_skip
     );
 }

@@ -283,7 +283,6 @@ fn test_cv_zone_mode_above_zone_lowers_mv() {
 fn test_mv_maximize_mode_raises_mv() {
     let mut model = test_helpers::create_simple_1x1_model();
     model.variables.mvs[0].optimization_mode = MvOptimizationMode::Maximize;
-    model.variables.cvs[0].weight = 0.0; // Isolate MV objective
 
     let step_coeffs = model.physics.step_coefficients.clone();
     let dv_coeffs = model.physics.dv_coefficients.clone();
@@ -311,7 +310,6 @@ fn test_mv_maximize_mode_raises_mv() {
 fn test_mv_minimize_mode_lowers_mv() {
     let mut model = test_helpers::create_simple_1x1_model();
     model.variables.mvs[0].optimization_mode = MvOptimizationMode::Minimize;
-    model.variables.cvs[0].weight = 0.0; // Isolate MV objective
 
     let step_coeffs = model.physics.step_coefficients.clone();
     let dv_coeffs = model.physics.dv_coefficients.clone();
@@ -340,7 +338,6 @@ fn test_mv_target_mode_keeps_legacy_target_weight_behavior() {
     let mut model = test_helpers::create_simple_1x1_model();
     model.variables.mvs[0].optimization_mode = MvOptimizationMode::Target { value: 70.0 };
     model.variables.mvs[0].target_weight = 2.0;
-    model.variables.cvs[0].weight = 0.0; // Isolate MV objective
 
     let step_coeffs = model.physics.step_coefficients.clone();
     let dv_coeffs = model.physics.dv_coefficients.clone();
@@ -374,7 +371,6 @@ fn test_cv_constraint_overrides_mv_maximize_strategy() {
     model.variables.mvs[0].optimization_mode = MvOptimizationMode::Maximize;
     model.variables.mvs[0].target_weight = 1.0;
     model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
-    model.variables.cvs[0].weight = 10.0;
 
     let step_coeffs = model.physics.step_coefficients.clone();
     let dv_coeffs = model.physics.dv_coefficients.clone();
@@ -406,7 +402,6 @@ fn test_dynamic_mv_weight_changes_move_aggressiveness() {
     let mut model = test_helpers::create_simple_1x1_model();
     model.variables.mvs[0].optimization_mode = MvOptimizationMode::Target { value: 70.0 };
     model.variables.mvs[0].target_weight = 1.0;
-    model.variables.cvs[0].weight = 0.0; // isolate MV objective response
 
     let step_coeffs = model.physics.step_coefficients.clone();
     let dv_coeffs = model.physics.dv_coefficients.clone();
@@ -454,11 +449,10 @@ fn test_ece_factor_does_not_shift_target_or_overshoot() {
     // causing 1/ece overshoot (e.g. 14x for ece=0.07) or under-correction (0.3% for ece=310).
     for &ece in &[0.07, 1.0, 310.0] {
         let mut model = test_helpers::create_simple_1x1_model();
-        model.variables.cvs[0].ece_factor = ece;
-        model.variables.cvs[0].weight = 100.0;
+        model.variables.cvs[0].ece_high = Some(ece);
+        model.variables.cvs[0].ece_low = Some(ece);
         model.variables.mvs[0].weight_r = 1e-6;
         model.variables.mvs[0].max_move = 50.0;
-        model.tuning.terminal_weight_factor = 10.0;
 
         let step_coeffs = model.physics.step_coefficients.clone();
         let dv_coeffs = model.physics.dv_coefficients.clone();
@@ -494,10 +488,8 @@ fn test_ece_factor_does_not_shift_target_or_overshoot() {
 fn test_dynamic_cv_weight_updates_both_hessian_and_gradient() {
     // Regression test: increasing live CV weight must not overshoot the setpoint.
     let mut model = test_helpers::create_simple_1x1_model();
-    model.variables.cvs[0].weight = 1.0; // JSON baseline
     model.variables.mvs[0].weight_r = 1e-5;
     model.variables.mvs[0].max_move = 50.0;
-    model.tuning.terminal_weight_factor = 10.0;
 
     let step_coeffs = model.physics.step_coefficients.clone();
     let mut controller = DmcController::new_from_coefficients(step_coeffs, vec![], &model);
@@ -685,8 +677,6 @@ fn test_true_zone_control_allows_mv_maximize_until_cv_high_limit() {
     // MV Maximize should be free to push MV up until CV reaches 60.
     let mut model = test_helpers::create_simple_1x1_model();
     model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
-    model.variables.cvs[0].weight = 10.0;
-    model.variables.cvs[0].slack_weight = 1000.0;
     model.variables.mvs[0].optimization_mode = MvOptimizationMode::Maximize;
     model.variables.mvs[0].target_weight = 1.0;
     model.variables.mvs[0].max_move = 25.0;
@@ -730,7 +720,6 @@ fn test_integrating_cv_rejects_unmeasured_ramp_disturbance() {
     // Tank level integrator: y(k+1) = y(k) + 0.5 * (u(k) - u_nom) + d_ramp
     let mut model = test_helpers::create_simple_1x1_model();
     model.variables.cvs[0].is_integrating = true;
-    model.variables.cvs[0].weight = 5.0;
     model.variables.mvs[0].weight_r = 0.5;
     model.variables.mvs[0].max_move = 5.0;
     model.tuning.prediction_horizon = 10;
