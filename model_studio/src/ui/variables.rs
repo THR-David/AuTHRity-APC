@@ -49,7 +49,7 @@ pub fn show(ui: &mut egui::Ui, ctrl: &mut crate::project::StudioController, toke
         );
         egui::Frame::new()
             .fill(fill)
-            .stroke(egui::Stroke::new(1.0, tokens.danger))
+            .stroke(egui::Stroke::new(1.0_f32, tokens.danger))
             .corner_radius(4.0)
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
@@ -73,11 +73,11 @@ pub fn show(ui: &mut egui::Ui, ctrl: &mut crate::project::StudioController, toke
         ui.add_space(6.0);
     }
 
-    let view_id = ui.id().with("cv_config_view_mode");
+    let view_id = ui.scope_id().with("cv_config_view_mode");
     let mut cv_view = ui
         .ctx()
         .data_mut(|d| d.get_temp::<CvTableView>(view_id).unwrap_or(CvTableView::LimitsAndTuning));
-    let xf_edit_id = ui.id().with("cv_config_xf_edit_idx");
+    let xf_edit_id = ui.scope_id().with("cv_config_xf_edit_idx");
     let mut xf_edit_idx: Option<usize> = ui
         .ctx()
         .data_mut(|d| d.get_temp::<Option<usize>>(xf_edit_id).unwrap_or(None));
@@ -799,7 +799,7 @@ pub fn show(ui: &mut egui::Ui, ctrl: &mut crate::project::StudioController, toke
 /// Supports Identity, Log(y + offset), and strictly monotonic Piecewise Linear (PWL) tables + 1-click valve presets.
 pub fn show_transform_editor_modal(
     ctx: &egui::Context,
-    id_salt: impl std::hash::Hash,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
     var_name: &str,
     range_lo: f64,
     range_hi: f64,
@@ -815,7 +815,7 @@ pub fn show_transform_editor_modal(
     let mut close_clicked = false;
 
     egui::Window::new(format!("Nonlinear Transform — {}", var_name))
-        .id(egui::Id::new(id_salt))
+        .id(egui::Id::unique(id_salt))
         .open(open)
         .collapsible(false)
         .resizable(false)
@@ -884,18 +884,16 @@ pub fn show_transform_editor_modal(
             .show(ui, |plot_ui| {
                 if !matches!(transform, VariableTransform::Log { .. }) {
                     plot_ui.line(
-                        Line::new(PlotPoints::new(diag_pts))
+                        Line::new("Identity (1:1)", PlotPoints::new(diag_pts))
                             .color(tokens.text_muted.gamma_multiply(0.5))
                             .style(LineStyle::dashed_loose())
-                            .width(1.2)
-                            .name("Identity (1:1)"),
+                            .width(1.2_f32),
                     );
                 }
                 plot_ui.line(
-                    Line::new(PlotPoints::new(curve_pts))
+                    Line::new("Transform f(EU)", PlotPoints::new(curve_pts))
                         .color(tokens.teal)
-                        .width(2.4)
-                        .name("Transform f(EU)"),
+                        .width(2.4_f32),
                 );
             });
 

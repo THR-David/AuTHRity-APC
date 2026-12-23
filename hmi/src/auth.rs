@@ -6,8 +6,7 @@ use argon2::{
     Argon2,
 };
 use axum::{
-    extract::FromRef,
-    extract::{FromRequestParts, State},
+    extract::{FromRef, FromRequestParts, OptionalFromRequestParts, State},
     http::{request::Parts, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -334,7 +333,6 @@ impl CurrentUser {
     }
 }
 
-#[axum::async_trait]
 impl<S> FromRequestParts<S> for CurrentUser
 where
     S: Send + Sync,
@@ -398,6 +396,25 @@ where
             auth_version: current.auth_version,
             force_password_change: current.force_password_change,
         })
+    }
+}
+
+impl<S> OptionalFromRequestParts<S> for CurrentUser
+where
+    S: Send + Sync,
+    Arc<AuthService>: FromRef<S>,
+{
+    type Rejection = AuthError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &S,
+    ) -> Result<Option<Self>, Self::Rejection> {
+        match <Self as FromRequestParts<S>>::from_request_parts(parts, state).await {
+            Ok(user) => Ok(Some(user)),
+            Err(AuthError::Unauthorized) => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 }
 
@@ -465,7 +482,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-#[axum::async_trait]
 impl<S> FromRequestParts<S> for CsrfVerified
 where
     S: Send + Sync,

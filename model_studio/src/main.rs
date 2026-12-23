@@ -678,7 +678,9 @@ impl ModelStudioApp {
 }
 
 impl eframe::App for ModelStudioApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx_owned = root_ui.ctx().clone();
+        let ctx = &ctx_owned;
         let tokens = ThemeTokens::for_preset(self.theme_preset);
         self.cases_state.poll_job(&mut self.project, ctx);
 
@@ -719,7 +721,7 @@ impl eframe::App for ModelStudioApp {
         }
 
         // Global CAD keyboard shortcuts
-        let typing_in_widget = ctx.wants_keyboard_input();
+        let typing_in_widget = ctx.egui_wants_keyboard_input();
         let (k_new, k_open, k_save, k_save_as, k_sidebar, k_undo, k_redo) = ctx.input(|i| {
             let cmd = i.modifiers.command;
             let shift = i.modifiers.shift;
@@ -754,14 +756,14 @@ impl eframe::App for ModelStudioApp {
         // =====================================================================
         // 1. TOP APPLICATION MENU BAR (File / Edit / View / Tools / Help)
         // =====================================================================
-        egui::TopBottomPanel::top("solid_app_bar")
+        egui::Panel::top("solid_app_bar")
             .frame(
                 Frame::new()
                     .fill(tokens.app_bar_bg)
                     .inner_margin(Margin::symmetric(10, 4)),
             )
-            .show(ctx, |ui| {
-                egui::menu::bar(ui, |ui| {
+            .show(root_ui, |ui| {
+                egui::MenuBar::new().ui(ui, |ui| {
                     // Geometric CAD Brand Mark
                     Frame::new()
                         .fill(tokens.accent_primary)
@@ -789,11 +791,11 @@ impl eframe::App for ModelStudioApp {
                     ui.menu_button("File", |ui| {
                         if ui.button("New Project\tCtrl+N").clicked() {
                             self.request_guarded_action(PendingUnsavedAction::NewProject, ctx);
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui.button("Open Project...\tCtrl+O").clicked() {
                             self.request_guarded_action(PendingUnsavedAction::OpenProjectDialog, ctx);
-                            ui.close_menu();
+                            ui.close();
                         }
 
                         let recent_clone = self.prefs.recent_projects.clone();
@@ -812,32 +814,32 @@ impl eframe::App for ModelStudioApp {
                                             PendingUnsavedAction::OpenProjectPath(p.to_path_buf()),
                                             ctx,
                                         );
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                 }
                                 ui.separator();
                                 if ui.button("Clear Recent List").clicked() {
                                     self.prefs.recent_projects.clear();
                                     self.prefs.save();
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             }
                         });
 
                         if ui.button("Start Page").clicked() {
                             self.active_view = ActiveView::Welcome;
-                            ui.close_menu();
+                            ui.close();
                         }
 
                         ui.separator();
 
                         if ui.button("Save Project\tCtrl+S").clicked() {
                             self.save_project();
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui.button("Save Project As...\tCtrl+Shift+S").clicked() {
                             self.save_project_as_dialog();
-                            ui.close_menu();
+                            ui.close();
                         }
 
                         ui.separator();
@@ -850,35 +852,35 @@ impl eframe::App for ModelStudioApp {
                                     .insert(self.datasets_state.selected_dataset);
                             }
                             self.project_status = self.datasets_state.status.clone();
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui.button("Import from QuestDB Historian...").clicked() {
                             self.active_view = ActiveView::Datasets;
                             self.sidebar_section = SidebarSection::Datasets;
                             self.datasets_state.show_questdb = true;
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui.button("Export Release Bundle (.zip)...").clicked() {
                             self.deploy_state.trigger_save_release_bundle(&self.project.ctrl().master);
                             self.project_status = self.deploy_state.status_message.clone();
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui.button("Export Master Model JSON...").clicked() {
                             self.deploy_state.trigger_save_json(&self.project.ctrl().master);
                             self.project_status = self.deploy_state.status_message.clone();
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui.button("Export DCS IO List (.csv)...").clicked() {
                             self.deploy_state.trigger_save_io_csv(&self.project.ctrl().master);
                             self.project_status = self.deploy_state.status_message.clone();
-                            ui.close_menu();
+                            ui.close();
                         }
 
                         ui.separator();
 
                         if ui.button("Exit").clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                            ui.close_menu();
+                            ui.close();
                         }
                     });
 
@@ -894,7 +896,7 @@ impl eframe::App for ModelStudioApp {
                             .clicked()
                         {
                             self.perform_undo();
-                            ui.close_menu();
+                            ui.close();
                         }
                         let redo_lbl = if self.undo_history.can_redo() {
                             format!("Redo ({})\tCtrl+Y", self.undo_history.redo_len())
@@ -906,7 +908,7 @@ impl eframe::App for ModelStudioApp {
                             .clicked()
                         {
                             self.perform_redo();
-                            ui.close_menu();
+                            ui.close();
                         }
                         ui.separator();
 
@@ -918,15 +920,15 @@ impl eframe::App for ModelStudioApp {
                             self.active_view = ActiveView::Datasets;
                             self.sidebar_section = SidebarSection::Datasets;
                             self.datasets_state.open_create_calc_modal();
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui.button("New Identification Case").clicked() {
                             self.create_new_case();
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui.button("New Convoluted Case").clicked() {
                             self.create_new_convoluted_case_in_folder(String::new());
-                            ui.close_menu();
+                            ui.close();
                         }
                         ui.separator();
                         if ui
@@ -937,7 +939,7 @@ impl eframe::App for ModelStudioApp {
                             .clicked()
                         {
                             self.datasets_state.plotted_vectors.clear();
-                            ui.close_menu();
+                            ui.close();
                         }
                     });
 
@@ -950,14 +952,14 @@ impl eframe::App for ModelStudioApp {
                         };
                         if ui.button(sb_lbl).clicked() {
                             self.show_sidebar = !self.show_sidebar;
-                            ui.close_menu();
+                            ui.close();
                         }
                         ui.menu_button("Theme", |ui| {
                             for &preset in ThemePreset::ALL {
                                 let selected = self.theme_preset == preset;
                                 if ui.selectable_label(selected, preset.label()).clicked() {
                                     self.set_theme(preset);
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             }
                         });
@@ -965,7 +967,7 @@ impl eframe::App for ModelStudioApp {
                         if ui.button("Reset Dataset Plot Zoom").clicked() {
                             self.datasets_state.reset_x_next = true;
                             self.datasets_state.last_x_bounds = None;
-                            ui.close_menu();
+                            ui.close();
                         }
                     });
 
@@ -975,18 +977,18 @@ impl eframe::App for ModelStudioApp {
                             self.active_view = ActiveView::Datasets;
                             self.sidebar_section = SidebarSection::Datasets;
                             self.datasets_state.show_questdb = true;
-                            ui.close_menu();
+                            ui.close();
                         }
                         ui.separator();
                         if ui.button("Closed-Loop DMC Simulator").clicked() {
                             self.active_view = ActiveView::Simulator;
                             self.sidebar_section = SidebarSection::Controller;
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui.button("Import / Export / Deploy").clicked() {
                             self.active_view = ActiveView::Deploy;
                             self.sidebar_section = SidebarSection::Controller;
-                            ui.close_menu();
+                            ui.close();
                         }
                     });
 
@@ -994,11 +996,11 @@ impl eframe::App for ModelStudioApp {
                     ui.menu_button("Help", |ui| {
                         if ui.button("Keyboard Shortcuts").clicked() {
                             self.show_shortcuts_modal = true;
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui.button("About AuTHRity Model Studio").clicked() {
                             self.show_about_modal = true;
-                            ui.close_menu();
+                            ui.close();
                         }
                     });
 
@@ -1038,25 +1040,25 @@ impl eframe::App for ModelStudioApp {
                 ui.painter().hline(
                     rect.x_range(),
                     rect.bottom(),
-                    Stroke::new(1.0, tokens.border_subtle),
+                    Stroke::new(1.0_f32, tokens.border_subtle),
                 );
             });
 
         // =====================================================================
         // 2. BOTTOM STATUS BAR (Telemetry & Active Controller Specs)
         // =====================================================================
-        egui::TopBottomPanel::bottom("solid_status_bar")
+        egui::Panel::bottom("solid_status_bar")
             .frame(
                 Frame::new()
                     .fill(tokens.status_bar_bg)
                     .inner_margin(Margin::symmetric(10, 4)),
             )
-            .show(ctx, |ui| {
+            .show(root_ui, |ui| {
                 let rect = ui.max_rect();
                 ui.painter().hline(
                     rect.x_range(),
                     rect.top(),
-                    Stroke::new(1.0, tokens.border_subtle),
+                    Stroke::new(1.0_f32, tokens.border_subtle),
                 );
 
                 ui.horizontal(|ui| {
@@ -1106,12 +1108,12 @@ impl eframe::App for ModelStudioApp {
         // =====================================================================
         // 3. LEFT PROJECT BROWSER (Toggleable via View menu or Ctrl+B)
         // =====================================================================
-        self.show_left_sidebar(ctx, &tokens);
+        self.show_left_sidebar(root_ui, &tokens);
 
         // =====================================================================
         // 4. CONTEXTUAL COMMAND RIBBON (Aligned flush with Workspace Content)
         // =====================================================================
-        self.show_contextual_ribbon(ctx, &tokens);
+        self.show_contextual_ribbon(root_ui, &tokens);
 
         // =====================================================================
         // 5. MAIN VIEWPORT CANVAS
@@ -1122,7 +1124,7 @@ impl eframe::App for ModelStudioApp {
                     .fill(tokens.canvas_bg)
                     .inner_margin(Margin::same(10)),
             )
-            .show(ctx, |ui| match self.active_view {
+            .show(root_ui, |ui| match self.active_view {
                 ActiveView::Welcome => {
                     self.show_welcome_page(ui, &tokens);
                 }
@@ -1276,7 +1278,7 @@ impl eframe::App for ModelStudioApp {
         }
         // Auto-capture lightweight Undo snapshot whenever a committed structural change occurred
         // (skipped while mid-keystroke in a text box or holding down a mouse drag).
-        if !ctx.wants_keyboard_input() && !ctx.input(|i| i.pointer.any_down()) {
+        if !ctx.egui_wants_keyboard_input() && !ctx.input(|i| i.pointer.any_down()) {
             if self.undo_history.record_if_changed(&self.project) {
                 self.refresh_dirty_now();
             }

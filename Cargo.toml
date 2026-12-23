@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+    "apc_engine",
+    "controller_host",
+    "hmi",
+    "model_studio",
+    "opcua_server",
+    "virtual_plant",
+]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+# Core Async & HTTP
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+tower-http = "0.7"
+reqwest = { version = "0.12", default-features = false }
+futures = "0.3"
+
+# OPC UA
+async-opcua = "0.20"
+
+# Math & Optimization
+nalgebra = "0.32"
+clarabel = "0.11.1"
+
+# Serialization & Config
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+toml = "1.2"
+
+# Time, CLI, Errors & Logging
+chrono = "0.4"
+clap = { version = "4.5", features = ["derive"] }
+anyhow = "1.0"
+log = "0.4"
+env_logger = "0.11"
+tracing = "0.1"
+tracing-subscriber = "0.3"

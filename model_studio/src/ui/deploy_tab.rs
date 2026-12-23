@@ -312,7 +312,7 @@ fn direction_pill(ui: &mut egui::Ui, dir: IoDirection, tokens: &ThemeTokens) {
     let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34);
     egui::Frame::new()
         .fill(fill)
-        .stroke(Stroke::new(1.0, color))
+        .stroke(Stroke::new(1.0_f32, color))
         .corner_radius(3.0)
         .inner_margin(egui::Margin::symmetric(5, 1))
         .show(ui, |ui| {
@@ -330,7 +330,7 @@ fn category_pill(ui: &mut egui::Ui, cat: IoCategory, tokens: &ThemeTokens) {
     let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 32);
     egui::Frame::new()
         .fill(fill)
-        .stroke(Stroke::new(1.0, color))
+        .stroke(Stroke::new(1.0_f32, color))
         .corner_radius(3.0)
         .inner_margin(egui::Margin::symmetric(5, 1))
         .show(ui, |ui| {
@@ -408,7 +408,7 @@ fn show_io_and_system_tags(
             );
             egui::Frame::new()
                 .fill(badge_fill)
-                .stroke(Stroke::new(1.0, tokens.ok))
+                .stroke(Stroke::new(1.0_f32, tokens.ok))
                 .corner_radius(3.0)
                 .inner_margin(egui::Margin::symmetric(6, 1))
                 .show(ui, |ui| {
@@ -796,7 +796,7 @@ fn show_deploy_and_export(
                             );
                             egui::Frame::new()
                                 .fill(fill)
-                                .stroke(Stroke::new(1.0, color))
+                                .stroke(Stroke::new(1.0_f32, color))
                                 .corner_radius(3.0)
                                 .inner_margin(egui::Margin::symmetric(5, 1))
                                 .show(ui, |ui| {

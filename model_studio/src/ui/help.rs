@@ -47,7 +47,7 @@ struct TopicSpec {
 }
 
 fn active_topic_id() -> egui::Id {
-    egui::Id::new("authrity_contextual_help_topic")
+    egui::Id::unique("authrity_contextual_help_topic")
 }
 
 /// Get the currently open help topic (if any).
@@ -88,14 +88,14 @@ pub fn show_popup_if_open(ctx: &egui::Context, tokens: &ThemeTokens) {
     let mut open = true;
     let mut switch_to: Option<HelpTopic> = None;
 
-    let screen = ctx.screen_rect();
+    let screen = ctx.content_rect();
     let default_w = 580.0_f32.min((screen.width() - 40.0).max(420.0));
     let default_h = (screen.height() * 0.55).clamp(420.0, (screen.height() - 100.0).max(420.0));
     let default_x = (screen.right() - default_w - 28.0).max(screen.left() + 20.0);
     let default_y = (screen.top() + 84.0).min(screen.bottom() - default_h - 20.0).max(screen.top() + 40.0);
 
     egui::Window::new(format!("Parameter Guide — {}", spec.title))
-        .id(egui::Id::new("authrity_param_help_window"))
+        .id(egui::Id::unique("authrity_param_help_window"))
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
@@ -113,7 +113,7 @@ pub fn show_popup_if_open(ctx: &egui::Context, tokens: &ThemeTokens) {
                 );
                 egui::Frame::new()
                     .fill(fill)
-                    .stroke(Stroke::new(1.0, tokens.info))
+                    .stroke(Stroke::new(1.0_f32, tokens.info))
                     .corner_radius(CornerRadius::same(3))
                     .inner_margin(Margin::symmetric(6, 2))
                     .show(ui, |ui| {
@@ -169,7 +169,7 @@ pub fn show_popup_if_open(ctx: &egui::Context, tokens: &ThemeTokens) {
                         for p in section.params {
                             egui::Frame::new()
                                 .fill(tokens.card_header_bg)
-                                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                                .stroke(Stroke::new(1.0_f32, tokens.border_subtle))
                                 .corner_radius(CornerRadius::same(tokens.radius_sm))
                                 .inner_margin(Margin::symmetric(10, 7))
                                 .show(ui, |ui| {

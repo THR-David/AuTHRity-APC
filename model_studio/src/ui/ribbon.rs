@@ -13,15 +13,17 @@ use crate::{ActiveView, ModelStudioApp, PendingUnsavedAction};
 use eframe::egui::{self, Frame, Margin, RichText, Stroke};
 
 impl ModelStudioApp {
-    pub(crate) fn show_contextual_ribbon(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
+    pub(crate) fn show_contextual_ribbon(&mut self, root_ui: &mut egui::Ui, tokens: &ThemeTokens) {
+        let ctx = root_ui.ctx().clone();
         let active_accent = self.active_view.accent(tokens);
-        egui::TopBottomPanel::top("solid_ribbon")
+        egui::Panel::top("solid_ribbon")
             .frame(
                 Frame::new()
                     .fill(tokens.ribbon_bg)
                     .inner_margin(Margin::symmetric(10, 5)),
             )
-            .show(ctx, |ui| {
+            .show(root_ui, |ui| {
+                let ctx = &ctx;
                 ui.horizontal(|ui| {
                     match self.active_view {
                         ActiveView::Welcome => {
@@ -345,7 +347,7 @@ impl ModelStudioApp {
                 ui.painter().hline(
                     rect.x_range(),
                     rect.bottom(),
-                    Stroke::new(1.0, tokens.border_subtle),
+                    Stroke::new(1.0_f32, tokens.border_subtle),
                 );
             });
     }

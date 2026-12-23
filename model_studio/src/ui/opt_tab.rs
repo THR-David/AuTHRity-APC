@@ -537,7 +537,7 @@ fn show_lp_cost_calculator_modal(
     let mut close_now = false;
 
     egui::Window::new("LP Cost Calculator")
-        .id(egui::Id::new("authrity_lp_cost_calc_modal"))
+        .id(egui::Id::unique("authrity_lp_cost_calc_modal"))
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
@@ -1389,7 +1389,7 @@ fn draw_status_pill(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
     let stroke = if bg == Color32::TRANSPARENT {
         egui::Stroke::NONE
     } else {
-        egui::Stroke::new(1.0, fg.gamma_multiply(0.55))
+        egui::Stroke::new(1.0_f32, fg.gamma_multiply(0.55))
     };
     egui::Frame::new()
         .fill(bg)

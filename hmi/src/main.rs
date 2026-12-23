@@ -103,14 +103,14 @@ async fn main() -> Result<()> {
         .route("/api/auth/change-password", post(auth::change_password))
         .route("/api/admin/audit", get(web_routes::list_audit_admin))
         .route("/api/admin/users", get(web_routes::list_users_admin).post(web_routes::create_user_admin))
-        .route("/api/admin/users/:id/role", post(web_routes::update_user_role_admin))
-        .route("/api/admin/users/:id/disable", post(web_routes::set_user_disabled_admin))
-        .route("/api/admin/users/:id/password", post(web_routes::reset_user_password_admin))
+        .route("/api/admin/users/{id}/role", post(web_routes::update_user_role_admin))
+        .route("/api/admin/users/{id}/disable", post(web_routes::set_user_disabled_admin))
+        .route("/api/admin/users/{id}/password", post(web_routes::reset_user_password_admin))
         .route("/ws", get(web_routes::ws_handler))
         .route("/api/models", get(list_models))
         .route("/api/model", get(get_model_config))
         .route("/api/controller/model", get(web_routes::get_controller_model)) // <--- Get Active Model
-        .route("/api/controller/:controller_id/models/:model_filename", get(web_routes::get_controller_model_file)) // <--- Get Specific Model File
+        .route("/api/controller/{controller_id}/models/{model_filename}", get(web_routes::get_controller_model_file)) // <--- Get Specific Model File
         .route("/api/trends", get(get_trends_data))
         .route("/api/deploy", post(web_routes::deploy_bundle)) // <--- Single-Gateway Deployment Route
         .route("/api/infrastructure", get(web_routes::get_infrastructure).post(web_routes::save_infrastructure)) // <--- Infrastructure Registry
@@ -118,14 +118,14 @@ async fn main() -> Result<()> {
         .route("/api/infrastructure/opc-reconnect", post(web_routes::reconnect_opc_worker))
         .route("/api/prox/opc/security/config", get(web_routes::get_opc_security_config_proxy).put(web_routes::save_opc_security_config_proxy))
         .route("/api/prox/opc/security/tokens", get(web_routes::list_opc_user_tokens_proxy).post(web_routes::upsert_opc_user_token_proxy))
-        .route("/api/prox/opc/security/tokens/:id", put(web_routes::upsert_opc_user_token_by_id_proxy).delete(web_routes::delete_opc_user_token_proxy))
+        .route("/api/prox/opc/security/tokens/{id}", put(web_routes::upsert_opc_user_token_by_id_proxy).delete(web_routes::delete_opc_user_token_proxy))
         .route("/api/prox/opc/restart", post(web_routes::restart_opc_server_proxy))
         // Controller Management Proxy
         .route("/api/prox/controllers", get(web_routes::list_controllers_proxy))
-        .route("/api/prox/controllers/:id/start", post(web_routes::start_controller_proxy))
-        .route("/api/prox/controllers/:id/stop", post(web_routes::stop_controller_proxy))
-        .route("/api/prox/controllers/:id/logs/tail", get(web_routes::get_controller_logs_proxy))
-        .nest_service("/", ServeDir::new(assets_dir))
+        .route("/api/prox/controllers/{id}/start", post(web_routes::start_controller_proxy))
+        .route("/api/prox/controllers/{id}/stop", post(web_routes::stop_controller_proxy))
+        .route("/api/prox/controllers/{id}/logs/tail", get(web_routes::get_controller_logs_proxy))
+        .fallback_service(ServeDir::new(assets_dir))
         .with_state(app_state)
         .layer(session_layer);
 

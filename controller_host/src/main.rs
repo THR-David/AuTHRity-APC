@@ -111,9 +111,9 @@ async fn main() {
             info!("Found local engine binary: {:?}", cwd_engine);
             cwd_engine
         } else {
-            // Prefer optimized release build (Clarabel QP is ~14x faster than debug)
-            let release_path = PathBuf::from("../apc_engine/target/release").join(&exe_name);
-            let debug_path = PathBuf::from("../apc_engine/target/debug").join(&exe_name);
+            // Prefer optimized workspace release build (Clarabel QP is ~14x faster than debug)
+            let release_path = PathBuf::from("../target/release").join(&exe_name);
+            let debug_path = PathBuf::from("../target/debug").join(&exe_name);
             if release_path.exists() {
                 info!("Using release engine binary: {:?}", release_path);
                 release_path
@@ -177,11 +177,11 @@ async fn main() {
     let app = Router::new()
         .route("/api/controllers", get(list_controllers))
         .route("/api/opc-client/defaults", get(get_opc_client_defaults).post(set_opc_client_defaults))
-        .route("/api/controllers/:id/start", post(start_controller))
-        .route("/api/controllers/:id/stop", post(stop_controller))
-        .route("/api/controllers/:id/logs/tail", get(get_log_tail))
-        .route("/api/controllers/:id/config", get(get_model_config)) // <--- Added: Access to Single Source of Truth for Physics
-        .route("/api/controllers/:id/models/:filename", get(get_model_file)) // <--- Added: Fetch specific model file
+        .route("/api/controllers/{id}/start", post(start_controller))
+        .route("/api/controllers/{id}/stop", post(stop_controller))
+        .route("/api/controllers/{id}/logs/tail", get(get_log_tail))
+        .route("/api/controllers/{id}/config", get(get_model_config)) // <--- Added: Access to Single Source of Truth for Physics
+        .route("/api/controllers/{id}/models/{filename}", get(get_model_file)) // <--- Added: Fetch specific model file
         .route("/api/deploy", post(deploy_model))
         .layer(middleware::from_fn_with_state(shared_state.clone(), auth_middleware))
         .route("/api/health", get(health_check)) // Health check bypasses auth

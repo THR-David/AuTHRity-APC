@@ -17,7 +17,7 @@ use crate::ui::{num_f64, num_usize};
 use crate::vector_ops::compute_stats;
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
-use egui_plot::{GridMark, HLine, Legend, Line, LineStyle, Plot, PlotBounds, PlotPoint, PlotPoints};
+use egui_plot::{GridMark, HLine, Legend, Line, LineStyle, Plot, PlotBounds, PlotPoints};
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -726,7 +726,7 @@ fn show_variables_subtab(
                                 }
                                 ui.end_row();
 
-                                let xf_case_id = ui.id().with(("case_dep_xf_edit", case_idx));
+                                let xf_case_id = ui.scope_id().with(("case_dep_xf_edit", case_idx));
                                 let mut edit_dep_xf: Option<String> = ui
                                     .ctx()
                                     .data_mut(|d| d.get_temp::<Option<String>>(xf_case_id).unwrap_or(None));
@@ -1747,10 +1747,10 @@ fn show_models_subtab(
 
                                             plot.show(ui, |plot_ui| {
                                                 plot_ui.hline(
-                                                    HLine::new(0.0)
+                                                    HLine::new("", 0.0)
                                                         .color(tokens.border_strong.gamma_multiply(0.6))
                                                         .style(LineStyle::dotted_dense())
-                                                        .width(1.0),
+                                                        .width(1.0_f32),
                                                 );
 
                                                 if state.show_master_overlay {
@@ -1761,11 +1761,10 @@ fn show_models_subtab(
                                                             .map(|(t, &v)| [(((t + 1) as f64) * master_ts) / 60.0, v * mult])
                                                             .collect();
                                                         plot_ui.line(
-                                                            Line::new(ex_pts)
+                                                            Line::new("Master", ex_pts)
                                                                 .color(tokens.text_muted)
                                                                 .style(LineStyle::dotted_dense())
-                                                                .width(1.6)
-                                                                .name("Master"),
+                                                                .width(1.6_f32),
                                                         );
                                                     }
                                                 }
@@ -1783,7 +1782,7 @@ fn show_models_subtab(
                                                         .map(|(t, &v)| [(((t + 1) as f64) * c_dt) / 60.0, v * mult])
                                                         .collect();
                                                     let col = palette[c_idx % palette.len()].gamma_multiply(0.85);
-                                                    let mut line = Line::new(pts).color(col).width(1.5).name(&cand.label);
+                                                    let mut line = Line::new(&cand.label, pts).color(col).width(1.5_f32);
                                                     if !cand.constrained {
                                                         line = line.style(LineStyle::dashed_dense());
                                                     }
@@ -1803,10 +1802,9 @@ fn show_models_subtab(
                                                     ModelFamily::Synthesized => tokens.teal,
                                                 };
                                                 plot_ui.line(
-                                                    Line::new(sel_pts)
+                                                    Line::new(format!("* {}", sel_cand.label), sel_pts)
                                                         .color(sel_col)
-                                                        .width(2.6)
-                                                        .name(format!("* {}", sel_cand.label)),
+                                                        .width(2.6_f32),
                                                 );
 
                                                 if state.shared_y_scale {
@@ -2023,7 +2021,7 @@ fn show_predict_subtab(
                 ranges
             };
 
-            let fit_link_id = egui::Id::new(("case_fit_x", case_idx, bank_ro.cv_idx));
+            let fit_link_id = egui::Id::unique(("case_fit_x", case_idx, bank_ro.cv_idx));
 
             crate::ui::configure_plot(
                 Plot::new(("case_fit_plot", case_idx, bank_ro.cv_idx))
@@ -2036,13 +2034,17 @@ fn show_predict_subtab(
                         let span = (range.end() - range.start()).abs();
                         format_predict_time(epoch0, mark.value, span < 1800.0)
                     })
-                    .label_formatter(move |name: &str, pt: &PlotPoint| {
+                    .label_formatter(move |hover: &egui_plot::HoverPosition<'_>| {
+                        let (name, pt) = match hover {
+                            egui_plot::HoverPosition::NearDataPoint { plot_name, position, .. } => (*plot_name, position),
+                            egui_plot::HoverPosition::Elsewhere { position } => ("", position),
+                        };
                         let t_str = format_predict_time(epoch0, pt.x, true);
-                        if name.is_empty() {
+                        Some(if name.is_empty() {
                             format!("{}\ny = {:.4}", t_str, pt.y)
                         } else {
                             format!("{}\n{}\ny = {:.4}", name, t_str, pt.y)
-                        }
+                        })
                     })
                     .y_axis_label(&bank_ro.cv_name),
                 state.unlock_fit_zoom,
@@ -2059,12 +2061,10 @@ fn show_predict_subtab(
                         .zip(sel_cand.predicted[s..e].iter())
                         .map(|(&t, &y)| [t, y])
                         .collect();
-                    let mut m_line = Line::new(meas_pts).color(tokens.ok).width(1.7);
-                    let mut p_line = Line::new(pred_pts).color(tokens.pink).width(2.0);
-                    if seg_i == 0 {
-                        m_line = m_line.name("Measured");
-                        p_line = p_line.name(&sel_cand.label);
-                    }
+                    let m_name = if seg_i == 0 { "Measured" } else { "" };
+                    let p_name = if seg_i == 0 { sel_cand.label.as_str() } else { "" };
+                    let m_line = Line::new(m_name, meas_pts).color(tokens.ok).width(1.7_f32);
+                    let p_line = Line::new(p_name, pred_pts).color(tokens.pink).width(2.0_f32);
                     plot_ui.line(m_line);
                     plot_ui.line(p_line);
                 }
@@ -2088,7 +2088,7 @@ fn show_predict_subtab(
             )
             .show(ui, |plot_ui| {
                 plot_ui.hline(
-                    HLine::new(0.0)
+                    HLine::new("", 0.0)
                         .color(tokens.border_strong.gamma_multiply(0.6))
                         .style(LineStyle::dotted_dense()),
                 );
@@ -2098,10 +2098,8 @@ fn show_predict_subtab(
                         .zip(sel_cand.measured[s..e].iter().zip(sel_cand.predicted[s..e].iter()))
                         .map(|(&t, (&m, &p))| [t, m - p])
                         .collect();
-                    let mut r_line = Line::new(resid_pts).color(tokens.text_muted).width(1.4);
-                    if seg_i == 0 {
-                        r_line = r_line.name("Residual (Meas - Pred)");
-                    }
+                    let r_name = if seg_i == 0 { "Residual (Meas - Pred)" } else { "" };
+                    let r_line = Line::new(r_name, resid_pts).color(tokens.text_muted).width(1.4_f32);
                     plot_ui.line(r_line);
                 }
             });

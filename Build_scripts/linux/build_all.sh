@@ -19,26 +19,18 @@ if [ ! -d "apc_engine" ] || [ ! -d "opcua_server" ]; then
 	exit 1
 fi
 
-build_rust() {
-	NAME=$1
-	PATH_DIR=$2
-	echo -e "${YELLOW}\n--- Building $NAME ---${NC}"
-	(
-		cd "$PATH_DIR" || exit
-		if cargo build --release; then
-			echo -e "${GREEN}$NAME built successfully${NC}"
-		else
-			echo -e "${RED}$NAME build failed${NC}"
-			exit 1
-		fi
-	)
-}
-
-build_rust "OPC UA Server" "opcua_server"
-build_rust "DMC Engine" "apc_engine"
-build_rust "HMI Backend" "hmi"
-build_rust "Virtual Plant" "virtual_plant"
-build_rust "Controller Host" "controller_host"
+echo -e "${YELLOW}\n--- Building Rust Services (Workspace) ---${NC}"
+if cargo build --release \
+	-p authrity-opcua-server \
+	-p authrity-apc-engine \
+	-p authrity-hmi \
+	-p authrity-virtual-plant \
+	-p controller_host; then
+	echo -e "${GREEN}All Rust services built successfully${NC}"
+else
+	echo -e "${RED}Rust workspace build failed${NC}"
+	exit 1
+fi
 
 echo -e "${YELLOW}\n--- Building HMI Frontend ---${NC}"
 (
@@ -56,11 +48,11 @@ echo -e "${YELLOW}\n--- Building HMI Frontend ---${NC}"
 )
 
 echo -e "${CYAN}\n=== Build Summary ===${NC}"
-echo -e "${GREEN}opcua_server/target/release/authrity-opcua-server${NC}"
-echo -e "${GREEN}apc_engine/target/release/authrity-apc-engine${NC}"
-echo -e "${GREEN}hmi/target/release/authrity-hmi${NC}"
-echo -e "${GREEN}virtual_plant/target/release/authrity-virtual-plant${NC}"
-echo -e "${GREEN}controller_host/target/release/controller_host${NC}"
+echo -e "${GREEN}target/release/authrity-opcua-server${NC}"
+echo -e "${GREEN}target/release/authrity-apc-engine${NC}"
+echo -e "${GREEN}target/release/authrity-hmi${NC}"
+echo -e "${GREEN}target/release/authrity-virtual-plant${NC}"
+echo -e "${GREEN}target/release/controller_host${NC}"
 echo -e "${GREEN}hmi/frontend/dist/${NC}"
 
 echo -e "${CYAN}\nNext steps:${NC}"

@@ -1066,7 +1066,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, user: CurrentUser) {
             match rx.recv().await {
                 Ok(msg) => {
                     if let Ok(json_text) = serde_json::to_string(&msg) {
-                        if sender.send(Message::Text(json_text)).await.is_err() { break; }
+                        if sender.send(Message::Text(json_text.into())).await.is_err() { break; }
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,

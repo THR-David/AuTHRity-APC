@@ -152,12 +152,12 @@ mkdir -p "$OUT"/models
 # Try to include QuestDB Windows runtime for one-step portable startup.
 download_questdb_windows
 
-# Windows binaries
-copy_file "controller_host/target/$TARGET/release/controller_host.exe" "$OUT/controller_host/controller_host.exe"
-copy_file "apc_engine/target/$TARGET/release/authrity-apc-engine.exe" "$OUT/controller_host/authrity-apc-engine.exe"
-copy_file "hmi/target/$TARGET/release/authrity-hmi.exe" "$OUT/hmi/authrity-hmi.exe"
-copy_file "opcua_server/target/$TARGET/release/authrity-opcua-server.exe" "$OUT/opcua_server/authrity-opcua-server.exe"
-copy_file "virtual_plant/target/$TARGET/release/authrity-virtual-plant.exe" "$OUT/virtual_plant/authrity-virtual-plant.exe"
+# Windows binaries (from unified workspace target)
+copy_file "target/$TARGET/release/controller_host.exe" "$OUT/controller_host/controller_host.exe"
+copy_file "target/$TARGET/release/authrity-apc-engine.exe" "$OUT/controller_host/authrity-apc-engine.exe"
+copy_file "target/$TARGET/release/authrity-hmi.exe" "$OUT/hmi/authrity-hmi.exe"
+copy_file "target/$TARGET/release/authrity-opcua-server.exe" "$OUT/opcua_server/authrity-opcua-server.exe"
+copy_file "target/$TARGET/release/authrity-virtual-plant.exe" "$OUT/virtual_plant/authrity-virtual-plant.exe"
 
 # Config + data folders
 copy_dir "apc_engine/pki" "$OUT/controller_host/pki"

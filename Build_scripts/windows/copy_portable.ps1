@@ -26,14 +26,14 @@ New-Item -Path "$PortableDir\opcua_server" -ItemType Directory -Force | Out-Null
 New-Item -Path "$PortableDir\virtual_plant" -ItemType Directory -Force | Out-Null
 
 Write-Host "Copying Controller Host..." -ForegroundColor Gray
-Copy-Item "controller_host/target/release/controller_host.exe" -Destination "$PortableDir/controller_host/" -Force -ErrorAction SilentlyContinue
-Copy-Item "apc_engine/target/release/authrity-apc-engine.exe" -Destination "$PortableDir/controller_host/" -Force -ErrorAction SilentlyContinue
+Copy-Item "target/release/controller_host.exe" -Destination "$PortableDir/controller_host/" -Force -ErrorAction SilentlyContinue
+Copy-Item "target/release/authrity-apc-engine.exe" -Destination "$PortableDir/controller_host/" -Force -ErrorAction SilentlyContinue
 if (Test-Path "apc_engine/pki") {
     Copy-Item "apc_engine/pki" -Destination "$PortableDir/controller_host/pki" -Recurse -Force
 }
 
 Write-Host "Copying HMI..." -ForegroundColor Gray
-Copy-Item "hmi/target/release/authrity-hmi.exe" -Destination "$PortableDir/hmi/" -Force -ErrorAction SilentlyContinue
+Copy-Item "target/release/authrity-hmi.exe" -Destination "$PortableDir/hmi/" -Force -ErrorAction SilentlyContinue
 if (Test-Path "hmi/config") {
     Copy-Item "hmi/config" -Destination "$PortableDir/hmi/config" -Recurse -Force
 }
@@ -45,7 +45,7 @@ if (Test-Path "hmi/pki") {
 }
 
 Write-Host "Copying OPC UA Server..." -ForegroundColor Gray
-Copy-Item "opcua_server/target/release/authrity-opcua-server.exe" -Destination "$PortableDir/opcua_server/" -Force -ErrorAction SilentlyContinue
+Copy-Item "target/release/authrity-opcua-server.exe" -Destination "$PortableDir/opcua_server/" -Force -ErrorAction SilentlyContinue
 if (Test-Path "opcua_server/config") {
     Copy-Item "opcua_server/config" -Destination "$PortableDir/opcua_server/config" -Recurse -Force
 }
@@ -60,7 +60,7 @@ if (Test-Path "opcua_server/pki") {
 }
 
 Write-Host "Copying Virtual Plant..." -ForegroundColor Gray
-Copy-Item "virtual_plant/target/release/authrity-virtual-plant.exe" -Destination "$PortableDir/virtual_plant/" -Force -ErrorAction SilentlyContinue
+Copy-Item "target/release/authrity-virtual-plant.exe" -Destination "$PortableDir/virtual_plant/" -Force -ErrorAction SilentlyContinue
 if (Test-Path "virtual_plant/config") {
     Copy-Item "virtual_plant/config" -Destination "$PortableDir/virtual_plant/config" -Recurse -Force
 }

@@ -982,10 +982,10 @@ fn show_synthesis_subtab(
 
                                                 plot.show(ui, |plot_ui| {
                                                     plot_ui.hline(
-                                                        HLine::new(0.0)
+                                                        HLine::new("", 0.0)
                                                             .color(tokens.border_strong.gamma_multiply(0.6))
                                                             .style(LineStyle::dotted_dense())
-                                                            .width(1.0),
+                                                            .width(1.0_f32),
                                                     );
 
                                                     if state.show_master_overlay {
@@ -996,11 +996,10 @@ fn show_synthesis_subtab(
                                                                 .map(|(t, &v)| [(((t + 1) as f64) * master_ts) / 60.0, v * mult])
                                                                 .collect();
                                                             plot_ui.line(
-                                                                Line::new(ex_pts)
+                                                                Line::new("Master", ex_pts)
                                                                     .color(tokens.text_muted)
                                                                     .style(LineStyle::dotted_dense())
-                                                                    .width(1.6)
-                                                                    .name("Master"),
+                                                                    .width(1.6_f32),
                                                             );
                                                         }
                                                     }
@@ -1019,11 +1018,10 @@ fn show_synthesis_subtab(
                                                                     .map(|(t, &v)| [(((t + 1) as f64) * sa.dt_sec) / 60.0, v * mult])
                                                                     .collect();
                                                                 plot_ui.line(
-                                                                    Line::new(pts)
+                                                                    Line::new("Source A", pts)
                                                                         .color(tokens.info.gamma_multiply(0.6))
                                                                         .style(LineStyle::dashed_dense())
-                                                                        .width(1.3)
-                                                                        .name("Source A"),
+                                                                        .width(1.3_f32),
                                                                 );
                                                             }
                                                             if let Some(sb) = avail_lookup.get(&(
@@ -1038,11 +1036,10 @@ fn show_synthesis_subtab(
                                                                     .map(|(t, &v)| [(((t + 1) as f64) * sb.dt_sec) / 60.0, v * mult])
                                                                     .collect();
                                                                 plot_ui.line(
-                                                                    Line::new(pts)
+                                                                    Line::new("Source B", pts)
                                                                         .color(tokens.warn.gamma_multiply(0.6))
                                                                         .style(LineStyle::dashed_dense())
-                                                                        .width(1.3)
-                                                                        .name("Source B"),
+                                                                        .width(1.3_f32),
                                                                 );
                                                             }
                                                         }
@@ -1056,10 +1053,9 @@ fn show_synthesis_subtab(
                                                         .map(|(t, &v)| [(((t + 1) as f64) * sel_dt) / 60.0, v * mult])
                                                         .collect();
                                                     plot_ui.line(
-                                                        Line::new(sel_pts)
+                                                        Line::new("Synthesized", sel_pts)
                                                             .color(tokens.teal)
-                                                            .width(2.5)
-                                                            .name("Synthesized"),
+                                                            .width(2.5_f32),
                                                     );
 
                                                     if state.shared_y_scale {
@@ -1134,7 +1130,7 @@ fn show_synthesis_subtab(
 
 fn draw_curve_source_picker(
     ui: &mut egui::Ui,
-    id_salt: impl std::hash::Hash,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
     target: &mut CurveSourceRef,
     avail: &[AvailableCurveInfo],
     allow_none: bool,

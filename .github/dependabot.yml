@@ -1,0 +1,62 @@
+version: 2
+updates:
+  # 1. Root Cargo Workspace (all 6 Rust crates in one unified Cargo.lock)
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+      day: "monday"
+      time: "07:00"
+      timezone: "Europe/Stockholm"
+    open-pull-requests-limit: 5
+    groups:
+      rust-dependencies:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    # Keep core math solvers and rapid-churn GUI crates intentional (major/minor done manually).
+    # Note: GitHub still opens security PRs immediately if an actual CVE affects any crate.
+    ignore:
+      - dependency-name: "clarabel"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "nalgebra"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "eframe"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "egui_plot"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "egui_extras"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  # 2. HMI React / TypeScript Frontend
+  - package-ecosystem: "npm"
+    directory: "/hmi/frontend"
+    schedule:
+      interval: "monthly"
+      day: "monday"
+      time: "07:00"
+      timezone: "Europe/Stockholm"
+    open-pull-requests-limit: 3
+    groups:
+      frontend-dependencies:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # 3. GitHub Actions workflow versions
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+      day: "monday"
+      time: "07:00"
+      timezone: "Europe/Stockholm"
+    open-pull-requests-limit: 2
+    groups:
+      github-actions:
+        patterns:
+          - "*"

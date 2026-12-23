@@ -23,11 +23,11 @@ const BUILTIN_ANONYMOUS_TOKEN_ID: &str = "ANONYMOUS";
 pub fn create_router(state: AppState) -> Router {
     Router::new()
         .route("/api/nodes", get(list_opc_models).post(hot_reload_nodes))
-        .route("/api/nodes/:id", get(get_opc_model_content))
-    .route("/api/admin/restart", post(restart_opc_server))
+        .route("/api/nodes/{id}", get(get_opc_model_content))
+        .route("/api/admin/restart", post(restart_opc_server))
         .route("/api/security/config", get(get_security_config).put(update_security_config))
         .route("/api/security/tokens", get(list_user_tokens).post(upsert_user_token))
-        .route("/api/security/tokens/:id", put(upsert_user_token_with_id).delete(delete_user_token))
+        .route("/api/security/tokens/{id}", put(upsert_user_token_with_id).delete(delete_user_token))
         .with_state(state)
 }
 

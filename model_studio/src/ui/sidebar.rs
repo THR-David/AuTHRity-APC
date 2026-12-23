@@ -10,20 +10,20 @@ use eframe::egui::{self, Frame, Margin, RichText, Stroke};
 use std::collections::HashSet;
 
 impl ModelStudioApp {
-    pub(crate) fn show_left_sidebar(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
+    pub(crate) fn show_left_sidebar(&mut self, root_ui: &mut egui::Ui, tokens: &ThemeTokens) {
         if self.show_sidebar {
-        egui::SidePanel::left("solid_project_tree")
+        egui::Panel::left("solid_project_tree")
             .resizable(true)
-            .default_width(292.0)
-            .min_width(210.0)
-            .max_width(540.0)
+            .default_size(292.0)
+            .min_size(210.0)
+            .max_size(540.0)
             .frame(
                 Frame::new()
                     .fill(tokens.sidebar_bg)
                     .inner_margin(Margin::symmetric(10, 10))
-                    .stroke(Stroke::new(1.0, tokens.border_subtle)),
+                    .stroke(Stroke::new(1.0_f32, tokens.border_subtle)),
             )
-            .show(ctx, |ui| {
+            .show(root_ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -79,12 +79,12 @@ impl ModelStudioApp {
                                             .insert(self.datasets_state.selected_dataset);
                                     }
                                     self.project_status = self.datasets_state.status.clone();
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui.button("Connect QuestDB Historian...").clicked() {
                                     self.active_view = ActiveView::Datasets;
                                     self.datasets_state.show_questdb = true;
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             });
                         });
@@ -132,7 +132,7 @@ impl ModelStudioApp {
                             resp.context_menu(|ui| {
                                 if ui.button("Paste Dataset").clicked() {
                                     ds_action = Some(DsTreeAction::PasteIntoDatasets(0));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             });
                         }
@@ -210,21 +210,21 @@ impl ModelStudioApp {
                                 resp.context_menu(|ui| {
                                     if ui.button("Add Vector List (Folder)...").clicked() {
                                         ds_action = Some(DsTreeAction::NewEmptyList(i));
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                     ui.menu_button("Quick Folder Presets", |ui| {
                                         if ui.button("Independent (SP / Feed tags)").clicked() {
                                             ds_action = Some(DsTreeAction::NewIndependentList(i));
-                                            ui.close_menu();
+                                            ui.close();
                                         }
                                         if ui.button("Dependent (PV / OP tags)").clicked() {
                                             ds_action = Some(DsTreeAction::NewDependentList(i));
-                                            ui.close_menu();
+                                            ui.close();
                                         }
                                     });
                                     if ui.button("Create Calculated Vector...").clicked() {
                                         ds_action = Some(DsTreeAction::OpenCalcModal(i));
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                     ui.separator();
                                     if ui.button("Rename").clicked() {
@@ -232,11 +232,11 @@ impl ModelStudioApp {
                                             RenameTarget::Dataset(i),
                                             ds.name.clone(),
                                         ));
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                     if ui.button("Copy").clicked() {
                                         ds_action = Some(DsTreeAction::CopyDataset(i));
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                     let paste_label = if has_list_clip {
                                         "Paste Vector List"
@@ -245,12 +245,12 @@ impl ModelStudioApp {
                                     };
                                     if ui.add_enabled(has_ds_clip || has_list_clip, egui::Button::new(paste_label)).clicked() {
                                         ds_action = Some(DsTreeAction::PasteIntoDatasets(i));
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                     ui.separator();
                                     if ui.button(RichText::new("Delete Dataset").color(tokens.danger)).clicked() {
                                         ds_action = Some(DsTreeAction::DeleteDataset(i));
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                 });
                             }
@@ -304,23 +304,23 @@ impl ModelStudioApp {
                                         vresp.context_menu(|ui| {
                                             if ui.button(if is_plotted { "Hide from Plot" } else { "Show on Plot" }).clicked() {
                                                 ds_action = Some(DsTreeAction::TogglePlotVector(i, vname.clone()));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                             if ui.button("Plot Only This").clicked() {
                                                 ds_action = Some(DsTreeAction::PlotOnlyVector(i, vname.clone()));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                             ui.separator();
                                             if ui.button("Copy Vector").clicked() {
                                                 ds_action = Some(DsTreeAction::CopyVectorName(vname.clone()));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                             if !user_folders.is_empty() {
                                                 ui.menu_button("Add to Folder", |ui| {
                                                     for (l_idx, lname) in &user_folders {
                                                         if ui.button(lname).clicked() {
                                                             ds_action = Some(DsTreeAction::AddVectorToFolder(i, *l_idx, vname.clone()));
-                                                            ui.close_menu();
+                                                            ui.close();
                                                         }
                                                     }
                                                 });
@@ -329,11 +329,11 @@ impl ModelStudioApp {
                                                 ui.separator();
                                                 if ui.button("Edit / Properties...").clicked() {
                                                     ds_action = Some(DsTreeAction::EditCalculatedVector(i, vname.clone()));
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                                 if ui.button(RichText::new("Delete Calculated Vector").color(tokens.danger)).clicked() {
                                                     ds_action = Some(DsTreeAction::DeleteCalculatedVector(i, vname.clone()));
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                             }
                                         });
@@ -400,11 +400,11 @@ impl ModelStudioApp {
                                         resp.context_menu(|ui| {
                                             if ui.button("Plot All in Folder").clicked() {
                                                 ds_action = Some(DsTreeAction::PlotList(i, li));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                             if list.is_calculated_folder && ui.button("Create Calculated Vector...").clicked() {
                                                 ds_action = Some(DsTreeAction::OpenCalcModal(i));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                             ui.separator();
                                             if !list.is_calculated_folder && ui.button("Rename").clicked() {
@@ -412,11 +412,11 @@ impl ModelStudioApp {
                                                     RenameTarget::VectorList(i, li),
                                                     list.name.clone(),
                                                 ));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                             if ui.button("Copy").clicked() {
                                                 ds_action = Some(DsTreeAction::CopyList(i, li));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                             let paste_lbl = if has_vec_clip && !list.is_calculated_folder {
                                                 "Paste Vector(s) Here"
@@ -431,7 +431,7 @@ impl ModelStudioApp {
                                                 .clicked()
                                             {
                                                 ds_action = Some(DsTreeAction::PasteIntoList(i, li));
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                             if !list.is_calculated_folder {
                                                 ui.separator();
@@ -440,7 +440,7 @@ impl ModelStudioApp {
                                                     .clicked()
                                                 {
                                                     ds_action = Some(DsTreeAction::DeleteList(i, li));
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                             }
                                         });
@@ -472,32 +472,32 @@ impl ModelStudioApp {
                                             vresp.context_menu(|ui| {
                                                 if ui.button(if is_plotted { "Hide from Plot" } else { "Show on Plot" }).clicked() {
                                                     ds_action = Some(DsTreeAction::TogglePlotVector(i, vname_c.clone()));
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                                 if ui.button("Plot Only This").clicked() {
                                                     ds_action = Some(DsTreeAction::PlotOnlyVector(i, vname_c.clone()));
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                                 ui.separator();
                                                 if ui.button("Copy Vector").clicked() {
                                                     ds_action = Some(DsTreeAction::CopyVectorName(vname_c.clone()));
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                                 if !is_calc_dir {
                                                     if ui.button("Remove from Folder").clicked() {
                                                         ds_action = Some(DsTreeAction::RemoveVectorFromFolder(i, li, vname_c.clone()));
-                                                        ui.close_menu();
+                                                        ui.close();
                                                     }
                                                 }
                                                 if is_calc_vec {
                                                     ui.separator();
                                                     if ui.button("Edit / Properties...").clicked() {
                                                         ds_action = Some(DsTreeAction::EditCalculatedVector(i, vname_c.clone()));
-                                                        ui.close_menu();
+                                                        ui.close();
                                                     }
                                                     if ui.button(RichText::new("Delete Calculated Vector").color(tokens.danger)).clicked() {
                                                         ds_action = Some(DsTreeAction::DeleteCalculatedVector(i, vname_c.clone()));
-                                                        ui.close_menu();
+                                                        ui.close();
                                                     }
                                                 }
                                             });
@@ -879,11 +879,11 @@ impl ModelStudioApp {
                             resp.context_menu(|ui| {
                                 if ui.button("Duplicate Controller").clicked() {
                                     ctrl_to_duplicate = Some(ci);
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui.button("Rename Controller").clicked() {
                                     ctrl_start_rename = Some((ci, cname.clone()));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 ui.separator();
                                 if ui
@@ -892,7 +892,7 @@ impl ModelStudioApp {
                                     .clicked()
                                 {
                                     ctrl_to_delete = Some(ci);
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             });
                         }
@@ -1010,7 +1010,7 @@ impl ModelStudioApp {
                                     .clicked()
                                 {
                                     new_case_in_folder = Some((String::new(), false));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui
                                     .button("Convoluted Case (Cascade / Combine)")
@@ -1018,7 +1018,7 @@ impl ModelStudioApp {
                                     .clicked()
                                 {
                                     new_case_in_folder = Some((String::new(), true));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             });
                             if ui.small_button("+ Folder").on_hover_text("Create a Case Folder (e.g. Product Qualities, Mass Balance)").clicked() {
@@ -1105,24 +1105,24 @@ impl ModelStudioApp {
                             resp.context_menu(|ui| {
                                 if ui.button("New Identification Case in Folder").clicked() {
                                     new_case_in_folder = Some((fname.clone(), false));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui.button("New Convoluted Case in Folder").clicked() {
                                     new_case_in_folder = Some((fname.clone(), true));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui.add_enabled(has_case_clip, egui::Button::new("Paste Case Here")).clicked() {
                                     case_paste_folder = Some(fname.clone());
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 ui.separator();
                                 if ui.button("Rename Folder").clicked() {
                                     case_start_rename = Some((RenameTarget::CaseFolder(fi), fname.clone()));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui.button(RichText::new("Delete Folder").color(tokens.danger)).clicked() {
                                     folder_to_delete = Some(fi);
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             });
                         }
@@ -1187,25 +1187,25 @@ impl ModelStudioApp {
                                             resp.context_menu(|ui| {
                                                 if ui.button("Rename").clicked() {
                                                     case_start_rename = Some((RenameTarget::Case(i), case.name.clone()));
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                                 if ui.button("Copy").clicked() {
                                                     case_to_copy = Some(i);
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                                 if ui.add_enabled(has_case_clip, egui::Button::new("Paste Case")).clicked() {
                                                     case_paste_folder = Some(case.folder.clone());
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                                 ui.menu_button("Move to Folder", |ui| {
                                                     if ui.button("(Root)").clicked() {
                                                         case_move_to_folder = Some((i, String::new()));
-                                                        ui.close_menu();
+                                                        ui.close();
                                                     }
                                                     for target_f in &all_folders {
                                                         if ui.button(target_f).clicked() {
                                                             case_move_to_folder = Some((i, target_f.clone()));
-                                                            ui.close_menu();
+                                                            ui.close();
                                                         }
                                                     }
                                                 });
@@ -1213,7 +1213,7 @@ impl ModelStudioApp {
                                                     ui.separator();
                                                     if ui.button(RichText::new("Delete Case").color(tokens.danger)).clicked() {
                                                         case_to_delete = Some(i);
-                                                        ui.close_menu();
+                                                        ui.close();
                                                     }
                                                 }
                                             });
@@ -1286,22 +1286,22 @@ impl ModelStudioApp {
                                     resp.context_menu(|ui| {
                                         if ui.button("Rename").clicked() {
                                             case_start_rename = Some((RenameTarget::Case(i), case.name.clone()));
-                                            ui.close_menu();
+                                            ui.close();
                                         }
                                         if ui.button("Copy").clicked() {
                                             case_to_copy = Some(i);
-                                            ui.close_menu();
+                                            ui.close();
                                         }
                                         if ui.add_enabled(has_case_clip, egui::Button::new("Paste Case")).clicked() {
                                             case_paste_folder = Some(String::new());
-                                            ui.close_menu();
+                                            ui.close();
                                         }
                                         if !all_folders.is_empty() {
                                             ui.menu_button("Move to Folder", |ui| {
                                                 for target_f in &all_folders {
                                                     if ui.button(target_f).clicked() {
                                                         case_move_to_folder = Some((i, target_f.clone()));
-                                                        ui.close_menu();
+                                                        ui.close();
                                                     }
                                                 }
                                             });
@@ -1310,7 +1310,7 @@ impl ModelStudioApp {
                                             ui.separator();
                                             if ui.button(RichText::new("Delete Case").color(tokens.danger)).clicked() {
                                                 case_to_delete = Some(i);
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                         }
                                     });

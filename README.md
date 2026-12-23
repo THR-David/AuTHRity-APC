@@ -56,7 +56,7 @@ AuTHRity ships with three distinct, 100% original virtual plants and ready-to-im
 | Plant | Process | Dimensions | Shipped Step-Test CSV | What It Showcases |
 |---|---|---|---|---|
 | **`VP_PassBalancing`** | 6-Pass Fired Heater | 6 MV × 7 CV (`Ts = 10s`) | — *(fast live demo)* | Rapid 2-minute live pass equalization, Rank-1 zero-sum bias constraint, cyclic coking disturbances |
-| **`VP_Splitter`** | Nonlinear 31-Stage C3/C4 Splitter (tray-by-tray VLE + Francis weir hydraulics) | 5 MV (`FC_FEED_SP` MV/DV-switchable) × 1 DV (`TI_FEED_PV`) × 9 CV (`Ts = 60s`) | [VP_Splitter_steptest.csv](virtual_plant/datasets/VP_Splitter_steptest.csv) *(120 h @ 15 s)* | Feed maximization, floating pressure vs. flooding ΔP, integrating drum level (Ramp CV), GC deadtime, valve saturation, and logarithmic purity nonlinearity |
+| **`VP_Splitter`** | Nonlinear 31-Stage C3/C4 Splitter (tray-by-tray VLE + Francis weir hydraulics) | 5 MV (`FC_FEED_SP` MV/DV-switchable) × 1 DV (`TI_FEED_PV`) × 9 CV (`Ts = 20s`) | [VP_Splitter_steptest.csv](virtual_plant/datasets/VP_Splitter_steptest.csv) *(120 h @ 15 s)* | Feed maximization, floating pressure vs. flooding ΔP, integrating drum level (Ramp CV), GC deadtime, valve saturation, and logarithmic purity nonlinearity |
 | **`VP_HeavyOilFractionator`** | Prett & Morari (1987) Heavy Oil Fractionator Benchmark | 3 MV × 2 DV × 7 CV (`Ts = 60s`) | [VP_HeavyOilFractionator_steptest.csv](virtual_plant/datasets/VP_HeavyOilFractionator_steptest.csv) *(160 h @ 30 s)* | 27–28 min deadtimes, high-RGA coupling, bottoms duty minimization, and live parametric gain-uncertainty dials (`Eps1..Eps3`) |
 | **`[generic_plant]`** | Any Local `step_response` JSON | Any | Custom | Point `virtual_plant/config/settings.toml` at any private local `model.json` to simulate it live over OPC UA |
 
@@ -67,7 +67,7 @@ AuTHRity ships with three distinct, 100% original virtual plants and ready-to-im
 Run the native workbench in release mode (recommended for 60 FPS plotting and fast identification):
 
 ```bash
-cargo run --release --manifest-path model_studio/Cargo.toml
+cargo run --release -p authrity-model-studio
 ```
 
 1. Click **Import CSV** and open [virtual_plant/datasets/VP_Splitter_steptest.csv](virtual_plant/datasets/VP_Splitter_steptest.csv) (or [VP_HeavyOilFractionator_steptest.csv](virtual_plant/datasets/VP_HeavyOilFractionator_steptest.csv)).
@@ -80,8 +80,8 @@ cargo run --release --manifest-path model_studio/Cargo.toml
 ## Quick Start (Full Local Live Stack)
 
 ### Prerequisites
-- Rust (1.75+)
-- Node.js (18+)
+- Rust (1.94+)
+- Node.js (20+)
 - *(Optional)* QuestDB for historical trends — set `historian.enabled = false` in [hmi/config/settings.toml](hmi/config/settings.toml) to run without QuestDB.
 
 ### 1) Configure Endpoints
@@ -113,27 +113,29 @@ Open `http://localhost:3000` (for production, place HMI behind HTTPS/TLS reverse
 
 ```bash
 # Generate a custom step-test CSV
-cargo run --release --manifest-path virtual_plant/Cargo.toml -- \
+cargo run --release -p authrity-virtual-plant -- \
   --generate-steptest splitter --hours 120 --sample-sec 15
 
 # Extract nominal AuTHRity 2.0 step_response JSON & pure-RCAS YAML
-cargo run --release --manifest-path virtual_plant/Cargo.toml -- \
-  --extract-model splitter          # add --feed-as-dv for 4-MV + 2-DV variant
-cargo run --release --manifest-path virtual_plant/Cargo.toml -- \
-  --extract-model fractionator
+cargo run --release -p authrity-virtual-plant -- --extract-model splitter     # add --feed-as-dv for 4-MV + 2-DV variant
+cargo run --release -p authrity-virtual-plant -- --extract-model fractionator
 ```
 
 ---
 
 ## Build & Test
 
+AuTHRity is structured as a single root Cargo workspace (`Cargo.toml` + unified `Cargo.lock`):
+
 ```bash
-cargo test --offline --release --manifest-path model_studio/Cargo.toml
-cargo test --offline --manifest-path apc_engine/Cargo.toml
-cargo test --offline --manifest-path controller_host/Cargo.toml
-cargo test --offline --manifest-path virtual_plant/Cargo.toml
-cargo check --offline --manifest-path opcua_server/Cargo.toml
-cargo check --offline --manifest-path hmi/Cargo.toml
+# Build all runtime services (release)
+cargo build --release -p authrity-opcua-server -p authrity-apc-engine -p authrity-hmi -p authrity-virtual-plant -p controller_host
+
+# Run the full workspace test suite (release recommended for SVD & closed-loop tests)
+cargo test --release --workspace
+
+# Build HMI frontend
+cd hmi/frontend && npm ci && npm run build
 ```
 
 Platform-specific build and packaging scripts live in `Build_scripts/`.
@@ -142,13 +144,11 @@ Platform-specific build and packaging scripts live in `Build_scripts/`.
 
 ## Documentation
 
-- [AGENTS.md](AGENTS.md) — Workspace & engineering invariants guide
 - [SYSTEM_OVERVIEW.md](SYSTEM_OVERVIEW.md) — Cross-service architecture and API surface
 - [model_studio/README.md](model_studio/README.md) · [model_studio/ARCHITECTURE_INDEX.md](model_studio/ARCHITECTURE_INDEX.md)
 - [apc_engine/APC_ENGINE_OVERVIEW.md](apc_engine/APC_ENGINE_OVERVIEW.md) · [apc_engine/DCS_ADAPTER_GUIDE.md](apc_engine/DCS_ADAPTER_GUIDE.md)
 - [virtual_plant/ROADMAP.md](virtual_plant/ROADMAP.md) · [virtual_plant/MIGRATION_NOTES.md](virtual_plant/MIGRATION_NOTES.md)
 - [hmi/ROADMAP.md](hmi/ROADMAP.md) · [controller_host/ROADMAP.md](controller_host/ROADMAP.md)
-- [roadmap/ROADMAP.md](roadmap/ROADMAP.md) · [roadmap/modelstudioroadmap.md](roadmap/modelstudioroadmap.md)
 - [CONFIGURATION_GUIDE.md](CONFIGURATION_GUIDE.md) · [hmi/QUESTDB_SETUP.md](hmi/QUESTDB_SETUP.md)
 
 ---

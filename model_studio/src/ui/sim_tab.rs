@@ -1007,22 +1007,22 @@ pub fn show_popout_viewport(
         .with_inner_size([1360.0, 860.0])
         .with_min_inner_size([720.0, 480.0]);
 
-    ctx.show_viewport_immediate(vp_id, builder, |vp_ctx, _class| {
-        if vp_ctx.input(|i| i.viewport().close_requested()) {
+    ctx.show_viewport_immediate(vp_id, builder, |vp_ui, _class| {
+        if vp_ui.ctx().input(|i| i.viewport().close_requested()) {
             state.popout_open = false;
             return;
         }
 
         let busy = state.is_busy();
 
-        egui::TopBottomPanel::top("sim_popout_top_bar")
+        egui::Panel::top("sim_popout_top_bar")
             .frame(
                 egui::Frame::new()
                     .fill(tokens.ribbon_bg)
-                    .stroke(egui::Stroke::new(1.0, tokens.border_subtle))
+                    .stroke(egui::Stroke::new(1.0_f32, tokens.border_subtle))
                     .inner_margin(egui::Margin::symmetric(12, 6)),
             )
-            .show(vp_ctx, |ui| {
+            .show(vp_ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     tokens.section_micro_label(ui, "Dynamic Trend Wall", tokens.accent_sim);
                     let now_min = (state.display.scan_index as f64) * ctrl.master.sample_time / 60.0;
@@ -1065,7 +1065,7 @@ pub fn show_popout_viewport(
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(tokens.canvas_bg).inner_margin(egui::Margin::same(10)))
-            .show(vp_ctx, |ui| {
+            .show(vp_ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("sim_popout_vscroll").show(ui, |ui| {
                     render_trend_wall_contents(ui, ctrl, state, tokens, true);
                 });
@@ -1269,24 +1269,24 @@ fn draw_mv_horizon_plot(
         crate::ui::configure_plot(
             Plot::new((link_id, "mv_plot", j))
                 .height(height)
-                .link_axis(link_id, [true, false])
+                .link_axis(egui::Id::unique(link_id), [true, false])
                 .x_axis_label("Time (min)"),
             unlock_zoom,
         )
         .show(ui, |plot_ui| {
-            plot_ui.hline(HLine::new(mv.high).color(tokens.danger.gamma_multiply(0.75)).style(LineStyle::dashed_loose()).width(1.1));
-            plot_ui.hline(HLine::new(mv.low).color(tokens.danger.gamma_multiply(0.75)).style(LineStyle::dashed_loose()).width(1.1));
-            plot_ui.vline(VLine::new(hor.now_min).color(tokens.text_muted.gamma_multiply(0.7)).width(1.1));
+            plot_ui.hline(HLine::new("", mv.high).color(tokens.danger.gamma_multiply(0.75)).style(LineStyle::dashed_loose()).width(1.1_f32));
+            plot_ui.hline(HLine::new("", mv.low).color(tokens.danger.gamma_multiply(0.75)).style(LineStyle::dashed_loose()).width(1.1_f32));
+            plot_ui.vline(VLine::new("", hor.now_min).color(tokens.text_muted.gamma_multiply(0.7)).width(1.1_f32));
             plot_ui.vline(
-                VLine::new(hor.control_horizon_end_min)
+                VLine::new("", hor.control_horizon_end_min)
                     .color(tokens.warn.gamma_multiply(0.75))
                     .style(LineStyle::dotted_dense())
-                    .width(1.2),
+                    .width(1.2_f32),
             );
-            plot_ui.line(Line::new(ss_pts).color(tokens.pink).style(LineStyle::dotted_dense()).width(1.6).name("SS Target"));
-            plot_ui.line(Line::new(plan_pts).color(tokens.ok).width(2.2).name("MV Plan (M->P)"));
+            plot_ui.line(Line::new("SS Target", ss_pts).color(tokens.pink).style(LineStyle::dotted_dense()).width(1.6_f32));
+            plot_ui.line(Line::new("MV Plan (M->P)", plan_pts).color(tokens.ok).width(2.2_f32));
             if disp.hist_time_min.len() > 1 {
-                plot_ui.line(Line::new(hist_pts).color(tokens.text_primary).width(2.0).name("Past MV"));
+                plot_ui.line(Line::new("Past MV", hist_pts).color(tokens.text_primary).width(2.0_f32));
             }
         });
     });
@@ -1326,15 +1326,15 @@ fn draw_dv_horizon_plot(
         crate::ui::configure_plot(
             Plot::new((link_id, "dv_plot", d))
                 .height(height)
-                .link_axis(link_id, [true, false])
+                .link_axis(egui::Id::unique(link_id), [true, false])
                 .x_axis_label("Time (min)"),
             unlock_zoom,
         )
         .show(ui, |plot_ui| {
-            plot_ui.vline(VLine::new(hor.now_min).color(tokens.text_muted.gamma_multiply(0.7)).width(1.1));
-            plot_ui.line(Line::new(fut_pts).color(tokens.accent_cases).style(LineStyle::dashed_dense()).width(1.6).name("DV Hold"));
+            plot_ui.vline(VLine::new("", hor.now_min).color(tokens.text_muted.gamma_multiply(0.7)).width(1.1_f32));
+            plot_ui.line(Line::new("DV Hold", fut_pts).color(tokens.accent_cases).style(LineStyle::dashed_dense()).width(1.6_f32));
             if disp.hist_time_min.len() > 1 {
-                plot_ui.line(Line::new(hist_pts).color(tokens.text_primary).width(2.0).name("Past DV"));
+                plot_ui.line(Line::new("Past DV", hist_pts).color(tokens.text_primary).width(2.0_f32));
             }
         });
     });
@@ -1404,23 +1404,23 @@ fn draw_cv_horizon_plot(
         crate::ui::configure_plot(
             Plot::new((link_id, "cv_plot", i))
                 .height(height)
-                .link_axis(link_id, [true, false])
+                .link_axis(egui::Id::unique(link_id), [true, false])
                 .x_axis_label("Time (min)"),
             unlock_zoom,
         )
         .show(ui, |plot_ui| {
             if hi_act {
-                plot_ui.hline(HLine::new(cv.high).color(tokens.danger.gamma_multiply(0.8)).style(LineStyle::dashed_loose()).width(1.1));
+                plot_ui.hline(HLine::new("", cv.high).color(tokens.danger.gamma_multiply(0.8)).style(LineStyle::dashed_loose()).width(1.1_f32));
             }
             if lo_act {
-                plot_ui.hline(HLine::new(cv.low).color(tokens.danger.gamma_multiply(0.8)).style(LineStyle::dashed_loose()).width(1.1));
+                plot_ui.hline(HLine::new("", cv.low).color(tokens.danger.gamma_multiply(0.8)).style(LineStyle::dashed_loose()).width(1.1_f32));
             }
-            plot_ui.vline(VLine::new(hor.now_min).color(tokens.text_muted.gamma_multiply(0.7)).width(1.1));
-            plot_ui.line(Line::new(ss_pts).color(tokens.pink).style(LineStyle::dotted_dense()).width(1.5).name("SS Target"));
-            plot_ui.line(Line::new(ol_pts).color(tokens.info.gamma_multiply(0.85)).style(LineStyle::dashed_dense()).width(1.7).name("Open-Loop Pred"));
-            plot_ui.line(Line::new(cl_pts).color(tokens.ok).width(2.3).name("Closed-Loop Pred"));
+            plot_ui.vline(VLine::new("", hor.now_min).color(tokens.text_muted.gamma_multiply(0.7)).width(1.1_f32));
+            plot_ui.line(Line::new("SS Target", ss_pts).color(tokens.pink).style(LineStyle::dotted_dense()).width(1.5_f32));
+            plot_ui.line(Line::new("Open-Loop Pred", ol_pts).color(tokens.info.gamma_multiply(0.85)).style(LineStyle::dashed_dense()).width(1.7_f32));
+            plot_ui.line(Line::new("Closed-Loop Pred", cl_pts).color(tokens.ok).width(2.3_f32));
             if disp.hist_time_min.len() > 1 {
-                plot_ui.line(Line::new(hist_pts).color(tokens.text_primary).width(2.0).name("Past PV"));
+                plot_ui.line(Line::new("Past PV", hist_pts).color(tokens.text_primary).width(2.0_f32));
             }
         });
     });
@@ -1440,7 +1440,7 @@ fn draw_badge(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
     let stroke = if bg == Color32::TRANSPARENT {
         egui::Stroke::NONE
     } else {
-        egui::Stroke::new(1.0, fg.gamma_multiply(0.55))
+        egui::Stroke::new(1.0_f32, fg.gamma_multiply(0.55))
     };
     egui::Frame::new()
         .fill(bg)

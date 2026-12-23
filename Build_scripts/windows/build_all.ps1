@@ -11,30 +11,19 @@ if (-not (Test-Path "apc_engine") -or -not (Test-Path "opcua_server")) {
     exit 1
 }
 
-function Build-RustProject {
-    param($Name, $Path)
-
-    Write-Host "`n--- Building $Name ---" -ForegroundColor Yellow
-    Push-Location $Path
-    try {
-        cargo build --release
-        if ($LASTEXITCODE -eq 0) {
-            Write-Host "$Name built successfully" -ForegroundColor Green
-        } else {
-            Write-Host "$Name build failed" -ForegroundColor Red
-            Pop-Location
-            exit 1
-        }
-    } finally {
-        Pop-Location
-    }
+Write-Host "`n--- Building Rust Services (Workspace) ---" -ForegroundColor Yellow
+cargo build --release `
+    -p authrity-opcua-server `
+    -p authrity-apc-engine `
+    -p authrity-hmi `
+    -p authrity-virtual-plant `
+    -p controller_host
+if ($LASTEXITCODE -eq 0) {
+    Write-Host "All Rust services built successfully" -ForegroundColor Green
+} else {
+    Write-Host "Rust workspace build failed" -ForegroundColor Red
+    exit 1
 }
-
-Build-RustProject "OPC UA Server" "opcua_server"
-Build-RustProject "DMC Engine" "apc_engine"
-Build-RustProject "HMI Backend" "hmi"
-Build-RustProject "Virtual Plant" "virtual_plant"
-Build-RustProject "Controller Host" "controller_host"
 
 Write-Host "`n--- Building HMI Frontend ---" -ForegroundColor Yellow
 Push-Location "hmi\frontend"
@@ -56,11 +45,11 @@ try {
 }
 
 Write-Host "`n=== Build Summary ===" -ForegroundColor Cyan
-Write-Host "opcua_server\target\release\authrity-opcua-server.exe" -ForegroundColor Green
-Write-Host "apc_engine\target\release\authrity-apc-engine.exe" -ForegroundColor Green
-Write-Host "hmi\target\release\authrity-hmi.exe" -ForegroundColor Green
-Write-Host "virtual_plant\target\release\authrity-virtual-plant.exe" -ForegroundColor Green
-Write-Host "controller_host\target\release\controller_host.exe" -ForegroundColor Green
+Write-Host "target\release\authrity-opcua-server.exe" -ForegroundColor Green
+Write-Host "target\release\authrity-apc-engine.exe" -ForegroundColor Green
+Write-Host "target\release\authrity-hmi.exe" -ForegroundColor Green
+Write-Host "target\release\authrity-virtual-plant.exe" -ForegroundColor Green
+Write-Host "target\release\controller_host.exe" -ForegroundColor Green
 Write-Host "hmi\frontend\dist\" -ForegroundColor Green
 
 Write-Host "`nNext steps:" -ForegroundColor Cyan

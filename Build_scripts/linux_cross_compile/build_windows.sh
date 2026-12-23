@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Cross-compile AuTHRity binaries for Windows from Linux.
-# Output binaries end up under each service target/x86_64-pc-windows-gnu/release/.
+# Output binaries end up under target/x86_64-pc-windows-gnu/release/.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -25,27 +25,13 @@ cd "$REPO_ROOT"
 echo "==> Ensuring Rust Windows target is installed"
 rustup target add "$TARGET"
 
-echo "==> Building Rust services for $TARGET"
-(
-    cd opcua_server
-    cargo build --release --target "$TARGET"
-)
-(
-    cd apc_engine
-    cargo build --release --target "$TARGET"
-)
-(
-    cd hmi
-    cargo build --release --target "$TARGET"
-)
-(
-    cd virtual_plant
-    cargo build --release --target "$TARGET"
-)
-(
-    cd controller_host
-    cargo build --release --target "$TARGET"
-)
+echo "==> Building Rust services for $TARGET (Workspace)"
+cargo build --release --target "$TARGET" \
+    -p authrity-opcua-server \
+    -p authrity-apc-engine \
+    -p authrity-hmi \
+    -p authrity-virtual-plant \
+    -p controller_host
 
 echo "==> Building HMI frontend assets"
 (

@@ -348,14 +348,13 @@ impl ThemeTokens {
         visuals.window_fill = self.card_bg;
         visuals.extreme_bg_color = self.input_bg;
         visuals.faint_bg_color = self.card_header_bg;
-        visuals.code_bg_color = self.input_bg;
         visuals.override_text_color = Some(self.text_primary);
         visuals.hyperlink_color = self.accent_primary;
         visuals.warn_fg_color = self.warn;
         visuals.error_fg_color = self.danger;
 
         visuals.window_corner_radius = r_md;
-        visuals.window_stroke = Stroke::new(1.0, self.border_strong);
+        visuals.window_stroke = Stroke::new(1.0_f32, self.border_strong);
         visuals.window_shadow = Shadow::NONE;
         visuals.popup_shadow = Shadow::NONE;
         visuals.menu_corner_radius = r_sm;
@@ -363,46 +362,46 @@ impl ThemeTokens {
         visuals.selection.bg_fill = self
             .accent_primary
             .gamma_multiply(if self.is_dark { 0.30 } else { 0.20 });
-        visuals.selection.stroke = Stroke::new(1.0, self.accent_primary);
+        visuals.selection.stroke = Stroke::new(1.0_f32, self.accent_primary);
 
         // Non-interactive surfaces (labels, separators, frames)
         visuals.widgets.noninteractive.bg_fill = self.card_bg;
         visuals.widgets.noninteractive.weak_bg_fill = self.card_bg;
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.border_subtle);
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, self.text_secondary);
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, self.border_subtle);
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, self.text_secondary);
         visuals.widgets.noninteractive.corner_radius = r_sm;
 
         // Inactive controls (buttons, inputs, drag values)
         visuals.widgets.inactive.bg_fill = self.card_header_bg;
         visuals.widgets.inactive.weak_bg_fill = self.card_header_bg;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, self.border_subtle);
-        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, self.text_primary);
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, self.border_subtle);
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, self.text_primary);
         visuals.widgets.inactive.corner_radius = r_sm;
 
         // Hovered controls
         visuals.widgets.hovered.bg_fill = self.hover_bg;
         visuals.widgets.hovered.weak_bg_fill = self.hover_bg;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, self.border_strong);
-        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, self.text_primary);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, self.border_strong);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, self.text_primary);
         visuals.widgets.hovered.corner_radius = r_sm;
         visuals.widgets.hovered.expansion = 0.0;
 
         // Active / pressed controls
         visuals.widgets.active.bg_fill = self.active_bg;
         visuals.widgets.active.weak_bg_fill = self.active_bg;
-        visuals.widgets.active.bg_stroke = Stroke::new(1.0, self.accent_primary);
-        visuals.widgets.active.fg_stroke = Stroke::new(1.0, self.text_primary);
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, self.accent_primary);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, self.text_primary);
         visuals.widgets.active.corner_radius = r_sm;
         visuals.widgets.active.expansion = 0.0;
 
         // Open ComboBox / Menu
         visuals.widgets.open.bg_fill = self.active_bg;
         visuals.widgets.open.weak_bg_fill = self.active_bg;
-        visuals.widgets.open.bg_stroke = Stroke::new(1.0, self.accent_primary);
-        visuals.widgets.open.fg_stroke = Stroke::new(1.0, self.text_primary);
+        visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, self.accent_primary);
+        visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, self.text_primary);
         visuals.widgets.open.corner_radius = r_sm;
 
-        let mut style = (*ctx.style()).clone();
+        let mut style = (*ctx.global_style()).clone();
         style.visuals = visuals;
         style.text_styles.insert(TextStyle::Body, FontId::proportional(13.0));
         style.text_styles.insert(TextStyle::Button, FontId::proportional(12.5));
@@ -415,14 +414,14 @@ impl ThemeTokens {
         style.spacing.indent = 14.0;
         style.spacing.interact_size.y = 22.0;
         style.spacing.combo_height = 240.0;
-        ctx.set_style(style);
+        ctx.set_global_style(style);
     }
 
     /// Standard opaque surface card with 1px hairline border.
     pub fn card_frame(&self) -> Frame {
         Frame::new()
             .fill(self.card_bg)
-            .stroke(Stroke::new(1.0, self.border_subtle))
+            .stroke(Stroke::new(1.0_f32, self.border_subtle))
             .corner_radius(CornerRadius::same(self.radius_md))
             .inner_margin(Margin::symmetric(12, 9))
     }
@@ -447,7 +446,7 @@ impl ThemeTokens {
     pub fn subcard_frame(&self) -> Frame {
         Frame::new()
             .fill(self.card_header_bg)
-            .stroke(Stroke::new(1.0, self.border_subtle))
+            .stroke(Stroke::new(1.0_f32, self.border_subtle))
             .corner_radius(CornerRadius::same(self.radius_sm))
             .inner_margin(Margin::symmetric(9, 6))
     }
@@ -477,7 +476,7 @@ impl ThemeTokens {
                 .color(self.text_on_accent),
         )
         .fill(accent)
-        .stroke(Stroke::new(1.0, accent))
+        .stroke(Stroke::new(1.0_f32, accent))
         .corner_radius(CornerRadius::same(self.radius_sm));
         ui.add(btn)
     }
@@ -512,7 +511,7 @@ impl ThemeTokens {
             ui.painter().rect_stroke(
                 rect,
                 CornerRadius::same(self.radius_sm),
-                Stroke::new(1.0, accent),
+                Stroke::new(1.0_f32, accent),
                 egui::StrokeKind::Inside,
             );
             let icon_r = egui::Rect::from_center_size(
@@ -548,7 +547,7 @@ impl ThemeTokens {
         };
         let btn = egui::Button::new(RichText::new(label).size(12.5).color(text_col))
             .fill(fill)
-            .stroke(Stroke::new(1.0, border))
+            .stroke(Stroke::new(1.0_f32, border))
             .corner_radius(CornerRadius::same(self.radius_sm));
         let resp = ui.add(btn);
         if resp.clicked() {
@@ -599,7 +598,7 @@ impl ThemeTokens {
             ui.painter().rect_stroke(
                 rect,
                 CornerRadius::same(self.radius_sm),
-                Stroke::new(1.0, if resp.hovered() && !*selected { self.border_strong } else { border }),
+                Stroke::new(1.0_f32, if resp.hovered() && !*selected { self.border_strong } else { border }),
                 egui::StrokeKind::Inside,
             );
             let icon_r = egui::Rect::from_center_size(
@@ -649,7 +648,7 @@ impl ThemeTokens {
             ui.painter().rect_stroke(
                 rect,
                 CornerRadius::same(self.radius_sm),
-                Stroke::new(1.0, border),
+                Stroke::new(1.0_f32, border),
                 egui::StrokeKind::Inside,
             );
             let galley = ui
@@ -684,7 +683,7 @@ impl ThemeTokens {
             ui.painter().rect_stroke(
                 rect,
                 CornerRadius::same(self.radius_sm),
-                Stroke::new(1.0, border),
+                Stroke::new(1.0_f32, border),
                 egui::StrokeKind::Inside,
             );
             let icon_r = egui::Rect::from_center_size(rect.center(), egui::vec2(12.5, 12.5));
@@ -821,7 +820,7 @@ impl ThemeTokens {
                         egui::pos2(gx, full_rect.top()),
                         egui::pos2(gx, full_rect.bottom()),
                     ],
-                    Stroke::new(1.0, guide_col),
+                    Stroke::new(1.0_f32, guide_col),
                 );
             }
 
@@ -990,7 +989,7 @@ impl ThemeTokens {
                         egui::pos2(gx, full_rect.top()),
                         egui::pos2(gx, full_rect.bottom()),
                     ],
-                    Stroke::new(1.0, guide_col),
+                    Stroke::new(1.0_f32, guide_col),
                 );
             }
 
@@ -1002,7 +1001,7 @@ impl ThemeTokens {
             } else {
                 self.text_muted
             };
-            let chev_stroke = Stroke::new(1.35, chev_col);
+            let chev_stroke = Stroke::new(1.35_f32, chev_col);
             if expanded {
                 ui.painter().line_segment(
                     [egui::pos2(chev_cx - 3.0, chev_cy - 1.5), egui::pos2(chev_cx, chev_cy + 2.0)],
@@ -1125,7 +1124,7 @@ impl ThemeTokens {
                         egui::pos2(gx, full_rect.top()),
                         egui::pos2(gx, full_rect.bottom()),
                     ],
-                    Stroke::new(1.0, guide_col),
+                    Stroke::new(1.0_f32, guide_col),
                 );
             }
 
@@ -1143,20 +1142,20 @@ impl ThemeTokens {
                         egui::pos2(cb_rect.left() + 2.5, cb_rect.center().y),
                         egui::pos2(cb_rect.center().x - 0.5, cb_rect.bottom() - 2.5),
                     ],
-                    Stroke::new(1.6, self.text_on_accent),
+                    Stroke::new(1.6_f32, self.text_on_accent),
                 );
                 ui.painter().line_segment(
                     [
                         egui::pos2(cb_rect.center().x - 0.5, cb_rect.bottom() - 2.5),
                         egui::pos2(cb_rect.right() - 2.0, cb_rect.top() + 2.5),
                     ],
-                    Stroke::new(1.6, self.text_on_accent),
+                    Stroke::new(1.6_f32, self.text_on_accent),
                 );
             } else {
                 ui.painter().rect_stroke(
                     cb_rect,
                     CornerRadius::same(2),
-                    Stroke::new(1.0, self.border_strong),
+                    Stroke::new(1.0_f32, self.border_strong),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -1272,7 +1271,7 @@ impl ThemeTokens {
         );
         Frame::new()
             .fill(self.card_header_bg)
-            .stroke(Stroke::new(1.0, self.border_subtle))
+            .stroke(Stroke::new(1.0_f32, self.border_subtle))
             .corner_radius(CornerRadius::same(self.radius_sm))
             .inner_margin(Margin::symmetric(7, 2))
             .show(ui, |ui| {

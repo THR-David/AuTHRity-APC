@@ -794,8 +794,8 @@ pub fn show(
                 // --- DISTRIBUTED MODE: Stacked synchronized subplots (one Y-axis per vector) ---
                 let n_sub = plotted_indices.len();
                 let sub_h = (state.plot_height / (n_sub as f32)).clamp(140.0, 440.0);
-                let link_id = egui::Id::new(("ds_dist_x", ds_idx));
-                let sub_x_mem_id = egui::Id::new(("ds_dist_sub_prev_x", ds_idx));
+                let link_id = egui::Id::unique(("ds_dist_x", ds_idx));
+                let sub_x_mem_id = egui::Id::unique(("ds_dist_sub_prev_x", ds_idx));
                 let mut sub_prev_map: HashMap<usize, (f64, f64)> = ui
                     .ctx()
                     .data_mut(|d| d.get_temp::<HashMap<usize, (f64, f64)>>(sub_x_mem_id).unwrap_or_default());
@@ -847,13 +847,17 @@ pub fn show(
                         .label_formatter({
                             let vname = v.name.clone();
                             let units = v.units.clone();
-                            move |_name: &str, pt: &PlotPoint| {
+                            move |hover: &egui_plot::HoverPosition<'_>| {
+                                let pt = match hover {
+                                    egui_plot::HoverPosition::NearDataPoint { position, .. } => position,
+                                    egui_plot::HoverPosition::Elsewhere { position } => position,
+                                };
                                 let t_str = format_axis_time(epoch0, pt.x, true);
-                                if units.is_empty() {
+                                Some(if units.is_empty() {
                                     format!("{}\n{}\ny = {:.4}", vname, t_str, pt.y)
                                 } else {
                                     format!("{}\n{}\ny = {:.4} {}", vname, t_str, pt.y, units)
-                                }
+                                })
                             }
                         });
                     if is_last {
@@ -899,16 +903,16 @@ pub fn show(
                             let raw_pts: PlotPoints =
                                 decimate_window_min_max(&ds.timestamps_sec, &v.raw_values, vis_x, 2200).into();
                             plot_ui.line(
-                                Line::new(raw_pts)
+                                Line::new("", raw_pts)
                                     .color(col.gamma_multiply(0.45))
                                     .style(LineStyle::dotted_dense())
-                                    .width(1.4),
+                                    .width(1.4_f32),
                             );
                         }
 
                         let pts: PlotPoints =
                             decimate_window_min_max(&ds.timestamps_sec, &v.values, vis_x, 2600).into();
-                        plot_ui.line(Line::new(pts).color(col).width(2.0));
+                        plot_ui.line(Line::new("", pts).color(col).width(2.0_f32));
 
                         let cur_bounds = plot_ui.plot_bounds();
                         if state.unlock_x_zoom && !did_reset_x {
@@ -987,18 +991,22 @@ pub fn show(
                         let span = (range.end() - range.start()).abs();
                         format_axis_time(epoch0, mark.value, span < 1800.0)
                     })
-                    .label_formatter(move |name: &str, pt: &PlotPoint| {
+                    .label_formatter(move |hover: &egui_plot::HoverPosition<'_>| {
+                        let (name, pt) = match hover {
+                            egui_plot::HoverPosition::NearDataPoint { plot_name, position, .. } => (*plot_name, position),
+                            egui_plot::HoverPosition::Elsewhere { position } => ("", position),
+                        };
                         let t_str = format_axis_time(epoch0, pt.x, true);
                         let y_lbl = if is_overlay {
                             format!("{:.1}%", pt.y)
                         } else {
                             format!("{:.4}", pt.y)
                         };
-                        if name.is_empty() {
+                        Some(if name.is_empty() {
                             format!("{}\ny = {}", t_str, y_lbl)
                         } else {
                             format!("{}\n{}\ny = {}", name, t_str, y_lbl)
-                        }
+                        })
                     });
                 if is_overlay {
                     plot = plot.y_axis_label("Normalized Range (%)");
@@ -1062,11 +1070,10 @@ pub fn show(
                                 let raw_pts: PlotPoints =
                                     decimate_window_min_max(&ds.timestamps_sec, &norm_raw, vis_x, 2200).into();
                                 plot_ui.line(
-                                    Line::new(raw_pts)
+                                    Line::new(format!("{} (raw)", v.name), raw_pts)
                                         .color(col.gamma_multiply(0.45))
                                         .style(LineStyle::dotted_dense())
-                                        .width(1.4)
-                                        .name(format!("{} (raw)", v.name)),
+                                        .width(1.4_f32),
                                 );
                             }
                             let pts: PlotPoints =
@@ -1076,7 +1083,7 @@ pub fn show(
                             } else {
                                 format!("{} [{:.2}..{:.2} {}]", v.name, st.min, st.max, v.units)
                             };
-                            plot_ui.line(Line::new(pts).color(col).width(2.0).name(legend_lbl));
+                            plot_ui.line(Line::new(legend_lbl, pts).color(col).width(2.0_f32));
                         } else {
                             if state.show_raw_underlay
                                 && has_active_interp
@@ -1085,17 +1092,16 @@ pub fn show(
                                 let raw_pts: PlotPoints =
                                     decimate_window_min_max(&ds.timestamps_sec, &v.raw_values, vis_x, 2200).into();
                                 plot_ui.line(
-                                    Line::new(raw_pts)
+                                    Line::new(format!("{} (raw)", v.name), raw_pts)
                                         .color(col.gamma_multiply(0.45))
                                         .style(LineStyle::dotted_dense())
-                                        .width(1.4)
-                                        .name(format!("{} (raw)", v.name)),
+                                        .width(1.4_f32),
                                 );
                             }
 
                             let pts: PlotPoints =
                                 decimate_window_min_max(&ds.timestamps_sec, &v.values, vis_x, 2600).into();
-                            plot_ui.line(Line::new(pts).color(col).width(2.0).name(&v.name));
+                            plot_ui.line(Line::new(&v.name, pts).color(col).width(2.0_f32));
                         }
                     }
 
@@ -1151,7 +1157,7 @@ pub fn show(
             let cy = handle_rect.center().y;
             ui.painter().line_segment(
                 [egui::pos2(cx - 28.0, cy), egui::pos2(cx + 28.0, cy)],
-                Stroke::new(2.0, grip_col),
+                Stroke::new(2.0_f32, grip_col),
             );
         });
 
@@ -1358,7 +1364,7 @@ pub fn show(
                             let is_g = sl.is_global();
                             if ui.selectable_label(is_g, "Global (All Vectors)").clicked() {
                                 sl.vector_names.clear();
-                                ui.close_menu();
+                                ui.close();
                             }
                             if !plotted_vec_names.is_empty()
                                 && ui
@@ -1366,7 +1372,7 @@ pub fn show(
                                     .clicked()
                             {
                                 sl.vector_names = plotted_vec_names.clone();
-                                ui.close_menu();
+                                ui.close();
                             }
                             ui.separator();
                             egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
@@ -1442,7 +1448,7 @@ fn show_calculated_vector_modal(
     };
 
     egui::Window::new(title)
-        .id(egui::Id::new("calculated_vector_modal"))
+        .id(egui::Id::unique("calculated_vector_modal"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
@@ -1703,24 +1709,25 @@ fn draw_timeframe_overlays(
             [g1, shade_y_max],
             [g0, shade_y_max],
         ]);
-        plot_ui.polygon(Polygon::new(poly).fill_color(gutter_fill).stroke(Stroke::NONE));
+        plot_ui.polygon(Polygon::new("", poly).fill_color(gutter_fill).stroke(Stroke::NONE));
     }
     plot_ui.vline(
-        VLine::new(0.0)
+        VLine::new("", 0.0)
             .color(tokens.border_strong)
             .style(LineStyle::dashed_dense())
-            .width(1.4),
+            .width(1.4_f32),
     );
     plot_ui.vline(
-        VLine::new(dur_sec)
+        VLine::new("", dur_sec)
             .color(tokens.border_strong)
             .style(LineStyle::dashed_dense())
-            .width(1.4),
+            .width(1.4_f32),
     );
     // Bottom-aligned START / END labels so they never collide with the top-right legend
     let label_y = shade_y_min + (shade_y_max - shade_y_min) * 0.04;
     plot_ui.text(
         PlotText::new(
+            "",
             PlotPoint::new(0.0, label_y),
             RichText::new(" START").size(10.0).strong().color(tokens.text_muted),
         )
@@ -1728,6 +1735,7 @@ fn draw_timeframe_overlays(
     );
     plot_ui.text(
         PlotText::new(
+            "",
             PlotPoint::new(dur_sec, label_y),
             RichText::new("END ").size(10.0).strong().color(tokens.text_muted),
         )
@@ -1768,7 +1776,7 @@ fn draw_timeframe_overlays(
             [sl.end_sec, shade_y_max],
             [sl.start_sec, shade_y_max],
         ]);
-        let mut p = Polygon::new(poly).fill_color(fill).stroke(Stroke::new(1.1, border));
+        let mut p = Polygon::new("", poly).fill_color(fill).stroke(Stroke::new(1.1_f32, border));
         if !is_global {
             p = p.style(LineStyle::dashed_dense());
         }
@@ -1794,14 +1802,14 @@ fn draw_timeframe_overlays(
             [ed.start_sec, shade_y_max],
         ]);
         plot_ui.polygon(
-            Polygon::new(poly)
+            Polygon::new("", poly)
                 .fill_color(Color32::from_rgba_unmultiplied(
                     tokens.teal.r(),
                     tokens.teal.g(),
                     tokens.teal.b(),
                     48,
                 ))
-                .stroke(Stroke::new(1.4, tokens.teal))
+                .stroke(Stroke::new(1.4_f32, tokens.teal))
                 .style(LineStyle::dashed_dense()),
         );
     }
@@ -1815,20 +1823,20 @@ fn draw_timeframe_overlays(
             [a, shade_y_max],
         ]);
         plot_ui.polygon(
-            Polygon::new(poly)
+            Polygon::new("", poly)
                 .fill_color(Color32::from_rgba_unmultiplied(
                     tokens.warn.r(),
                     tokens.warn.g(),
                     tokens.warn.b(),
                     56,
                 ))
-                .stroke(Stroke::new(1.5, tokens.warn)),
+                .stroke(Stroke::new(1.5_f32, tokens.warn)),
         );
     }
 
     if let Some(s) = state.mark_draft_start {
         plot_ui.vline(
-            VLine::new(s)
+            VLine::new("", s)
                 .color(tokens.warn)
                 .style(LineStyle::dashed_dense()),
         );

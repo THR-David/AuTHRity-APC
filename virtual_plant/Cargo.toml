@@ -1,18 +1,18 @@
 [package]
 name = "authrity-virtual-plant"
 version = "0.1.0"
-edition = "2021"
-license = "Apache-2.0"
+edition.workspace = true
+license.workspace = true
 
 [dependencies]
-async-opcua = { version = "0.17", features = ["client"] }
-tokio = { version = "1", features = ["full"] }
-anyhow = "1.0"
-env_logger = "0.10"
-log = "0.4"
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.149"
-toml = "0.9.11"
+async-opcua = { workspace = true, features = ["client"] }
+tokio.workspace = true
+anyhow.workspace = true
+env_logger.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 authrity-apc-engine = { path = "../apc_engine" }

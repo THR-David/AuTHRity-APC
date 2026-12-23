@@ -49,8 +49,8 @@ copy_dir() {
 }
 
 echo -e "${CYAN}Copying Controller Host...${NC}"
-copy_file "controller_host/target/release/controller_host"             "$OUT/controller_host/controller_host"
-copy_file "apc_engine/target/release/authrity-apc-engine"              "$OUT/controller_host/authrity-apc-engine"
+copy_file "target/release/controller_host"                             "$OUT/controller_host/controller_host"
+copy_file "target/release/authrity-apc-engine"                         "$OUT/controller_host/authrity-apc-engine"
 copy_dir  "apc_engine/pki"                                             "$OUT/controller_host/pki"
 mkdir -p "$OUT/controller_host/config"
 copy_file "controller_host/config/opc_client.env"                      "$OUT/controller_host/config/opc_client.env"
@@ -59,7 +59,7 @@ chmod +x "$OUT/controller_host/authrity-apc-engine" 2>/dev/null || true
 echo -e "${GREEN}  Done${NC}"
 
 echo -e "${CYAN}Copying HMI...${NC}"
-copy_file "hmi/target/release/authrity-hmi"                            "$OUT/hmi/authrity-hmi"
+copy_file "target/release/authrity-hmi"                                "$OUT/hmi/authrity-hmi"
 copy_dir  "hmi/config"                                                 "$OUT/hmi/config"
 copy_dir  "hmi/pki"                                                    "$OUT/hmi/pki"
 if [ -d "hmi/frontend/dist" ]; then
@@ -73,7 +73,7 @@ chmod +x "$OUT/hmi/authrity-hmi" 2>/dev/null || true
 echo -e "${GREEN}  Done${NC}"
 
 echo -e "${CYAN}Copying OPC UA Server...${NC}"
-copy_file "opcua_server/target/release/authrity-opcua-server"          "$OUT/opcua_server/authrity-opcua-server"
+copy_file "target/release/authrity-opcua-server"                       "$OUT/opcua_server/authrity-opcua-server"
 copy_dir  "opcua_server/config"                                        "$OUT/opcua_server/config"
 copy_dir  "opcua_server/models"                                        "$OUT/opcua_server/models"
 copy_dir  "opcua_server/users"                                         "$OUT/opcua_server/users"
@@ -82,7 +82,7 @@ chmod +x "$OUT/opcua_server/authrity-opcua-server" 2>/dev/null || true
 echo -e "${GREEN}  Done${NC}"
 
 echo -e "${CYAN}Copying Virtual Plant...${NC}"
-copy_file "virtual_plant/target/release/authrity-virtual-plant"        "$OUT/virtual_plant/authrity-virtual-plant"
+copy_file "target/release/authrity-virtual-plant"                      "$OUT/virtual_plant/authrity-virtual-plant"
 copy_dir  "virtual_plant/config"                                       "$OUT/virtual_plant/config"
 copy_dir  "virtual_plant/pki"                                          "$OUT/virtual_plant/pki"
 chmod +x "$OUT/virtual_plant/authrity-virtual-plant" 2>/dev/null || true

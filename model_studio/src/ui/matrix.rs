@@ -383,11 +383,11 @@ pub fn show(
                             };
                             ui.label(RichText::new(sub).size(10.0).color(tokens.text_muted));
                         });
-                        ui.interact(col_resp.response.rect, ui.id().with(("cv_hdr_ctx", cv_i)), egui::Sense::click())
+                        ui.interact(col_resp.response.rect, ui.scope_id().with(("cv_hdr_ctx", cv_i)), egui::Sense::click())
                             .context_menu(|ui| {
                                 if ui.button(format!("Remove CV '{}' from Master", cv.name)).clicked() {
                                     pending_action = Some(CellAction::RemoveCv(cv_i));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             });
                     }
@@ -407,12 +407,12 @@ pub fn show(
                             };
                             ui.label(RichText::new(sub).size(10.0).color(tokens.text_muted));
                         });
-                        ui.interact(row_resp.response.rect, ui.id().with(("in_hdr_ctx", r.is_dv, r.idx)), egui::Sense::click())
+                        ui.interact(row_resp.response.rect, ui.scope_id().with(("in_hdr_ctx", r.is_dv, r.idx)), egui::Sense::click())
                             .context_menu(|ui| {
                                 let role = if r.is_dv { "DV" } else { "MV" };
                                 if ui.button(format!("Remove {} '{}' from Master", role, r.name)).clicked() {
                                     pending_action = Some(CellAction::RemoveInput(r.idx, r.is_dv));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             });
 
@@ -469,7 +469,7 @@ pub fn show(
                                 };
                                 egui::Frame::new()
                                     .fill(fill)
-                                    .stroke(Stroke::new(1.0, border))
+                                    .stroke(Stroke::new(1.0_f32, border))
                                     .corner_radius(CornerRadius::same(tokens.radius_sm))
                                     .inner_margin(egui::Margin::same(2))
                                     .show(ui, |ui| {
@@ -599,7 +599,7 @@ pub fn show(
 
                                 let frame_resp = egui::Frame::new()
                                     .fill(tokens.card_header_bg)
-                                    .stroke(Stroke::new(if is_selected { 1.5 } else { 1.0 }, border_col))
+                                    .stroke(Stroke::new(if is_selected { 1.5 } else { 1.0_f32 }, border_col))
                                     .corner_radius(CornerRadius::same(tokens.radius_sm))
                                     .inner_margin(egui::Margin::same(2))
                                     .show(ui, |ui| {
@@ -617,38 +617,36 @@ pub fn show(
                                             let grid_col = tokens.border_subtle.gamma_multiply(0.55);
                                             for frac in [0.25_f64, 0.50, 0.75] {
                                                 plot_ui.vline(
-                                                    egui_plot::VLine::new(t_span * frac)
+                                                    egui_plot::VLine::new("", t_span * frac)
                                                         .color(grid_col)
-                                                        .width(0.8),
+                                                        .width(0.8_f32),
                                                 );
                                             }
                                             for y_frac in [-0.5_f64, 0.5] {
                                                 plot_ui.hline(
-                                                    HLine::new(y_lim * y_frac)
+                                                    HLine::new("", y_lim * y_frac)
                                                         .color(grid_col)
-                                                        .width(0.8),
+                                                        .width(0.8_f32),
                                                 );
                                             }
                                             plot_ui.hline(
-                                                HLine::new(0.0)
+                                                HLine::new("", 0.0)
                                                     .color(tokens.border_strong.gamma_multiply(0.65))
                                                     .style(LineStyle::dotted_dense())
-                                                    .width(1.0),
+                                                    .width(1.0_f32),
                                             );
                                             if let Some(rpts) = ref_overlay_pts {
                                                 plot_ui.line(
-                                                    Line::new(rpts)
+                                                    Line::new("Reference", rpts)
                                                         .color(tokens.warn.gamma_multiply(0.85))
                                                         .style(LineStyle::dashed_dense())
-                                                        .width(1.5)
-                                                        .name("Reference"),
+                                                        .width(1.5_f32),
                                                 );
                                             }
                                             plot_ui.line(
-                                                Line::new(pts)
+                                                Line::new(format!("{}<-{}", ctrl.master.cvs[cv_i].name, r.name), pts)
                                                     .color(line_col)
-                                                    .width(2.0)
-                                                    .name(format!("{}<-{}", ctrl.master.cvs[cv_i].name, r.name)),
+                                                    .width(2.0_f32),
                                             );
                                             plot_ui.set_plot_bounds(PlotBounds::from_min_max(
                                                 [0.0, -y_lim],
@@ -773,7 +771,7 @@ pub fn show(
                             // Attach right-click context menu & hover tooltip to the entire cell rect!
                             let mut cell_interact = ui.interact(
                                 cell_frame_resp.response.rect,
-                                ui.id().with(("master_cell_ctx", r.is_dv, cv_i, r.idx)),
+                                ui.scope_id().with(("master_cell_ctx", r.is_dv, cv_i, r.idx)),
                                 egui::Sense::click(),
                             );
                             if let Some(hover) = cell_hover_opt {
@@ -795,21 +793,21 @@ pub fn show(
                                 ui.separator();
                                 if ui.button("Curve Workbench...").clicked() {
                                     pending_action = Some(CellAction::OpenWorkbench(cv_i, r.idx, r.is_dv));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 let lock_lbl = if is_locked { "Unlock Curve" } else { "Lock Curve (Protect from Promote)" };
                                 if ui.button(lock_lbl).clicked() {
                                     pending_action = Some(CellAction::ToggleLock(cv_i, r.idx, r.is_dv));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 ui.separator();
                                 if ui.button("Copy Curve").clicked() {
                                     pending_action = Some(CellAction::Copy(cv_i, r.idx, r.is_dv));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui.add_enabled(has_clipboard, egui::Button::new("Paste Curve")).clicked() {
                                     pending_action = Some(CellAction::Paste(cv_i, r.idx, r.is_dv));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 ui.separator();
                                 if ui
@@ -817,11 +815,11 @@ pub fn show(
                                     .clicked()
                                 {
                                     pending_action = Some(CellAction::ResetToBase(cv_i, r.idx, r.is_dv));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui.button("Zero / Clear Cell").clicked() {
                                     pending_action = Some(CellAction::ZeroCell(cv_i, r.idx, r.is_dv));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             });
                         }
@@ -1139,7 +1137,7 @@ fn show_properties_modal(
     let mut sort_cvs_rank = false;
 
     egui::Window::new(format!("Model Properties — {}", ctrl.master.name))
-        .id(egui::Id::new("master_model_properties_modal"))
+        .id(egui::Id::unique("master_model_properties_modal"))
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
@@ -1550,22 +1548,20 @@ fn show_curve_workbench_modal(
             )
             .show(ui, |plot_ui| {
                 plot_ui.hline(
-                    HLine::new(0.0)
+                    HLine::new("", 0.0)
                         .color(Color32::from_rgba_unmultiplied(150, 160, 180, 90))
                         .style(LineStyle::dotted_dense()),
                 );
                 plot_ui.line(
-                    Line::new(base_pts)
+                    Line::new("Promoted Base", base_pts)
                         .color(tokens.text_muted)
                         .style(LineStyle::dashed_loose())
-                        .width(1.6)
-                        .name("Promoted Base"),
+                        .width(1.6_f32),
                 );
                 plot_ui.line(
-                    Line::new(eff_pts)
+                    Line::new("Modified Curve", eff_pts)
                         .color(tokens.accent_primary)
-                        .width(2.5)
-                        .name("Modified Curve"),
+                        .width(2.5_f32),
                 );
             });
 
@@ -2017,7 +2013,7 @@ fn show_rga_workbench(
                                 } else if prob >= 1 {
                                     (1.0, tokens.warn.gamma_multiply(0.75))
                                 } else {
-                                    (1.0, tokens.border_subtle)
+                                    (1.0_f32, tokens.border_subtle)
                                 };
 
                                 egui::Frame::new()

@@ -1,21 +1,21 @@
 [package]
 name = "controller_host"
 version = "0.1.0"
-edition = "2021"
-license = "Apache-2.0"
+edition.workspace = true
+license.workspace = true
 
 [dependencies]
-tokio = { version = "1.0", features = ["full"] }
-axum = { version = "0.7", features = ["multipart"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-clap = { version = "4.0", features = ["derive", "env"] }
+tokio.workspace = true
+axum = { workspace = true, features = ["multipart"] }
+tower-http = { workspace = true, features = ["cors", "trace", "fs"] }
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap = { workspace = true, features = ["derive", "env"] }
 uuid = { version = "1.6", features = ["v4", "serde"] }
-anyhow = "1.0"
+anyhow.workspace = true
 # For process management
 tokio-process-stream = "0.1"
-futures = "0.3"
-chrono = { version = "0.4.43", features = ["serde"] }
+futures.workspace = true
+chrono = { workspace = true, features = ["serde"] }
