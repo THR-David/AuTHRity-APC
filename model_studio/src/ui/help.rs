@@ -10,12 +10,15 @@ use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HelpTopic {
+    MasterRga,
+    ConvolutedCase,
     ConfigMetadataWatchdog,
     ConfigHorizonsTuning,
     ConfigMvs,
     ConfigDvs,
     ConfigCvs,
     OptObjectives,
+    OptLpCostCalc,
     OptPriorityLadder,
     OptSteadyStateSim,
     SimControlsAndTrends,
@@ -207,6 +210,7 @@ pub fn show_popup_if_open(ctx: &egui::Context, tokens: &ThemeTokens) {
 
 fn workspace_siblings(topic: HelpTopic) -> &'static [(HelpTopic, &'static str)] {
     match topic {
+        HelpTopic::MasterRga | HelpTopic::ConvolutedCase => &[],
         HelpTopic::ConfigMetadataWatchdog
         | HelpTopic::ConfigHorizonsTuning
         | HelpTopic::ConfigMvs
@@ -219,9 +223,11 @@ fn workspace_siblings(topic: HelpTopic) -> &'static [(HelpTopic, &'static str)] 
             (HelpTopic::ConfigCvs, "CVs"),
         ],
         HelpTopic::OptObjectives
+        | HelpTopic::OptLpCostCalc
         | HelpTopic::OptPriorityLadder
         | HelpTopic::OptSteadyStateSim => &[
             (HelpTopic::OptObjectives, "Objectives"),
+            (HelpTopic::OptLpCostCalc, "LP Cost Calc"),
             (HelpTopic::OptPriorityLadder, "Priority Ladder"),
             (HelpTopic::OptSteadyStateSim, "SS Simulator"),
         ],
@@ -235,6 +241,92 @@ fn workspace_siblings(topic: HelpTopic) -> &'static [(HelpTopic, &'static str)] 
 
 fn topic_spec(topic: HelpTopic) -> TopicSpec {
     match topic {
+        HelpTopic::ConvolutedCase => TopicSpec {
+            title: "Convoluted Models (Cascade & Linear Synthesis)",
+            subtitle: "Synthesize step-response curves from existing Master or Case curves without re-running plant step tests.",
+            workspace: "CASES",
+            sections: &[
+                HelpSection {
+                    heading: "Synthesis Operations",
+                    params: &[
+                        ParamDoc {
+                            name: "Convolve (A -> B * B -> C)",
+                            summary: "Discrete cascade convolution S_AC[k] = scale * Σ ΔS_AB[j] · S_BC[k − j]. Combines an upstream step curve (Input A -> Intermediate B) with a downstream curve (Intermediate B -> Output C). Steady-state gains multiply (K_AC = scale · K_AB · K_BC) and deadtimes add (θ_AC = θ_AB + θ_BC).",
+                            tip: Some("Use Quick Cascade Chain to synthesize all MVs -> Intermediate B -> Output C in one click. Leave Scale = 1.0 unless B has different engineering units between the two curves."),
+                        },
+                        ParamDoc {
+                            name: "Linear Combine (a·S1 + b·S2)",
+                            summary: "Pointwise weighted sum or difference of two step curves: S_out[k] = a·S1[k] + b·S2[k]. Useful for differential outputs (e.g. ΔT = 1·S_top − 1·S_btm), mass balances, or blending two candidate models (0.5·S1 + 0.5·S2).",
+                            tip: Some("Set b = 0 (or leave Source B blank) to create a pure scaled copy of Source A."),
+                        },
+                    ],
+                },
+                HelpSection {
+                    heading: "Validation & Promotion",
+                    params: &[
+                        ParamDoc {
+                            name: "Validation Dataset & Predict Tab",
+                            summary: "Selecting a Dataset lets Synthesize simulate the convoluted curves on real plant data (applying dataset Exclude/Include slices) and display R², RMSE, and time-series overlay in the Predict tab before promoting.",
+                            tip: None,
+                        },
+                        ParamDoc {
+                            name: "Promote -> Master",
+                            summary: "Commits the synthesized curve into the Master Model as a normal step-response curve (auto-resampled to Master Ts/P, respecting cell locks, with provenance logged in the cell). Zero extra runtime complexity in apc_engine.",
+                            tip: None,
+                        },
+                    ],
+                },
+            ],
+        },
+
+        HelpTopic::MasterRga => TopicSpec {
+            title: "RGA Gain Matrix & Conditioning Workbench",
+            subtitle: "Visual 2×2 collinearity hotspot map, interactive gain sandbox, and physical move sanity check.",
+            workspace: "MASTER MODEL",
+            sections: &[
+                HelpSection {
+                    heading: "Reading the Visual Gain Matrix",
+                    params: &[
+                        ParamDoc {
+                            name: "RGA Tolerance (default 7.0)",
+                            summary: "Maximum acceptable |RGA| across every connected 2×2 (MV1, MV2) × (CV1, CV2) sub-matrix. Any 2×2 pair where |λ11| or |1 − λ11| exceeds Tolerance is flagged as a collinearity violation.",
+                            tip: Some("7.0–10.0 is a practical industrial threshold; pairs above 15–20 are very sensitive to small gain-ratio errors."),
+                        },
+                        ParamDoc {
+                            name: "Problem Heat-Map & 'N prob' Badges",
+                            summary: "Cells are shaded amber or red according to how many violating 2×2 pairs they participate in. Click a cell's 'N prob' badge to filter the violations list to just the pairs involving that gain.",
+                            tip: Some("Start with the darkest red cell (highest problem count) — nudging one noisy gain often resolves multiple 2×2 violations at once."),
+                        },
+                        ParamDoc {
+                            name: "Sandbox Gain Tweaks & %Δ Gain",
+                            summary: "Typing a new gain directly inside the Gain Matrix tests conditioning live without modifying your Master Model yet. The %Δ badge tracks percentage change from the current Master gain (turns amber above ±15%).",
+                            tip: Some("Keep gain adjustments small and physically justified (typically within ±10–15% of identification uncertainty). Clicking 'Apply Tweaks to Master' appends a non-destructive GainScale op in Curve Workbench so your base curves remain untouched."),
+                        },
+                        ParamDoc {
+                            name: "Exclude Integrating (Ramp) CVs",
+                            summary: "Excludes integrating level CVs from steady-state 2×2 quality RGA sweeps (recommended, since levels represent mass balance rather than steady-state self-regulating gains).",
+                            tip: None,
+                        },
+                    ],
+                },
+                HelpSection {
+                    heading: "2×2 Inspector & Physical Move Sanity Check",
+                    params: &[
+                        ParamDoc {
+                            name: "Gain Ratios & Determinant (ad − bc)",
+                            summary: "A 2×2 block blows up when K11/K12 ≈ K21/K22 (both MVs push the two CVs in nearly the same ratio, making det ≈ 0). Flipping the sign of det flips the required MV move directions!",
+                            tip: None,
+                        },
+                        ParamDoc {
+                            name: "Physical Move Test",
+                            summary: "Solves the exact 2×2 inverse Δu = G⁻¹·[Δy1, 0] to move CV1 by +10% of its span while holding CV2 constant. Huge opposing MV moves (many times Typical Move) visually prove why a collinear pair will make DMC fight itself.",
+                            tip: None,
+                        },
+                    ],
+                },
+            ],
+        },
+
         HelpTopic::ConfigMetadataWatchdog => TopicSpec {
             title: "Model Metadata & Watchdog Health",
             subtitle: "Controller identity and automatic online safety interlocks.",
@@ -450,11 +542,6 @@ fn topic_spec(topic: HelpTopic) -> TopicSpec {
                             tip: Some("Set Dyn ECE tighter on fast safety/quality limits and looser on noisy valves or slow non-critical indicators."),
                         },
                         ParamDoc {
-                            name: "LP Cost",
-                            summary: "Optional steady-state economic value per unit CV ($/EU). Negative pushes the CV toward High (maximize), positive pushes toward Low (minimize), and 0 keeps it purely zone/setpoint constrained.",
-                            tip: Some("Usually leave CV LP Cost at 0 and place economics on MVs unless a CV itself directly represents product giveaway or throughput."),
-                        },
-                        ParamDoc {
                             name: "LL / Low / High / HH",
                             summary: "Engineering bounds (LL, HH) and active operator limits (Low, High). Setting Low < High creates a Zone (free inside the band, constrained outside); setting Low == High creates a Setpoint CV.",
                             tip: Some("Prefer Zones over tight Setpoints wherever possible — extra degrees of freedom let Stage 1 optimize energy and throughput."),
@@ -471,7 +558,7 @@ fn topic_spec(topic: HelpTopic) -> TopicSpec {
                         },
                         ParamDoc {
                             name: "Observer (Output Step / Input Kalman / Ramp Kalman)",
-                            summary: "Chooses how prediction error e(k) updates the open-loop prediction. Output Step (classic DMC3 default) adds a flat bias; Input Kalman (2-state DARE Kalman filter) infers unmeasured upstream load steps and curves predictions ahead of process lag; Ramp Kalman tracks persistent unmeasured drifts with bounded steady-state projection.",
+                            summary: "Chooses how prediction error e(k) updates the open-loop prediction. Output Step (classic default) adds a flat bias; Input Kalman (2-state DARE Kalman filter) infers unmeasured upstream load steps and curves predictions ahead of process lag; Ramp Kalman tracks persistent unmeasured drifts with bounded steady-state projection.",
                             tip: Some("Keep fast pressures, valves, and temperatures on Output Step; try Input Kalman on slow quality CVs hit by unmeasured feed upsets."),
                         },
                         ParamDoc {
@@ -529,7 +616,7 @@ fn topic_spec(topic: HelpTopic) -> TopicSpec {
                     params: &[
                         ParamDoc {
                             name: "Opt Type (Min Cost / Min Move / Target)",
-                            summary: "Defines the Stage-1 steady-state goal for each MV once CV constraints are met. Min Cost optimizes linear LP Cost; Min Move minimizes steady-state movement (Δu_ss²); Target tracks an explicit Ideal Target (DMC3 Ideal Resting Value).",
+                            summary: "Defines the Stage-1 steady-state goal for each MV once CV constraints are met. Min Cost optimizes linear LP Cost; Min Move minimizes steady-state movement (Δu_ss²); Target tracks an explicit Ideal Target (Ideal Resting Value).",
                             tip: None,
                         },
                         ParamDoc {
@@ -550,13 +637,18 @@ fn topic_spec(topic: HelpTopic) -> TopicSpec {
                     ],
                 },
                 HelpSection {
-                    heading: "CV Economics & Integrating Flags",
+                    heading: "LP Cost Calculator (Direct + Priced CV Projection)",
                     params: &[
                         ParamDoc {
-                            name: "CV LP Cost",
-                            summary: "Optional economic cost directly on a CV (< 0 maximizes CV, > 0 minimizes CV, 0 = pure constraint). Combines with MV LP Costs in the Stage-1 economic objective.",
-                            tip: None,
+                            name: "LP Cost Calculator...",
+                            summary: "Opens the economic projection modal to compute MV LP Costs from Direct MV Costs plus Priced CV streams (utilities/products) using live Master Model gains: Total MV LP Cost = Direct MV Cost + Σ (Gain × Scale × CV Cost).",
+                            tip: Some("All steady-state economics live strictly on MVs so there is one clean source of truth and zero double-counting."),
                         },
+                    ],
+                },
+                HelpSection {
+                    heading: "CV Integrating & Ramp Balance",
+                    params: &[
                         ParamDoc {
                             name: "Integrating & Ramp Max Imb",
                             summary: "Flags integrating (ramp) CVs so Stage 1 solves for zero net tail ramp slope (mass/energy balance) instead of a fixed steady-state level, capped by Ramp Max Imb when correcting out-of-band levels.",
@@ -565,6 +657,42 @@ fn topic_spec(topic: HelpTopic) -> TopicSpec {
                     ],
                 },
             ],
+        },
+
+        HelpTopic::OptLpCostCalc => TopicSpec {
+            title: "LP Cost Calculator",
+            subtitle: "Project utility and product stream economics from CVs onto MVs using live Master Model gains.",
+            workspace: "OPTIMIZATION",
+            sections: &[HelpSection {
+                heading: "Building & Applying the Economic Table",
+                params: &[
+                    ParamDoc {
+                        name: "Add Priced CV",
+                        summary: "Select any CV that represents a utility consumption or product stream (e.g. fuel/steam valve, power kW, bottoms/overhead flow). Its steady-state gains from every MV are pulled automatically from your Master Model.",
+                        tip: Some("Only add CVs that have a real monetary cost or product value — pure quality/safety limits do not need LP costs."),
+                    },
+                    ParamDoc {
+                        name: "Cost (+) / Value (−)",
+                        summary: "Monetary cost or value per engineering unit of that CV stream. Positive (+) means a cost to minimize (e.g. steam, fuel gas, power); Negative (−) means a valuable product to maximize.",
+                        tip: Some("Use consistent currency/time units across all streams (e.g. $/bph or $/ton). Only relative ratios matter for the LP optimum."),
+                    },
+                    ParamDoc {
+                        name: "Gain Scale (default 1.0)",
+                        summary: "Optional unit-conversion factor multiplied by the Master Model gain before pricing. Use 1.0 when the CV is already measured in the same flow/energy units as its price; use a conversion factor (e.g. 0.5) when a CV is a valve %OP representing flow.",
+                        tip: Some("Check the CV's engineering units shown under its column name — '%' usually signals a conversion factor is needed, while flow units like 'bph' or 't/h' normally stay at 1.0."),
+                    },
+                    ParamDoc {
+                        name: "Direct Cost (MV Column)",
+                        summary: "Monetary cost (+) or product value (−) directly per unit of an MV (e.g. a priced feed flow or direct product draw SP). Leave at 0 for MVs like temperature or pressure whose economic impact comes purely through the CVs.",
+                        tip: None,
+                    },
+                    ParamDoc {
+                        name: "Total LP Cost",
+                        summary: "Computed automatically as Direct MV Cost + Σ (Model Gain × Gain Scale × CV Cost/Value). Clicking 'Apply to MVs & Close' writes these totals into each MV's LP Cost and switches non-zero MVs to Min Cost mode.",
+                        tip: None,
+                    },
+                ],
+            }],
         },
 
         HelpTopic::OptPriorityLadder => TopicSpec {

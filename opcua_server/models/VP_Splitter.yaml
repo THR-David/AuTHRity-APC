@@ -1,0 +1,1994 @@
+# Auto-generated AuTHRity 2.0 Pure-RCAS OPC UA Node Map for VP_Splitter
+nodes:
+  - nodeId: "VP_Splitter:ControlNodes"
+    nodeClass: Object
+    browseName: "VP_Splitter System"
+    displayName: "VP_Splitter System"
+    description: "VP_Splitter Controller System & Diagnostics"
+
+  - nodeId: "VP_Splitter:OperatingMode"
+    nodeClass: Variable
+    browseName: "OperatingMode"
+    displayName: "OperatingMode"
+    dataType: Int32
+    initialValue: 0
+
+  - nodeId: "VP_Splitter:Heartbeat"
+    nodeClass: Variable
+    browseName: "Heartbeat"
+    displayName: "Heartbeat"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "VP_Splitter:SolverStatus"
+    nodeClass: Variable
+    browseName: "SolverStatus"
+    displayName: "SolverStatus"
+    dataType: Int32
+    initialValue: 0
+
+  - nodeId: "VP_Splitter:ExecutionTimeMs"
+    nodeClass: Variable
+    browseName: "ExecutionTimeMs"
+    displayName: "ExecutionTimeMs"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "VP_Splitter:NextRun"
+    nodeClass: Variable
+    browseName: "NextRun"
+    displayName: "NextRun"
+    dataType: Double
+    initialValue: 20.0
+
+  - nodeId: "VP_Splitter:PredictionHorizon"
+    nodeClass: Variable
+    browseName: "PredictionHorizon"
+    displayName: "PredictionHorizon"
+    dataType: Int32
+    initialValue: 360
+
+  - nodeId: "VP_Splitter:ControlHorizon"
+    nodeClass: Variable
+    browseName: "ControlHorizon"
+    displayName: "ControlHorizon"
+    dataType: Int32
+    initialValue: 20
+
+  - nodeId: "VP_Splitter:SampleTime"
+    nodeClass: Variable
+    browseName: "SampleTime"
+    displayName: "SampleTime"
+    dataType: Double
+    initialValue: 20.0
+
+  - nodeId: "VP_Splitter:ObjectiveFunction"
+    nodeClass: Variable
+    browseName: "ObjectiveFunction"
+    displayName: "ObjectiveFunction"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "VP_Splitter:SaveConfiguration"
+    nodeClass: Variable
+    browseName: "SaveConfiguration"
+    displayName: "SaveConfiguration"
+    dataType: Boolean
+    initialValue: false
+
+  - nodeId: "VP_Splitter:ConfigurationStatus"
+    nodeClass: Variable
+    browseName: "ConfigurationStatus"
+    displayName: "ConfigurationStatus"
+    dataType: String
+    initialValue: "Ready"
+
+  - nodeId: "VP_Splitter:Robustness"
+    nodeClass: Variable
+    browseName: "Robustness"
+    displayName: "Robustness"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "VP_Splitter:ControllerStatus"
+    nodeClass: Variable
+    browseName: "ControllerStatus"
+    displayName: "ControllerStatus"
+    dataType: String
+    initialValue: "Off"
+
+  - nodeId: "VP_Splitter:WhyOff"
+    nodeClass: Variable
+    browseName: "WhyOff"
+    displayName: "WhyOff"
+    dataType: String
+    initialValue: "OK"
+
+  - nodeId: "VP_Splitter:LastRunTime"
+    nodeClass: Variable
+    browseName: "LastRunTime"
+    displayName: "LastRunTime"
+    dataType: String
+    initialValue: ""
+
+  - nodeId: "VP_Splitter:Feasible"
+    nodeClass: Variable
+    browseName: "Feasible"
+    displayName: "Feasible"
+    dataType: Boolean
+    initialValue: true
+
+  - nodeId: "VP_Splitter:ActiveConstraints"
+    nodeClass: Variable
+    browseName: "ActiveConstraints"
+    displayName: "ActiveConstraints"
+    dataType: Int32
+    initialValue: 0
+
+  - nodeId: "VP_Splitter:FeedComp"
+    nodeClass: Variable
+    browseName: "FeedComp"
+    displayName: "FeedComp"
+    dataType: Double
+    initialValue: 0.5000
+
+  - nodeId: "VP_Splitter:DisturbanceEnable"
+    nodeClass: Variable
+    browseName: "DisturbanceEnable"
+    displayName: "DisturbanceEnable"
+    dataType: Boolean
+    initialValue: false
+
+  - nodeId: "AI_TOP_C4"
+    nodeClass: Object
+    browseName: "AI_TOP_C4"
+    displayName: "AI_TOP_C4"
+    description: "Overhead C4 Impurity (mol%)"
+
+  - nodeId: "AI_TOP_C4:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 1.999
+
+  - nodeId: "AI_TOP_C4:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "AI_TOP_C4:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 1.999
+
+  - nodeId: "AI_TOP_C4:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "AI_TOP_C4:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "AI_TOP_C4:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: 0.00
+
+  - nodeId: "AI_TOP_C4:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: 0.00
+
+  - nodeId: "AI_TOP_C4:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 3.20
+
+  - nodeId: "AI_TOP_C4:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 5.00
+
+  - nodeId: "AI_TOP_C4:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 30
+
+  - nodeId: "AI_TOP_C4:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 9999
+
+  - nodeId: "AI_TOP_C4:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 0.250
+
+  - nodeId: "AI_TOP_C4:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "AI_TOP_C4:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 0.200
+
+  - nodeId: "AI_TOP_C4:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "AI_TOP_C4:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.20
+
+  - nodeId: "AI_BTM_C3"
+    nodeClass: Object
+    browseName: "AI_BTM_C3"
+    displayName: "AI_BTM_C3"
+    description: "Bottoms C3 Impurity (mol%)"
+
+  - nodeId: "AI_BTM_C3:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 1.999
+
+  - nodeId: "AI_BTM_C3:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "AI_BTM_C3:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 1.999
+
+  - nodeId: "AI_BTM_C3:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "AI_BTM_C3:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "AI_BTM_C3:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: 0.00
+
+  - nodeId: "AI_BTM_C3:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: 0.00
+
+  - nodeId: "AI_BTM_C3:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 3.20
+
+  - nodeId: "AI_BTM_C3:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 5.00
+
+  - nodeId: "AI_BTM_C3:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 30
+
+  - nodeId: "AI_BTM_C3:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 9999
+
+  - nodeId: "AI_BTM_C3:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 0.250
+
+  - nodeId: "AI_BTM_C3:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "AI_BTM_C3:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 0.200
+
+  - nodeId: "AI_BTM_C3:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "AI_BTM_C3:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.20
+
+  - nodeId: "TI_TOP_PV"
+    nodeClass: Object
+    browseName: "TI_TOP_PV"
+    displayName: "TI_TOP_PV"
+    description: "Rectifying Sensitive Tray Temp (degC)"
+
+  - nodeId: "TI_TOP_PV:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 52.231
+
+  - nodeId: "TI_TOP_PV:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "TI_TOP_PV:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 52.231
+
+  - nodeId: "TI_TOP_PV:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TI_TOP_PV:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "TI_TOP_PV:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: 30.00
+
+  - nodeId: "TI_TOP_PV:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: 35.00
+
+  - nodeId: "TI_TOP_PV:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 62.00
+
+  - nodeId: "TI_TOP_PV:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 70.00
+
+  - nodeId: "TI_TOP_PV:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 50
+
+  - nodeId: "TI_TOP_PV:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 50
+
+  - nodeId: "TI_TOP_PV:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 2.000
+
+  - nodeId: "TI_TOP_PV:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 2.000
+
+  - nodeId: "TI_TOP_PV:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 3.000
+
+  - nodeId: "TI_TOP_PV:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 3.000
+
+  - nodeId: "TI_TOP_PV:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.35
+
+  - nodeId: "TI_STRIP_PV"
+    nodeClass: Object
+    browseName: "TI_STRIP_PV"
+    displayName: "TI_STRIP_PV"
+    description: "Stripping Sensitive Tray Temp (degC)"
+
+  - nodeId: "TI_STRIP_PV:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 91.171
+
+  - nodeId: "TI_STRIP_PV:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "TI_STRIP_PV:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 91.171
+
+  - nodeId: "TI_STRIP_PV:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TI_STRIP_PV:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "TI_STRIP_PV:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: 70.00
+
+  - nodeId: "TI_STRIP_PV:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: 75.00
+
+  - nodeId: "TI_STRIP_PV:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 108.00
+
+  - nodeId: "TI_STRIP_PV:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 115.00
+
+  - nodeId: "TI_STRIP_PV:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 50
+
+  - nodeId: "TI_STRIP_PV:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 50
+
+  - nodeId: "TI_STRIP_PV:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 2.000
+
+  - nodeId: "TI_STRIP_PV:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 2.000
+
+  - nodeId: "TI_STRIP_PV:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 3.000
+
+  - nodeId: "TI_STRIP_PV:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 3.000
+
+  - nodeId: "TI_STRIP_PV:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.35
+
+  - nodeId: "LI_DRUM_PV"
+    nodeClass: Object
+    browseName: "LI_DRUM_PV"
+    displayName: "LI_DRUM_PV"
+    description: "Reflux Drum Level (%)"
+
+  - nodeId: "LI_DRUM_PV:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 50.000
+
+  - nodeId: "LI_DRUM_PV:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "LI_DRUM_PV:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 50.000
+
+  - nodeId: "LI_DRUM_PV:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "LI_DRUM_PV:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "LI_DRUM_PV:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: 15.00
+
+  - nodeId: "LI_DRUM_PV:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: 30.00
+
+  - nodeId: "LI_DRUM_PV:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 70.00
+
+  - nodeId: "LI_DRUM_PV:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 85.00
+
+  - nodeId: "LI_DRUM_PV:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 5
+
+  - nodeId: "LI_DRUM_PV:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 5
+
+  - nodeId: "LI_DRUM_PV:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 2.000
+
+  - nodeId: "LI_DRUM_PV:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 2.000
+
+  - nodeId: "LI_DRUM_PV:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 3.000
+
+  - nodeId: "LI_DRUM_PV:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 3.000
+
+  - nodeId: "LI_DRUM_PV:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.40
+
+  - nodeId: "DP_COL_PV"
+    nodeClass: Object
+    browseName: "DP_COL_PV"
+    displayName: "DP_COL_PV"
+    description: "Column Differential Pressure (kPa)"
+
+  - nodeId: "DP_COL_PV:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 24.000
+
+  - nodeId: "DP_COL_PV:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "DP_COL_PV:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 24.000
+
+  - nodeId: "DP_COL_PV:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "DP_COL_PV:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "DP_COL_PV:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: 2.00
+
+  - nodeId: "DP_COL_PV:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: 5.00
+
+  - nodeId: "DP_COL_PV:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 32.00
+
+  - nodeId: "DP_COL_PV:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 36.00
+
+  - nodeId: "DP_COL_PV:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 15
+
+  - nodeId: "DP_COL_PV:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 9999
+
+  - nodeId: "DP_COL_PV:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 1.000
+
+  - nodeId: "DP_COL_PV:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "DP_COL_PV:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 1.500
+
+  - nodeId: "DP_COL_PV:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "DP_COL_PV:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.35
+
+  - nodeId: "PC_TOP_OP"
+    nodeClass: Object
+    browseName: "PC_TOP_OP"
+    displayName: "PC_TOP_OP"
+    description: "Condenser Pressure Valve OP (%)"
+
+  - nodeId: "PC_TOP_OP:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 52.107
+
+  - nodeId: "PC_TOP_OP:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "PC_TOP_OP:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 52.107
+
+  - nodeId: "PC_TOP_OP:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "PC_TOP_OP:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "PC_TOP_OP:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: 5.00
+
+  - nodeId: "PC_TOP_OP:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: 15.00
+
+  - nodeId: "PC_TOP_OP:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 85.00
+
+  - nodeId: "PC_TOP_OP:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 95.00
+
+  - nodeId: "PC_TOP_OP:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 10
+
+  - nodeId: "PC_TOP_OP:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 10
+
+  - nodeId: "PC_TOP_OP:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 5.000
+
+  - nodeId: "PC_TOP_OP:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 5.000
+
+  - nodeId: "PC_TOP_OP:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 8.000
+
+  - nodeId: "PC_TOP_OP:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 8.000
+
+  - nodeId: "PC_TOP_OP:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.45
+
+  - nodeId: "FC_REBOIL_OP"
+    nodeClass: Object
+    browseName: "FC_REBOIL_OP"
+    displayName: "FC_REBOIL_OP"
+    description: "Reboiler Steam Valve OP (%)"
+
+  - nodeId: "FC_REBOIL_OP:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 55.000
+
+  - nodeId: "FC_REBOIL_OP:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "FC_REBOIL_OP:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 55.000
+
+  - nodeId: "FC_REBOIL_OP:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_REBOIL_OP:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "FC_REBOIL_OP:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: 5.00
+
+  - nodeId: "FC_REBOIL_OP:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: 15.00
+
+  - nodeId: "FC_REBOIL_OP:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 90.00
+
+  - nodeId: "FC_REBOIL_OP:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 95.00
+
+  - nodeId: "FC_REBOIL_OP:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 10
+
+  - nodeId: "FC_REBOIL_OP:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 10
+
+  - nodeId: "FC_REBOIL_OP:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 5.000
+
+  - nodeId: "FC_REBOIL_OP:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 5.000
+
+  - nodeId: "FC_REBOIL_OP:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 8.000
+
+  - nodeId: "FC_REBOIL_OP:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 8.000
+
+  - nodeId: "FC_REBOIL_OP:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.45
+
+  - nodeId: "FC_REFLUX_OP"
+    nodeClass: Object
+    browseName: "FC_REFLUX_OP"
+    displayName: "FC_REFLUX_OP"
+    description: "Reflux Flow Valve OP (%)"
+
+  - nodeId: "FC_REFLUX_OP:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 52.000
+
+  - nodeId: "FC_REFLUX_OP:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "FC_REFLUX_OP:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 52.000
+
+  - nodeId: "FC_REFLUX_OP:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_REFLUX_OP:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "FC_REFLUX_OP:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: 5.00
+
+  - nodeId: "FC_REFLUX_OP:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: 15.00
+
+  - nodeId: "FC_REFLUX_OP:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 90.00
+
+  - nodeId: "FC_REFLUX_OP:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 95.00
+
+  - nodeId: "FC_REFLUX_OP:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 10
+
+  - nodeId: "FC_REFLUX_OP:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 10
+
+  - nodeId: "FC_REFLUX_OP:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 5.000
+
+  - nodeId: "FC_REFLUX_OP:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 5.000
+
+  - nodeId: "FC_REFLUX_OP:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 8.000
+
+  - nodeId: "FC_REFLUX_OP:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 8.000
+
+  - nodeId: "FC_REFLUX_OP:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.45
+
+  - nodeId: "FC_REFLUX_SP"
+    nodeClass: Object
+    browseName: "FC_REFLUX_SP"
+    displayName: "FC_REFLUX_SP"
+    description: "Column Reflux Flow SP (t/h)"
+
+  - nodeId: "FC_REFLUX_SP:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 125.000
+
+  - nodeId: "FC_REFLUX_SP:SP"
+    nodeClass: Variable
+    browseName: "SP"
+    displayName: "SP"
+    dataType: Double
+    initialValue: 125.000
+
+  - nodeId: "FC_REFLUX_SP:SP_Target"
+    nodeClass: Variable
+    browseName: "SP_Target"
+    displayName: "SP_Target"
+    dataType: Double
+    initialValue: 125.000
+
+  - nodeId: "FC_REFLUX_SP:OP"
+    nodeClass: Variable
+    browseName: "OP"
+    displayName: "OP"
+    dataType: Double
+    initialValue: 50.0
+
+  - nodeId: "FC_REFLUX_SP:Mode"
+    nodeClass: Variable
+    browseName: "Mode"
+    displayName: "Mode"
+    dataType: Int32
+    initialValue: 3
+
+  - nodeId: "FC_REFLUX_SP:WhyOff"
+    nodeClass: Variable
+    browseName: "WhyOff"
+    displayName: "WhyOff"
+    dataType: String
+    initialValue: "OK"
+
+  - nodeId: "FC_REFLUX_SP:FuturePlan"
+    nodeClass: Variable
+    browseName: "FuturePlan"
+    displayName: "FuturePlan"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "FC_REFLUX_SP:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 125.000
+
+  - nodeId: "FC_REFLUX_SP:LastMove"
+    nodeClass: Variable
+    browseName: "LastMove"
+    displayName: "LastMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_REFLUX_SP:Target"
+    nodeClass: Variable
+    browseName: "Target"
+    displayName: "Target"
+    dataType: Double
+    initialValue: 125.000
+
+  - nodeId: "FC_REFLUX_SP:Weight"
+    nodeClass: Variable
+    browseName: "Weight"
+    displayName: "Weight"
+    dataType: Double
+    initialValue: 5.000
+
+  - nodeId: "FC_REFLUX_SP:LpCost"
+    nodeClass: Variable
+    browseName: "LpCost"
+    displayName: "LpCost"
+    dataType: Double
+    initialValue: 0.000
+
+  - nodeId: "FC_REFLUX_SP:MaxUp"
+    nodeClass: Variable
+    browseName: "MaxUp"
+    displayName: "MaxUp"
+    dataType: Double
+    initialValue: 0.800
+
+  - nodeId: "FC_REFLUX_SP:MaxDn"
+    nodeClass: Variable
+    browseName: "MaxDn"
+    displayName: "MaxDn"
+    dataType: Double
+    initialValue: 0.800
+
+  - nodeId: "FC_REFLUX_SP:MaxSsMove"
+    nodeClass: Variable
+    browseName: "MaxSsMove"
+    displayName: "MaxSsMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_REFLUX_SP:MinMove"
+    nodeClass: Variable
+    browseName: "MinMove"
+    displayName: "MinMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_REFLUX_SP:PvSpTol"
+    nodeClass: Variable
+    browseName: "PvSpTol"
+    displayName: "PvSpTol"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_REFLUX_SP:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: 70.00
+
+  - nodeId: "FC_REFLUX_SP:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: 80.00
+
+  - nodeId: "FC_REFLUX_SP:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 175.00
+
+  - nodeId: "FC_REFLUX_SP:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 190.00
+
+  - nodeId: "FC_REBOIL_SP"
+    nodeClass: Object
+    browseName: "FC_REBOIL_SP"
+    displayName: "FC_REBOIL_SP"
+    description: "Reboiler Boilup Duty SP (t/h)"
+
+  - nodeId: "FC_REBOIL_SP:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 175.000
+
+  - nodeId: "FC_REBOIL_SP:SP"
+    nodeClass: Variable
+    browseName: "SP"
+    displayName: "SP"
+    dataType: Double
+    initialValue: 175.000
+
+  - nodeId: "FC_REBOIL_SP:SP_Target"
+    nodeClass: Variable
+    browseName: "SP_Target"
+    displayName: "SP_Target"
+    dataType: Double
+    initialValue: 175.000
+
+  - nodeId: "FC_REBOIL_SP:OP"
+    nodeClass: Variable
+    browseName: "OP"
+    displayName: "OP"
+    dataType: Double
+    initialValue: 50.0
+
+  - nodeId: "FC_REBOIL_SP:Mode"
+    nodeClass: Variable
+    browseName: "Mode"
+    displayName: "Mode"
+    dataType: Int32
+    initialValue: 3
+
+  - nodeId: "FC_REBOIL_SP:WhyOff"
+    nodeClass: Variable
+    browseName: "WhyOff"
+    displayName: "WhyOff"
+    dataType: String
+    initialValue: "OK"
+
+  - nodeId: "FC_REBOIL_SP:FuturePlan"
+    nodeClass: Variable
+    browseName: "FuturePlan"
+    displayName: "FuturePlan"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "FC_REBOIL_SP:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 175.000
+
+  - nodeId: "FC_REBOIL_SP:LastMove"
+    nodeClass: Variable
+    browseName: "LastMove"
+    displayName: "LastMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_REBOIL_SP:Target"
+    nodeClass: Variable
+    browseName: "Target"
+    displayName: "Target"
+    dataType: Double
+    initialValue: 175.000
+
+  - nodeId: "FC_REBOIL_SP:Weight"
+    nodeClass: Variable
+    browseName: "Weight"
+    displayName: "Weight"
+    dataType: Double
+    initialValue: 6.000
+
+  - nodeId: "FC_REBOIL_SP:LpCost"
+    nodeClass: Variable
+    browseName: "LpCost"
+    displayName: "LpCost"
+    dataType: Double
+    initialValue: 10.000
+
+  - nodeId: "FC_REBOIL_SP:MaxUp"
+    nodeClass: Variable
+    browseName: "MaxUp"
+    displayName: "MaxUp"
+    dataType: Double
+    initialValue: 0.800
+
+  - nodeId: "FC_REBOIL_SP:MaxDn"
+    nodeClass: Variable
+    browseName: "MaxDn"
+    displayName: "MaxDn"
+    dataType: Double
+    initialValue: 0.800
+
+  - nodeId: "FC_REBOIL_SP:MaxSsMove"
+    nodeClass: Variable
+    browseName: "MaxSsMove"
+    displayName: "MaxSsMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_REBOIL_SP:MinMove"
+    nodeClass: Variable
+    browseName: "MinMove"
+    displayName: "MinMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_REBOIL_SP:PvSpTol"
+    nodeClass: Variable
+    browseName: "PvSpTol"
+    displayName: "PvSpTol"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_REBOIL_SP:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: 110.00
+
+  - nodeId: "FC_REBOIL_SP:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: 125.00
+
+  - nodeId: "FC_REBOIL_SP:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 225.00
+
+  - nodeId: "FC_REBOIL_SP:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 240.00
+
+  - nodeId: "PC_TOP_SP"
+    nodeClass: Object
+    browseName: "PC_TOP_SP"
+    displayName: "PC_TOP_SP"
+    description: "Column Overhead Pressure SP (barg)"
+
+  - nodeId: "PC_TOP_SP:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 14.000
+
+  - nodeId: "PC_TOP_SP:SP"
+    nodeClass: Variable
+    browseName: "SP"
+    displayName: "SP"
+    dataType: Double
+    initialValue: 14.000
+
+  - nodeId: "PC_TOP_SP:SP_Target"
+    nodeClass: Variable
+    browseName: "SP_Target"
+    displayName: "SP_Target"
+    dataType: Double
+    initialValue: 14.000
+
+  - nodeId: "PC_TOP_SP:OP"
+    nodeClass: Variable
+    browseName: "OP"
+    displayName: "OP"
+    dataType: Double
+    initialValue: 50.0
+
+  - nodeId: "PC_TOP_SP:Mode"
+    nodeClass: Variable
+    browseName: "Mode"
+    displayName: "Mode"
+    dataType: Int32
+    initialValue: 3
+
+  - nodeId: "PC_TOP_SP:WhyOff"
+    nodeClass: Variable
+    browseName: "WhyOff"
+    displayName: "WhyOff"
+    dataType: String
+    initialValue: "OK"
+
+  - nodeId: "PC_TOP_SP:FuturePlan"
+    nodeClass: Variable
+    browseName: "FuturePlan"
+    displayName: "FuturePlan"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "PC_TOP_SP:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 14.000
+
+  - nodeId: "PC_TOP_SP:LastMove"
+    nodeClass: Variable
+    browseName: "LastMove"
+    displayName: "LastMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "PC_TOP_SP:Target"
+    nodeClass: Variable
+    browseName: "Target"
+    displayName: "Target"
+    dataType: Double
+    initialValue: 14.000
+
+  - nodeId: "PC_TOP_SP:Weight"
+    nodeClass: Variable
+    browseName: "Weight"
+    displayName: "Weight"
+    dataType: Double
+    initialValue: 7.000
+
+  - nodeId: "PC_TOP_SP:LpCost"
+    nodeClass: Variable
+    browseName: "LpCost"
+    displayName: "LpCost"
+    dataType: Double
+    initialValue: 0.000
+
+  - nodeId: "PC_TOP_SP:MaxUp"
+    nodeClass: Variable
+    browseName: "MaxUp"
+    displayName: "MaxUp"
+    dataType: Double
+    initialValue: 0.080
+
+  - nodeId: "PC_TOP_SP:MaxDn"
+    nodeClass: Variable
+    browseName: "MaxDn"
+    displayName: "MaxDn"
+    dataType: Double
+    initialValue: 0.080
+
+  - nodeId: "PC_TOP_SP:MaxSsMove"
+    nodeClass: Variable
+    browseName: "MaxSsMove"
+    displayName: "MaxSsMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "PC_TOP_SP:MinMove"
+    nodeClass: Variable
+    browseName: "MinMove"
+    displayName: "MinMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "PC_TOP_SP:PvSpTol"
+    nodeClass: Variable
+    browseName: "PvSpTol"
+    displayName: "PvSpTol"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "PC_TOP_SP:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: 9.50
+
+  - nodeId: "PC_TOP_SP:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: 10.50
+
+  - nodeId: "PC_TOP_SP:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 17.50
+
+  - nodeId: "PC_TOP_SP:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 19.00
+
+  - nodeId: "FC_DIST_SP"
+    nodeClass: Object
+    browseName: "FC_DIST_SP"
+    displayName: "FC_DIST_SP"
+    description: "Overhead Distillate Draw SP (t/h)"
+
+  - nodeId: "FC_DIST_SP:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 50.000
+
+  - nodeId: "FC_DIST_SP:SP"
+    nodeClass: Variable
+    browseName: "SP"
+    displayName: "SP"
+    dataType: Double
+    initialValue: 50.000
+
+  - nodeId: "FC_DIST_SP:SP_Target"
+    nodeClass: Variable
+    browseName: "SP_Target"
+    displayName: "SP_Target"
+    dataType: Double
+    initialValue: 50.000
+
+  - nodeId: "FC_DIST_SP:OP"
+    nodeClass: Variable
+    browseName: "OP"
+    displayName: "OP"
+    dataType: Double
+    initialValue: 50.0
+
+  - nodeId: "FC_DIST_SP:Mode"
+    nodeClass: Variable
+    browseName: "Mode"
+    displayName: "Mode"
+    dataType: Int32
+    initialValue: 3
+
+  - nodeId: "FC_DIST_SP:WhyOff"
+    nodeClass: Variable
+    browseName: "WhyOff"
+    displayName: "WhyOff"
+    dataType: String
+    initialValue: "OK"
+
+  - nodeId: "FC_DIST_SP:FuturePlan"
+    nodeClass: Variable
+    browseName: "FuturePlan"
+    displayName: "FuturePlan"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "FC_DIST_SP:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 50.000
+
+  - nodeId: "FC_DIST_SP:LastMove"
+    nodeClass: Variable
+    browseName: "LastMove"
+    displayName: "LastMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_DIST_SP:Target"
+    nodeClass: Variable
+    browseName: "Target"
+    displayName: "Target"
+    dataType: Double
+    initialValue: 50.000
+
+  - nodeId: "FC_DIST_SP:Weight"
+    nodeClass: Variable
+    browseName: "Weight"
+    displayName: "Weight"
+    dataType: Double
+    initialValue: 3.000
+
+  - nodeId: "FC_DIST_SP:LpCost"
+    nodeClass: Variable
+    browseName: "LpCost"
+    displayName: "LpCost"
+    dataType: Double
+    initialValue: -2.000
+
+  - nodeId: "FC_DIST_SP:MaxUp"
+    nodeClass: Variable
+    browseName: "MaxUp"
+    displayName: "MaxUp"
+    dataType: Double
+    initialValue: 0.700
+
+  - nodeId: "FC_DIST_SP:MaxDn"
+    nodeClass: Variable
+    browseName: "MaxDn"
+    displayName: "MaxDn"
+    dataType: Double
+    initialValue: 0.700
+
+  - nodeId: "FC_DIST_SP:MaxSsMove"
+    nodeClass: Variable
+    browseName: "MaxSsMove"
+    displayName: "MaxSsMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_DIST_SP:MinMove"
+    nodeClass: Variable
+    browseName: "MinMove"
+    displayName: "MinMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_DIST_SP:PvSpTol"
+    nodeClass: Variable
+    browseName: "PvSpTol"
+    displayName: "PvSpTol"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_DIST_SP:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: 15.00
+
+  - nodeId: "FC_DIST_SP:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: 25.00
+
+  - nodeId: "FC_DIST_SP:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 80.00
+
+  - nodeId: "FC_DIST_SP:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 90.00
+
+  - nodeId: "FC_FEED_SP"
+    nodeClass: Object
+    browseName: "FC_FEED_SP"
+    displayName: "FC_FEED_SP"
+    description: "Splitter Hydrocarbon Feed Flow SP (t/h)"
+
+  - nodeId: "FC_FEED_SP:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 100.000
+
+  - nodeId: "FC_FEED_SP:SP"
+    nodeClass: Variable
+    browseName: "SP"
+    displayName: "SP"
+    dataType: Double
+    initialValue: 100.000
+
+  - nodeId: "FC_FEED_SP:SP_Target"
+    nodeClass: Variable
+    browseName: "SP_Target"
+    displayName: "SP_Target"
+    dataType: Double
+    initialValue: 100.000
+
+  - nodeId: "FC_FEED_SP:OP"
+    nodeClass: Variable
+    browseName: "OP"
+    displayName: "OP"
+    dataType: Double
+    initialValue: 50.0
+
+  - nodeId: "FC_FEED_SP:Mode"
+    nodeClass: Variable
+    browseName: "Mode"
+    displayName: "Mode"
+    dataType: Int32
+    initialValue: 3
+
+  - nodeId: "FC_FEED_SP:WhyOff"
+    nodeClass: Variable
+    browseName: "WhyOff"
+    displayName: "WhyOff"
+    dataType: String
+    initialValue: "OK"
+
+  - nodeId: "FC_FEED_SP:FuturePlan"
+    nodeClass: Variable
+    browseName: "FuturePlan"
+    displayName: "FuturePlan"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "FC_FEED_SP:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 100.000
+
+  - nodeId: "FC_FEED_SP:LastMove"
+    nodeClass: Variable
+    browseName: "LastMove"
+    displayName: "LastMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_FEED_SP:Target"
+    nodeClass: Variable
+    browseName: "Target"
+    displayName: "Target"
+    dataType: Double
+    initialValue: 100.000
+
+  - nodeId: "FC_FEED_SP:Weight"
+    nodeClass: Variable
+    browseName: "Weight"
+    displayName: "Weight"
+    dataType: Double
+    initialValue: 6.000
+
+  - nodeId: "FC_FEED_SP:LpCost"
+    nodeClass: Variable
+    browseName: "LpCost"
+    displayName: "LpCost"
+    dataType: Double
+    initialValue: -25.000
+
+  - nodeId: "FC_FEED_SP:MaxUp"
+    nodeClass: Variable
+    browseName: "MaxUp"
+    displayName: "MaxUp"
+    dataType: Double
+    initialValue: 0.450
+
+  - nodeId: "FC_FEED_SP:MaxDn"
+    nodeClass: Variable
+    browseName: "MaxDn"
+    displayName: "MaxDn"
+    dataType: Double
+    initialValue: 0.450
+
+  - nodeId: "FC_FEED_SP:MaxSsMove"
+    nodeClass: Variable
+    browseName: "MaxSsMove"
+    displayName: "MaxSsMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_FEED_SP:MinMove"
+    nodeClass: Variable
+    browseName: "MinMove"
+    displayName: "MinMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_FEED_SP:PvSpTol"
+    nodeClass: Variable
+    browseName: "PvSpTol"
+    displayName: "PvSpTol"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "FC_FEED_SP:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: 55.00
+
+  - nodeId: "FC_FEED_SP:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: 65.00
+
+  - nodeId: "FC_FEED_SP:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 135.00
+
+  - nodeId: "FC_FEED_SP:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 145.00
+
+  - nodeId: "TI_FEED_PV"
+    nodeClass: Object
+    browseName: "TI_FEED_PV"
+    displayName: "TI_FEED_PV"
+    description: "Splitter Feed Preheat Temperature (degC)"
+
+  - nodeId: "TI_FEED_PV:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 68.00
+
+  - nodeId: "TI_FEED_PV:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: 45.0
+
+  - nodeId: "TI_FEED_PV:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 95.0

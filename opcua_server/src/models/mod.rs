@@ -10,7 +10,7 @@ pub struct AppState {
     pub namespace: u16,
 }
 
-/// Node specification from YAML model files
+/// Node specification from YAML model files (canonical camelCase schema)
 #[derive(Debug, Deserialize)]
 pub struct NodeSpec {
     #[serde(rename = "nodeId")]

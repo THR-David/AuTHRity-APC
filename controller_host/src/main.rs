@@ -1,3 +1,5 @@
+mod opc_sync;
+
 use axum::{
     extract::{Path, Query, State, Request},
     routing::{get, post},
@@ -41,6 +43,10 @@ struct Args {
     /// Path to persisted OPC client defaults env file
     #[arg(long, default_value = "./config/opc_client.env")]
     opc_defaults_path: String,
+
+    /// Internal OPC UA server hot-reload API URL (auto-synced on /api/deploy; empty to disable)
+    #[arg(long, env = "OPC_API_URL", default_value = "http://127.0.0.1:9090")]
+    opc_api_url: String,
 }
 
 #[derive(Clone)]
@@ -49,6 +55,7 @@ struct AppState {
     engine_bin: PathBuf,
     pki_dir: PathBuf,
     opc_defaults_path: PathBuf,
+    opc_api_url: String,
     api_key: String,
     opc_client_defaults: Arc<Mutex<OpcClientDefaults>>,
     // Map of ModelID -> ProcessHandle (Simulator for now, in real life need Child handle management)
@@ -104,10 +111,16 @@ async fn main() {
             info!("Found local engine binary: {:?}", cwd_engine);
             cwd_engine
         } else {
-            // Fallback for development
-            let dev_path = PathBuf::from("../apc_engine/target/debug").join(&exe_name);
-            warn!("Local engine not found. Using dev path: {:?}", dev_path);
-            dev_path
+            // Prefer optimized release build (Clarabel QP is ~14x faster than debug)
+            let release_path = PathBuf::from("../apc_engine/target/release").join(&exe_name);
+            let debug_path = PathBuf::from("../apc_engine/target/debug").join(&exe_name);
+            if release_path.exists() {
+                info!("Using release engine binary: {:?}", release_path);
+                release_path
+            } else {
+                warn!("Release engine not found ({:?}). Falling back to debug build: {:?}", release_path, debug_path);
+                debug_path
+            }
         }
     };
 
@@ -155,6 +168,7 @@ async fn main() {
         engine_bin,
         pki_dir: abs_pki,
         opc_defaults_path,
+        opc_api_url: args.opc_api_url.clone(),
         api_key: args.api_key.clone(),
         opc_client_defaults: Arc::new(Mutex::new(initial_defaults)),
         processes: Arc::new(Mutex::new(HashMap::new())),
@@ -286,6 +300,9 @@ async fn list_controllers(State(state): State<AppState>) -> Json<Vec<ControllerS
                              }
                         }
                     }
+
+                    models.sort();
+                    models.reverse(); // Newest timestamped version first
 
                     // Get process status
                     let processes = state.processes.lock().unwrap();
@@ -794,55 +811,102 @@ async fn deploy_model(
     mut multipart: Multipart,
 ) -> impl IntoResponse {
     while let Ok(Some(field)) = multipart.next_field().await {
-        let name = field.name().unwrap().to_string();
-        
-        if name == "file" {
+        let name = field.name().unwrap_or("").to_string();
+
+        if name == "file" || name == "model_json" || name == "bundle" {
             let filename = field
                 .file_name()
                 .and_then(|f| StdPath::new(f).file_name().and_then(|n| n.to_str()))
                 .unwrap_or("model.json")
                 .to_string();
-            // Read all bytes into memory to parse metadata
-            let data = match field.bytes().await {
-                Ok(b) => b,
-                Err(e) => return (StatusCode::BAD_REQUEST, format!("Failed to read upload: {}", e)).into_response(),
-            };
-            
-            // Extract Folder Name from JSON metadata
-            let folder_name = match serde_json::from_slice::<serde_json::Value>(&data) {
-                Ok(json) => {
-                    json.get("metadata")
-                        .and_then(|m| m.get("name"))
-                        .and_then(|n| n.as_str())
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| "Unknown".to_string())
-                },
-                Err(_) => "Unknown".to_string(), // Keep valid behavior for non-json files if any
+            let raw_bytes = match field.bytes().await {
+                Ok(b) => b.to_vec(),
+                Err(e) => {
+                    return (StatusCode::BAD_REQUEST, format!("Failed to read upload: {}", e))
+                        .into_response()
+                }
             };
 
-            // Sanitize
-            let safe_folder = folder_name.chars()
+            // Accept either a raw `model.json` OR a `.zip` Release Bundle (with SHA-256 check)
+            let (effective_filename, data) =
+                if raw_bytes.len() >= 4 && &raw_bytes[0..4] == b"PK\x03\x04" {
+                    match opc_sync::extract_model_json_from_zip(&raw_bytes) {
+                        Ok((inner_name, inner_bytes)) => (inner_name, inner_bytes),
+                        Err(e) => {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                format!("Invalid release bundle .zip: {}", e),
+                            )
+                                .into_response();
+                        }
+                    }
+                } else {
+                    (filename, raw_bytes)
+                };
+
+            let json_val: serde_json::Value = match serde_json::from_slice(&data) {
+                Ok(v) => v,
+                Err(e) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        format!("Uploaded model is not valid JSON: {}", e),
+                    )
+                        .into_response();
+                }
+            };
+
+            let model_type = json_val
+                .get("metadata")
+                .and_then(|m| m.get("model_type"))
+                .and_then(|t| t.as_str())
+                .unwrap_or("");
+            if !model_type.is_empty() && model_type != "step_response" {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "Unsupported model_type '{}' — AuTHRity 2.0 requires 'step_response'.",
+                        model_type
+                    ),
+                )
+                    .into_response();
+            }
+
+            let folder_name = json_val
+                .get("metadata")
+                .and_then(|m| m.get("name"))
+                .and_then(|n| n.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "Unknown".to_string());
+
+            let safe_folder: String = folder_name
+                .chars()
                 .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
-                .collect::<String>();
-            
-            let final_folder = if safe_folder.is_empty() { "Unknown".to_string() } else { safe_folder };
-            
+                .collect();
+            let final_folder = if safe_folder.is_empty() {
+                "Unknown".to_string()
+            } else {
+                safe_folder
+            };
+
             let folder_path = state.model_dir.join(&final_folder);
-            
-            // Ensure folder exists
             if !folder_path.exists() {
                 if let Err(e) = std::fs::create_dir_all(&folder_path) {
                     error!("Failed to create model folder: {}", e);
-                    return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to create model directory").into_response();
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to create model directory",
+                    )
+                        .into_response();
                 }
             }
-            
-            let safe_filename = filename
+
+            let safe_filename: String = effective_filename
                 .chars()
                 .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-' || *c == '.')
-                .collect::<String>();
-            let requested_filename = if safe_filename.is_empty() {
-                "model.json".to_string()
+                .collect();
+            let requested_filename = if safe_filename.is_empty() || !safe_filename.ends_with(".json")
+            {
+                format!("{}.json", final_folder)
             } else {
                 safe_filename
             };
@@ -850,37 +914,109 @@ async fn deploy_model(
             let final_filename = next_available_filename(&folder_path, &requested_filename);
             let dest_path = folder_path.join(&final_filename);
             info!("Deploying model to {:?}", dest_path);
-            
-            if let Ok(mut file) = std::fs::File::create(dest_path) {
+
+            if let Ok(mut file) = std::fs::File::create(&dest_path) {
                 if let Err(e) = file.write_all(&data) {
                     return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
                 }
             } else {
-                return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to create file").into_response();
+                return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to create file")
+                    .into_response();
             }
 
-            return (StatusCode::OK, format!("Deployed as {}", final_filename)).into_response();
+            // Auto-derive pure-RCAS OPC UA node map from model.json and merge into opcua_server
+            let (opc_sync_ok, opc_sync_msg) = if state.opc_api_url.trim().is_empty() {
+                (true, "OPC auto-sync disabled (--opc-api-url empty)".to_string())
+            } else {
+                match opc_sync::generate_opcua_yaml_from_model_json(&json_val) {
+                    Ok((_ctrl_name, yaml)) => {
+                        match opc_sync::sync_yaml_to_opcua_server(&state.opc_api_url, &yaml).await {
+                            Ok(msg) => {
+                                info!("✅ OPC UA node sync succeeded: {}", msg);
+                                (true, msg)
+                            }
+                            Err(e) => {
+                                warn!("⚠️ Model saved, but OPC UA sync failed: {}", e);
+                                (false, format!("Model saved, but OPC UA sync failed: {}", e))
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        warn!("⚠️ Failed to generate OPC UA node map: {}", e);
+                        (false, format!("Failed to generate OPC UA node map: {}", e))
+                    }
+                }
+            };
+
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "controller_id": final_folder,
+                    "filename": final_filename,
+                    "opc_sync_ok": opc_sync_ok,
+                    "opc_sync_message": opc_sync_msg
+                })),
+            )
+                .into_response();
         }
     }
-    
-    (StatusCode::OK, "Deployed").into_response()
+
+    (StatusCode::BAD_REQUEST, "No model file field ('file' / 'model_json' / 'bundle') provided")
+        .into_response()
 }
 
-// Single Source of Truth: Retrieve Physics Configuration
+// Single Source of Truth: Retrieve active or latest Physics Configuration for controller `id`
 async fn get_model_config(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    // Sanitize ID (prevent directory traversal)
     let safe_id = std::path::Path::new(&id)
         .file_name()
         .unwrap_or_default()
-        .to_string_lossy();
-        
-    let model_path = state.model_dir.join(format!("{}.json", safe_id));
-    
-    if model_path.exists() {
-        match fs::read_to_string(model_path).await {
+        .to_string_lossy()
+        .to_string();
+
+    // 1. Prefer currently running active_model if present
+    let active_model = {
+        let processes = state.processes.lock().unwrap();
+        processes.get(&safe_id).and_then(|p| p.active_model.clone())
+    };
+    let folder_path = state.model_dir.join(&safe_id);
+    if let Some(fname) = active_model {
+        let p = folder_path.join(&fname);
+        if p.exists() {
+            return match fs::read_to_string(p).await {
+                Ok(content) => (StatusCode::OK, content).into_response(),
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+            };
+        }
+    }
+
+    // 2. Otherwise pick the newest timestamped .json inside models/{id}/
+    if folder_path.is_dir() {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Ok(mut entries) = fs::read_dir(&folder_path).await {
+            while let Ok(Some(ent)) = entries.next_entry().await {
+                let p = ent.path();
+                if p.extension().and_then(|s| s.to_str()) == Some("json") {
+                    candidates.push(p);
+                }
+            }
+        }
+        candidates.sort();
+        if let Some(latest) = candidates.pop() {
+            return match fs::read_to_string(latest).await {
+                Ok(content) => (StatusCode::OK, content).into_response(),
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+            };
+        }
+    }
+
+    // 3. Legacy fallback: models/{id}.json
+    let legacy_path = state.model_dir.join(format!("{}.json", safe_id));
+    if legacy_path.exists() {
+        match fs::read_to_string(legacy_path).await {
             Ok(content) => (StatusCode::OK, content).into_response(),
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         }

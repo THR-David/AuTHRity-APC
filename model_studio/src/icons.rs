@@ -1,6 +1,6 @@
 // src/icons.rs
 //
-// SolidCraft-inspired CAD Vector Icon Set drawn directly with `egui::Painter`.
+// Precision CAD Vector Icon Set drawn directly with `egui::Painter`.
 //   • Normalized 16×16 geometric coordinate space → infinitely crisp at any DPI
 //   • 100% theme-reactive (automatically inherits active ThemeTokens foreground / accent)
 //   • Zero external image assets or crate dependencies

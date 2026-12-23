@@ -8,7 +8,7 @@
 
 mod test_helpers;
 
-use authrity_apc_engine::config::{DisturbanceModel, MvWindupStatus, OptimizationMode, VariableTransform};
+use authrity_apc_engine::config::{DisturbanceModel, MvWindupStatus, VariableTransform};
 use authrity_apc_engine::dmc::DmcController;
 use clarabel::solver::SolverStatus;
 
@@ -18,9 +18,7 @@ fn test_split_high_low_ranks_and_mv_ss_limit_and_deadband() {
     let mut model = test_helpers::create_simple_1x1_model();
     let mut cv2 = model.variables.cvs[0].clone();
     cv2.name = "CV2".to_string();
-    cv2.optimization_mode = OptimizationMode::Zone;
     // CV1 High limit is Rank 1 (safety!), CV1 Low limit is Rank 4
-    model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
     model.variables.cvs[0].rank = 1;
     model.variables.cvs[0].rank_low = Some(4);
     // CV2 High limit is Rank 4, CV2 Low limit is Rank 2 (lower priority than CV1 High!)
@@ -44,7 +42,6 @@ fn test_split_high_low_ranks_and_mv_ss_limit_and_deadband() {
     // Because CV1 High (Rank 1) outranks CV2 Low (Rank 2), Stage 1 MUST satisfy CV1 High (MV <= 48)!
     let res = ctrl.next_move(
         &[50.0, 50.0],
-        &[45.0, 55.0],
         &[50.0],
         &[],
         &[50.0],
@@ -52,7 +49,7 @@ fn test_split_high_low_ranks_and_mv_ss_limit_and_deadband() {
         &[90.0],
         &[20.0, 55.0], // cv_min: CV2 Low=55 violated
         &[48.0, 90.0], // cv_max: CV1 High=48 violated
-        &[1.0, 1.0],        &[0.1],
+        &[0.1],
         false,
     );
     assert!(matches!(res.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
@@ -70,10 +67,10 @@ fn test_split_high_low_ranks_and_mv_ss_limit_and_deadband() {
     m2.physics.step_coefficients = vec![vec![vec![1.0; 10]]];
     let mut c2 = DmcController::new_from_coefficients(m2.physics.step_coefficients.clone(), vec![], &m2);
 
-    // Large error (+20) -> Stage 1 MV target must stay within current_mv + 4.0 = 54.0
+    // Large error (+20, setpoint 70.0) -> Stage 1 MV target must stay within current_mv + 4.0 = 54.0
     let r_big = c2.next_move(
-        &[50.0], &[70.0], &[50.0], &[], &[50.0], &[10.0], &[90.0],
-        &[10.0], &[90.0], &[1.0], &[0.1], false,
+        &[50.0], &[50.0], &[], &[50.0], &[10.0], &[90.0],
+        &[70.0], &[70.0], &[0.1], false,
     );
     assert!(
         r_big.mv_ss_targets[0] <= 54.05,
@@ -81,10 +78,10 @@ fn test_split_high_low_ranks_and_mv_ss_limit_and_deadband() {
         r_big.mv_ss_targets[0]
     );
 
-    // Tiny error (+0.05) -> desired move < min_move (0.25) -> deadband snaps next_move to exactly 0.0!
+    // Tiny error (+0.05, setpoint 50.05) -> desired move < min_move (0.25) -> deadband snaps next_move to exactly 0.0!
     let r_tiny = c2.next_move(
-        &[50.0], &[50.05], &[50.0], &[], &[50.0], &[10.0], &[90.0],
-        &[10.0], &[90.0], &[1.0], &[0.1], false,
+        &[50.0], &[50.0], &[], &[50.0], &[10.0], &[90.0],
+        &[50.05], &[50.05], &[0.1], false,
     );
     assert_eq!(r_tiny.next_move[0], 0.0, "Move smaller than min_move deadband must snap to 0.0");
 }
@@ -94,7 +91,6 @@ fn test_integrating_cv_stage1_zero_slope_and_nonlinear_pwl_and_intermittent() {
     // 1. Integrating / Ramp CV with constant ramp curve S[k] = 0.5 * (k + 1)
     let mut ramp_model = test_helpers::create_simple_1x1_model();
     ramp_model.variables.cvs[0].is_integrating = true;
-    ramp_model.variables.cvs[0].optimization_mode = OptimizationMode::Target { value: 50.0 };
     ramp_model.physics.step_coefficients = vec![vec![(1..=10).map(|k| 0.5 * k as f64).collect()]];
 
     let mut r_ctrl = DmcController::new_from_coefficients(
@@ -104,12 +100,12 @@ fn test_integrating_cv_stage1_zero_slope_and_nonlinear_pwl_and_intermittent() {
     );
     // Start at 50, then level rises unexpectedly to 52 (unmeasured inflow ramp!) -> controller must pull MV down
     let _ = r_ctrl.next_move(
-        &[50.0], &[50.0], &[50.0], &[], &[50.0], &[10.0], &[90.0],
-        &[20.0], &[80.0], &[1.0], &[0.2], true,
+        &[50.0], &[50.0], &[], &[50.0], &[10.0], &[90.0],
+        &[50.0], &[50.0], &[0.2], true,
     );
     let r2 = r_ctrl.next_move(
-        &[52.0], &[50.0], &[50.0], &[], &[50.0], &[10.0], &[90.0],
-        &[20.0], &[80.0], &[1.0], &[0.2], true,
+        &[52.0], &[50.0], &[], &[50.0], &[10.0], &[90.0],
+        &[50.0], &[50.0], &[0.2], true,
     );
     assert!(matches!(r2.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
     assert!(r2.next_move[0] < -0.5, "Integrating level rising above target must drive MV down, got {:.3}", r2.next_move[0]);
@@ -124,13 +120,13 @@ fn test_integrating_cv_stage1_zero_slope_and_nonlinear_pwl_and_intermittent() {
         &lab_model,
     );
     let _ = lab_ctrl.next_move(
-        &[50.0], &[55.0], &[50.0], &[], &[50.0], &[10.0], &[90.0],
-        &[20.0], &[80.0], &[1.0], &[0.5], true,
+        &[50.0], &[50.0], &[], &[50.0], &[10.0], &[90.0],
+        &[55.0], &[55.0], &[0.5], true,
     );
     // Next scan with IDENTICAL stale PV=50.0 (analyzer hasn't updated yet)
     let stale = lab_ctrl.next_move(
-        &[50.0], &[55.0], &[52.0], &[], &[50.0], &[10.0], &[90.0],
-        &[20.0], &[80.0], &[1.0], &[0.5], true,
+        &[50.0], &[52.0], &[], &[50.0], &[10.0], &[90.0],
+        &[55.0], &[55.0], &[0.5], true,
     );
     assert!(matches!(stale.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
 
@@ -143,8 +139,8 @@ fn test_integrating_cv_stage1_zero_slope_and_nonlinear_pwl_and_intermittent() {
         &xf_model,
     );
     let r_xf = xf_ctrl.next_move(
-        &[50.0], &[60.0], &[50.0], &[], &[50.0], &[10.0], &[90.0],
-        &[20.0], &[80.0], &[1.0], &[0.1], true,
+        &[50.0], &[50.0], &[], &[50.0], &[10.0], &[90.0],
+        &[60.0], &[60.0], &[0.1], true,
     );
     assert!(matches!(r_xf.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
     assert!(r_xf.next_move[0] > 0.1, "PWL-transformed CV below target must move MV up");
@@ -184,7 +180,6 @@ fn test_disabled_rank_9999_and_ece_1e6_ignored_and_rank_tiers_preserved() {
         cv_ranks_low: &[RANK_DISABLED, RANK_DISABLED],
         cv_ece_high: &[ECE_DISABLED, 0.5],
         cv_ece_low: &[ECE_DISABLED, ECE_DISABLED],
-        cv_lp_costs: &[0.0, 0.0],
         solver_tolerance: 1e-6,
         max_iterations: 100,
     });
@@ -211,7 +206,6 @@ fn test_disabled_rank_9999_and_ece_1e6_ignored_and_rank_tiers_preserved() {
     // Even though CV0 is at PV = 200 (far above its nominal high = 55), because it is Rank 9999 / ECE 1e6,
     // the controller must NOT pull MV down for CV0.
     let mut model = test_helpers::create_simple_1x1_model();
-    model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
     model.variables.cvs[0].rank = RANK_DISABLED;
     model.variables.cvs[0].rank_low = Some(RANK_DISABLED);
     model.variables.cvs[0].ece_high = Some(ECE_DISABLED);
@@ -227,7 +221,6 @@ fn test_disabled_rank_9999_and_ece_1e6_ignored_and_rank_tiers_preserved() {
     );
     let r = ctrl.next_move(
         &[200.0], // current_pvs: far above nominal high=55, but disabled!
-        &[50.0],  // cv targets
         &[50.0],  // current_mvs
         &[],      // current_dvs
         &[50.0],  // mv_targets
@@ -235,7 +228,7 @@ fn test_disabled_rank_9999_and_ece_1e6_ignored_and_rank_tiers_preserved() {
         &[100.0], // mv_max
         &[0.0],   // cv_min
         &[55.0],  // cv_max
-        &[1.0],        &[0.1],   // mv_weights
+        &[0.1],   // mv_weights
         true,
     );
     assert!(matches!(r.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
@@ -251,7 +244,6 @@ fn test_robustness_damps_moves_and_preserves_steady_state() {
     let mut model = test_helpers::create_simple_1x1_model();
     model.variables.mvs[0].weight_r = 2.0;
     model.variables.mvs[0].max_move = 20.0;
-    model.variables.cvs[0].optimization_mode = OptimizationMode::Target { value: 60.0 };
 
     let mut ctrl_nom = DmcController::new_from_coefficients(
         model.physics.step_coefficients.clone(),
@@ -259,7 +251,7 @@ fn test_robustness_damps_moves_and_preserves_steady_state() {
         &model,
     );
     let r_nom = ctrl_nom.next_move(
-        &[50.0], &[60.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[20.0], &[80.0], &[1.0], &[2.0], false,
+        &[50.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[60.0], &[60.0], &[2.0], false,
     );
 
     let mut ctrl_rob = DmcController::new_from_coefficients(
@@ -269,7 +261,7 @@ fn test_robustness_damps_moves_and_preserves_steady_state() {
     );
     ctrl_rob.set_robustness(5.0); // R scaled by 10x, bias filter damped
     let r_rob = ctrl_rob.next_move(
-        &[50.0], &[60.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[20.0], &[80.0], &[1.0], &[2.0], false,
+        &[50.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[60.0], &[60.0], &[2.0], false,
     );
 
     assert!(matches!(r_nom.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
@@ -305,7 +297,6 @@ fn test_move_blocking_long_horizon_and_six_tier_rank_strictness() {
     m.tuning.move_blocking = true;
     m.variables.mvs[0].max_move = 1.0;
     m.variables.mvs[0].weight_r = 0.5;
-    m.variables.cvs[0].optimization_mode = OptimizationMode::Target { value: 60.0 };
     let curve: Vec<f64> = (1..=180)
         .map(|k| 1.0 * (1.0 - (-(k as f64) / 25.0).exp()))
         .collect();
@@ -317,7 +308,7 @@ fn test_move_blocking_long_horizon_and_six_tier_rank_strictness() {
         &m,
     );
     let r = ctrl.next_move(
-        &[50.0], &[60.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[20.0], &[80.0], &[1.0], &[0.5], false,
+        &[50.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[60.0], &[60.0], &[0.5], false,
     );
     assert!(matches!(r.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
     assert!(r.next_move[0] > 0.2 && r.next_move[0] <= 1.0 + 1e-6, "First move must respect MaxMove=1.0, got {:.4}", r.next_move[0]);
@@ -342,7 +333,6 @@ fn test_move_blocking_long_horizon_and_six_tier_rank_strictness() {
         c.ece_low = Some(1.0);
         c.dyn_ece_high = Some(1.0);
         c.dyn_ece_low = Some(1.0);
-        c.optimization_mode = OptimizationMode::Zone;
         if idx == 0 {
             c.limits.low = 0.0;
             c.limits.high = 50.0; // CV0 starts at 60 -> violates High, needs MV DOWN
@@ -365,7 +355,6 @@ fn test_move_blocking_long_horizon_and_six_tier_rank_strictness() {
     );
     let r6 = c6.next_move(
         &[60.0, 50.0, 50.0, 50.0, 50.0, 50.0],
-        &[50.0; 6],
         &[50.0],
         &[],
         &[50.0],
@@ -373,7 +362,6 @@ fn test_move_blocking_long_horizon_and_six_tier_rank_strictness() {
         &[100.0],
         &[0.0, 60.0, 0.0, 0.0, 0.0, 0.0],
         &[50.0, 100.0, 100.0, 100.0, 100.0, 100.0],
-        &[1.0; 6],
         &[0.01],
         false,
     );
@@ -395,7 +383,6 @@ fn test_directional_windup_and_asymmetric_max_move() {
     let mut model = test_helpers::create_simple_1x1_model();
     model.variables.mvs[0].max_move = 5.0;
     model.variables.mvs[0].weight_r = 0.05;
-    model.variables.cvs[0].optimization_mode = OptimizationMode::Target { value: 60.0 };
 
     let mut ctrl = DmcController::new_from_coefficients(
         model.physics.step_coefficients.clone(),
@@ -403,10 +390,10 @@ fn test_directional_windup_and_asymmetric_max_move() {
         &model,
     );
 
-    // CV target=60, PV=50 -> wants MV UP. With Windup::High, MV must NOT move UP!
+    // CV setpoint=60, PV=50 -> wants MV UP. With Windup::High, MV must NOT move UP!
     let r_hi_block = ctrl.preview_move_with_windup(
-        &[50.0], &[60.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[0.0], &[100.0],
-        &[1.0], &[0.05], &[true], &[MvWindupStatus::High],
+        &[50.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[60.0], &[60.0],
+        &[0.05], &[true], &[MvWindupStatus::High],
     );
     assert!(matches!(r_hi_block.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
     assert!(
@@ -415,10 +402,10 @@ fn test_directional_windup_and_asymmetric_max_move() {
         r_hi_block.next_move[0], r_hi_block.mv_ss_targets[0]
     );
 
-    // CV target=40, PV=50 -> wants MV DOWN. With Windup::High, MV MUST still move DOWN freely!
+    // CV setpoint=40, PV=50 -> wants MV DOWN. With Windup::High, MV MUST still move DOWN freely!
     let r_hi_allow_dn = ctrl.preview_move_with_windup(
-        &[50.0], &[40.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[0.0], &[100.0],
-        &[1.0], &[0.05], &[true], &[MvWindupStatus::High],
+        &[50.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[40.0], &[40.0],
+        &[0.05], &[true], &[MvWindupStatus::High],
     );
     assert!(matches!(r_hi_allow_dn.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
     assert!(
@@ -427,10 +414,10 @@ fn test_directional_windup_and_asymmetric_max_move() {
         r_hi_allow_dn.next_move[0], r_hi_allow_dn.mv_ss_targets[0]
     );
 
-    // CV target=40, PV=50 -> wants MV DOWN. With Windup::Low, MV must NOT move DOWN!
+    // CV setpoint=40, PV=50 -> wants MV DOWN. With Windup::Low, MV must NOT move DOWN!
     let r_lo_block = ctrl.preview_move_with_windup(
-        &[50.0], &[40.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[0.0], &[100.0],
-        &[1.0], &[0.05], &[true], &[MvWindupStatus::Low],
+        &[50.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[40.0], &[40.0],
+        &[0.05], &[true], &[MvWindupStatus::Low],
     );
     assert!(matches!(r_lo_block.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
     assert!(
@@ -439,10 +426,10 @@ fn test_directional_windup_and_asymmetric_max_move() {
         r_lo_block.next_move[0], r_lo_block.mv_ss_targets[0]
     );
 
-    // CV target=60, PV=50 -> wants MV UP. With Windup::Low, MV MUST still move UP freely!
+    // CV setpoint=60, PV=50 -> wants MV UP. With Windup::Low, MV MUST still move UP freely!
     let r_lo_allow_up = ctrl.preview_move_with_windup(
-        &[50.0], &[60.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[0.0], &[100.0],
-        &[1.0], &[0.05], &[true], &[MvWindupStatus::Low],
+        &[50.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[60.0], &[60.0],
+        &[0.05], &[true], &[MvWindupStatus::Low],
     );
     assert!(matches!(r_lo_allow_up.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
     assert!(
@@ -457,7 +444,6 @@ fn test_directional_windup_and_asymmetric_max_move() {
     asym.variables.mvs[0].max_move = 0.5;
     asym.variables.mvs[0].max_move_down = Some(3.0);
     asym.variables.mvs[0].weight_r = 0.01;
-    asym.variables.cvs[0].optimization_mode = OptimizationMode::Target { value: 65.0 };
 
     let mut ctrl_asym = DmcController::new_from_coefficients(
         asym.physics.step_coefficients.clone(),
@@ -465,10 +451,10 @@ fn test_directional_windup_and_asymmetric_max_move() {
         &asym,
     );
 
-    // Wants large UP move -> capped strictly at +0.5
+    // Wants large UP move (setpoint=65) -> capped strictly at +0.5
     let r_up = ctrl_asym.preview_move_with_windup(
-        &[50.0], &[65.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[0.0], &[100.0],
-        &[1.0], &[0.01], &[true], &[MvWindupStatus::Free],
+        &[50.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[65.0], &[65.0],
+        &[0.01], &[true], &[MvWindupStatus::Free],
     );
     assert!(matches!(r_up.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
     assert!(
@@ -477,10 +463,10 @@ fn test_directional_windup_and_asymmetric_max_move() {
         r_up.next_move[0]
     );
 
-    // Wants large DOWN move -> permitted up to -3.0!
+    // Wants large DOWN move (setpoint=35) -> permitted up to -3.0!
     let r_dn = ctrl_asym.preview_move_with_windup(
-        &[50.0], &[35.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[0.0], &[100.0],
-        &[1.0], &[0.01], &[true], &[MvWindupStatus::Free],
+        &[50.0], &[50.0], &[], &[50.0], &[0.0], &[100.0], &[35.0], &[35.0],
+        &[0.01], &[true], &[MvWindupStatus::Free],
     );
     assert!(matches!(r_dn.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
     assert!(
@@ -500,7 +486,6 @@ fn test_kalman_disturbance_observers_and_deadtime_compensated_analyzer_bias() {
         m.tuning.control_horizon = 12;
         m.variables.mvs[0].weight_r = 0.2;
         m.variables.mvs[0].max_move = 5.0;
-        m.variables.cvs[0].optimization_mode = OptimizationMode::Target { value: 50.0 };
         m.variables.cvs[0].disturbance_model = mode;
         m.variables.cvs[0].disturbance_tau_min = 0.0; // Auto from step response!
         m.variables.cvs[0].bias_filter = 1.0;
@@ -524,8 +509,8 @@ fn test_kalman_disturbance_observers_and_deadtime_compensated_analyzer_bias() {
                 iae += (y_meas - 50.0).abs();
             }
             let res = ctrl.next_move(
-                &[y_meas], &[50.0], &[u], &[], &[50.0], &[0.0], &[100.0], &[0.0], &[100.0],
-                &[1.0], &[0.2], true,
+                &[y_meas], &[u], &[], &[50.0], &[0.0], &[100.0], &[50.0], &[50.0],
+                &[0.2], true,
             );
             assert!(matches!(res.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
             u += res.next_move[0];
@@ -558,7 +543,6 @@ fn test_kalman_disturbance_observers_and_deadtime_compensated_analyzer_bias() {
         m.tuning.control_horizon = 10;
         m.variables.mvs[0].weight_r = 0.2;
         m.variables.mvs[0].max_move = 5.0;
-        m.variables.cvs[0].optimization_mode = OptimizationMode::Target { value: 50.0 };
         m.variables.cvs[0].disturbance_model = mode;
         m.variables.cvs[0].disturbance_tau_min = 12.0;
         m.variables.cvs[0].bias_filter = 1.0;
@@ -578,8 +562,8 @@ fn test_kalman_disturbance_observers_and_deadtime_compensated_analyzer_bias() {
                 tail_iae += (y_meas - 50.0).abs();
             }
             let res = ctrl.next_move(
-                &[y_meas], &[50.0], &[u], &[], &[50.0], &[0.0], &[100.0], &[0.0], &[100.0],
-                &[1.0], &[0.2], true,
+                &[y_meas], &[u], &[], &[50.0], &[0.0], &[100.0], &[50.0], &[50.0],
+                &[0.2], true,
             );
             assert!(matches!(res.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
             u += res.next_move[0];
@@ -604,7 +588,6 @@ fn test_kalman_disturbance_observers_and_deadtime_compensated_analyzer_bias() {
         m.tuning.control_horizon = 8;
         m.variables.mvs[0].weight_r = 0.05;
         m.variables.mvs[0].max_move = 10.0;
-        m.variables.cvs[0].optimization_mode = OptimizationMode::Target { value: 50.0 };
         m.variables.cvs[0].analyzer_delay_min = comp_delay_min;
         m.variables.cvs[0].bias_filter = 1.0;
         // Fast plant (tau = 2 scans) behind a 5-scan analyzer sample-transport delay!
@@ -623,8 +606,8 @@ fn test_kalman_disturbance_observers_and_deadtime_compensated_analyzer_bias() {
         for k in 0..45 {
             let y_meas_delayed = y_true_hist.front().copied().unwrap_or(50.0);
             let res = ctrl.next_move(
-                &[y_meas_delayed], &[50.0], &[u], &[], &[50.0], &[0.0], &[100.0], &[0.0], &[100.0],
-                &[1.0], &[0.05], true,
+                &[y_meas_delayed], &[u], &[], &[50.0], &[0.0], &[100.0], &[50.0], &[50.0],
+                &[0.05], true,
             );
             assert!(matches!(res.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
             let du = res.next_move[0];
@@ -670,7 +653,7 @@ fn test_prediction_start_window_skips_inverse_response_dip() {
         m.tuning.control_horizon = 8;
         m.variables.mvs[0].weight_r = 0.5;
         m.variables.mvs[0].max_move = 10.0;
-        m.variables.cvs[0].optimization_mode = OptimizationMode::Target { value: 55.0 };
+        m.variables.mvs[0].lp_cost = -5.0; // Economic incentive to push MV UP while CV sits on Low=50.0
         m.variables.cvs[0].prediction_start_min = p_start_min;
         m.physics.step_coefficients = vec![vec![inv_curve.clone()]];
 
@@ -680,10 +663,10 @@ fn test_prediction_start_window_skips_inverse_response_dip() {
             &m,
         );
         let res = ctrl.next_move(
-            &[50.0], &[55.0], &[50.0], &[], &[50.0], &[0.0], &[100.0],
+            &[50.0], &[50.0], &[], &[50.0], &[0.0], &[100.0],
             &[50.0], // Low limit sits right at current PV = 50.0!
             &[80.0],
-            &[1.0], &[0.5], false,
+            &[0.5], false,
         );
         assert!(matches!(res.status, SolverStatus::Solved | SolverStatus::AlmostSolved));
         res.next_move[0]

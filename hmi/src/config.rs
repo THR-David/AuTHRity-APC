@@ -19,10 +19,17 @@ pub struct HmiAuthConfig {
     pub database_url: String,
     #[serde(default = "default_session_inactivity_minutes")]
     pub session_inactivity_minutes: u64,
+    /// Set `true` behind HTTPS/TLS reverse proxy (production default); set `false` only for plain HTTP LAN labs.
+    #[serde(default = "default_session_cookie_secure")]
+    pub session_cookie_secure: bool,
 }
 
 fn default_session_inactivity_minutes() -> u64 {
-    60 // 1 hour
+    10_080 // 7 days (sliding inactivity window; persisted in SQLite across HMI restarts)
+}
+
+fn default_session_cookie_secure() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -73,7 +80,6 @@ pub struct IdentityConfig {
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct RuntimeConfig {
-    pub model_path: String,
     pub reconnect_delay_sec: u64,
 }
 
@@ -89,8 +95,7 @@ pub struct HistorianConfig {
     pub enabled: bool,
     pub host: String,
     pub ilp_port: u16,
-    pub http_port: u16,
-    pub rest_port: u16,  // QuestDB REST API port (default 9000)
+    pub rest_port: u16, // QuestDB REST API port (default 9000)
     pub table_name: String,
     pub batch_size: usize,
     pub flush_interval_ms: u64,

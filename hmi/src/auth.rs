@@ -14,7 +14,10 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{sqlite::SqliteConnectOptions, QueryBuilder, Row, Sqlite, SqlitePool};
-use tower_sessions::Session;
+use tower_sessions::{
+    session::{Id as SessionId, Record as SessionRecord},
+    session_store, Session, SessionStore,
+};
 use chrono::{DateTime, Duration, Utc};
 
 use crate::state::AppState;
@@ -22,6 +25,131 @@ use crate::state::AppState;
 #[derive(Clone)]
 pub struct AuthService {
     pool: SqlitePool,
+}
+
+/// SQLite-backed `tower_sessions::SessionStore` sharing `config/hmi.db` so authenticated
+/// browser sessions survive HMI restarts and honor long sliding inactivity windows (e.g. 7 days).
+#[derive(Clone, Debug)]
+pub struct SqliteSessionStore {
+    pool: SqlitePool,
+}
+
+impl SqliteSessionStore {
+    pub async fn new(pool: SqlitePool) -> anyhow::Result<Self> {
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS hmi_sessions (
+                id TEXT PRIMARY KEY,
+                data TEXT NOT NULL,
+                expiry_unix INTEGER NOT NULL
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await?;
+
+        let now_unix = time::OffsetDateTime::now_utc().unix_timestamp();
+        let _ = sqlx::query("DELETE FROM hmi_sessions WHERE expiry_unix <= ?")
+            .bind(now_unix)
+            .execute(&pool)
+            .await;
+
+        Ok(Self { pool })
+    }
+}
+
+#[async_trait::async_trait]
+impl SessionStore for SqliteSessionStore {
+    async fn create(&self, record: &mut SessionRecord) -> session_store::Result<()> {
+        let mut attempts = 0usize;
+        loop {
+            let id_str = record.id.to_string();
+            let exists: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM hmi_sessions WHERE id = ?")
+                    .bind(&id_str)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|e| session_store::Error::Backend(e.to_string()))?;
+            if exists.is_none() || attempts >= 8 {
+                break;
+            }
+            record.id = SessionId::default();
+            attempts += 1;
+        }
+        self.save(record).await
+    }
+
+    async fn save(&self, record: &SessionRecord) -> session_store::Result<()> {
+        let id_str = record.id.to_string();
+        let payload = serde_json::to_string(record)
+            .map_err(|e| session_store::Error::Encode(e.to_string()))?;
+        let expiry_unix = record.expiry_date.unix_timestamp();
+
+        sqlx::query(
+            r#"
+            INSERT INTO hmi_sessions (id, data, expiry_unix)
+            VALUES (?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                data = excluded.data,
+                expiry_unix = excluded.expiry_unix
+            "#,
+        )
+        .bind(&id_str)
+        .bind(&payload)
+        .bind(expiry_unix)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| session_store::Error::Backend(e.to_string()))?;
+
+        Ok(())
+    }
+
+    async fn load(&self, session_id: &SessionId) -> session_store::Result<Option<SessionRecord>> {
+        let id_str = session_id.to_string();
+        let now_unix = time::OffsetDateTime::now_utc().unix_timestamp();
+
+        let row = sqlx::query(
+            "SELECT data, expiry_unix FROM hmi_sessions WHERE id = ?",
+        )
+        .bind(&id_str)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| session_store::Error::Backend(e.to_string()))?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+
+        let expiry_unix: i64 = row.get("expiry_unix");
+        if expiry_unix <= now_unix {
+            let _ = sqlx::query("DELETE FROM hmi_sessions WHERE id = ?")
+                .bind(&id_str)
+                .execute(&self.pool)
+                .await;
+            return Ok(None);
+        }
+
+        let payload: String = row.get("data");
+        let record: SessionRecord = serde_json::from_str(&payload)
+            .map_err(|e| session_store::Error::Decode(e.to_string()))?;
+        Ok(Some(record))
+    }
+
+    async fn delete(&self, session_id: &SessionId) -> session_store::Result<()> {
+        let id_str = session_id.to_string();
+        sqlx::query("DELETE FROM hmi_sessions WHERE id = ?")
+            .bind(&id_str)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| session_store::Error::Backend(e.to_string()))?;
+        Ok(())
+    }
+}
+
+impl AuthService {
+    pub async fn session_store(&self) -> anyhow::Result<SqliteSessionStore> {
+        SqliteSessionStore::new(self.pool.clone()).await
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -103,6 +231,23 @@ pub fn classify_runtime_write(node_id: &str) -> RuntimeWriteKind {
         || lowered.contains("highhigh")
         || lowered.contains("lo_lo")
         || lowered.contains("hi_hi")
+        || lowered.ends_with(":rankhigh")
+        || lowered.ends_with(":ranklow")
+        || lowered.ends_with(":ecehigh")
+        || lowered.ends_with(":ecelow")
+        || lowered.ends_with(":dynecehigh")
+        || lowered.ends_with(":dynecelow")
+        || lowered.ends_with(":biasfilter")
+        || lowered.ends_with(":lpcost")
+        || lowered.ends_with(":maxup")
+        || lowered.ends_with(":maxdn")
+        || lowered.ends_with(":maxssmove")
+        || lowered.ends_with(":minmove")
+        || lowered.ends_with(":pvsptol")
+        || lowered.ends_with(":weight")
+        || lowered.ends_with(":saveconfiguration")
+        || lowered.ends_with(":sp")
+        || lowered.ends_with(":sp_target")
     {
         return RuntimeWriteKind::SafetyLimit;
     }
@@ -141,6 +286,8 @@ pub struct CurrentUser {
     pub id: i64,
     pub username: String,
     pub role: Role,
+    pub auth_version: i64,
+    pub force_password_change: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -176,6 +323,9 @@ pub struct UserAuthState {
 
 impl CurrentUser {
     pub fn require(&self, permission: Permission) -> Result<(), AuthError> {
+        if self.force_password_change {
+            return Err(AuthError::Forbidden);
+        }
         if self.role.allows(permission) {
             Ok(())
         } else {
@@ -241,7 +391,13 @@ where
             return Err(AuthError::Unauthorized);
         }
 
-        Ok(Self { id, username, role })
+        Ok(Self {
+            id,
+            username,
+            role,
+            auth_version: current.auth_version,
+            force_password_change: current.force_password_change,
+        })
     }
 }
 
@@ -298,6 +454,17 @@ pub struct ChangePasswordRequest {
 #[derive(Debug, Clone)]
 pub struct CsrfVerified;
 
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 #[axum::async_trait]
 impl<S> FromRequestParts<S> for CsrfVerified
 where
@@ -322,7 +489,7 @@ where
             .and_then(|value| value.to_str().ok())
             .ok_or(AuthError::Forbidden)?;
 
-        if provided != expected {
+        if !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
             return Err(AuthError::Forbidden);
         }
 
@@ -434,7 +601,7 @@ impl AuthService {
         password: &str,
     ) -> Result<Option<CurrentUser>, AuthError> {
         let row = sqlx::query(
-            "SELECT id, username, password_hash, role, disabled, force_password_change, failed_attempts, lockout_until FROM users WHERE username = ?",
+            "SELECT id, username, password_hash, role, disabled, force_password_change, failed_attempts, lockout_until, auth_version FROM users WHERE username = ?",
         )
         .bind(username)
         .fetch_optional(&self.pool)
@@ -493,11 +660,15 @@ impl AuthService {
 
         let role_raw: String = row.try_get("role").map_err(|_| AuthError::Internal)?;
         let role = Role::from_str(&role_raw).ok_or(AuthError::Internal)?;
+        let force_password_change: i64 = row.try_get("force_password_change").unwrap_or(0);
+        let auth_version: i64 = row.try_get("auth_version").unwrap_or(0);
 
         Ok(Some(CurrentUser {
             id: row.try_get("id").map_err(|_| AuthError::Internal)?,
             username: row.try_get("username").map_err(|_| AuthError::Internal)?,
             role,
+            auth_version,
+            force_password_change: force_password_change == 1,
         }))
     }
 
@@ -797,6 +968,9 @@ pub async fn login(
         return Err(AuthError::Unauthorized);
     };
 
+    // Rotate session ID on authentication to prevent session fixation
+    session.cycle_id().await.map_err(|_| AuthError::Internal)?;
+
     session
         .insert("user_id", user.id)
         .await
@@ -865,6 +1039,8 @@ pub async fn me(
     user: Option<CurrentUser>,
 ) -> impl IntoResponse {
     if let Some(current) = user {
+        // Touch session so tower-sessions slides the inactivity expiry forward on keepalive
+        let _ = session.insert("last_seen", Utc::now().timestamp()).await;
         let csrf_token = session.get::<String>("csrf_token").await.ok().flatten();
         let force_password_change = state
             .auth
@@ -950,42 +1126,57 @@ mod tests {
 
     #[test]
     fn runtime_write_classification_matches_limit_types() {
-        assert_eq!(classify_runtime_write("Reactor:SP"), RuntimeWriteKind::Basic);
-        assert_eq!(classify_runtime_write("Reactor:Mode"), RuntimeWriteKind::Basic);
+        assert_eq!(classify_runtime_write("VP_Splitter:OperatingMode"), RuntimeWriteKind::Basic);
+        assert_eq!(classify_runtime_write("VP_Splitter:Robustness"), RuntimeWriteKind::Basic);
         assert_eq!(classify_runtime_write("Reactor:LowLimit"), RuntimeWriteKind::OperationalLimit);
         assert_eq!(classify_runtime_write("Reactor:HighLimit"), RuntimeWriteKind::OperationalLimit);
         assert_eq!(classify_runtime_write("Reactor:LowLowLimit"), RuntimeWriteKind::SafetyLimit);
         assert_eq!(classify_runtime_write("Reactor:HighHighLimit"), RuntimeWriteKind::SafetyLimit);
+        assert_eq!(classify_runtime_write("VP_Splitter:SaveConfiguration"), RuntimeWriteKind::SafetyLimit);
+        assert_eq!(classify_runtime_write("MV1:SP"), RuntimeWriteKind::SafetyLimit);
+        assert_eq!(classify_runtime_write("MV1:SP_Target"), RuntimeWriteKind::SafetyLimit);
     }
 
     #[test]
     fn runtime_write_permission_mapping_is_correct() {
-        assert_eq!(required_runtime_write_permission("Unit:SP"), Permission::RuntimeWriteBasic);
+        assert_eq!(required_runtime_write_permission("Unit:OperatingMode"), Permission::RuntimeWriteBasic);
         assert_eq!(required_runtime_write_permission("Unit:LowLimit"), Permission::RuntimeWriteLimitsOperational);
         assert_eq!(required_runtime_write_permission("Unit:HighHighLimit"), Permission::RuntimeWriteLimitsSafety);
+        assert_eq!(required_runtime_write_permission("Unit:SaveConfiguration"), Permission::RuntimeWriteLimitsSafety);
     }
 
     #[test]
     fn viewer_cannot_write_setpoints_or_limits() {
-        assert!(!can_write_number(Role::Viewer, "Loop:SP"));
+        assert!(!can_write_number(Role::Viewer, "Unit:OperatingMode"));
         assert!(!can_write_number(Role::Viewer, "Loop:LowLimit"));
         assert!(!can_write_number(Role::Viewer, "Loop:HighHighLimit"));
     }
 
     #[test]
     fn operator_can_write_setpoints_and_operational_limits_but_not_safety_limits() {
-        assert!(can_write_number(Role::Operator, "Loop:SP"));
-        assert!(can_write_number(Role::Operator, "Loop:Mode"));
+        assert!(can_write_number(Role::Operator, "Unit:OperatingMode"));
+        assert!(can_write_number(Role::Operator, "Unit:Robustness"));
+        assert!(can_write_number(Role::Operator, "MV1:Target"));
         assert!(can_write_number(Role::Operator, "Loop:LowLimit"));
         assert!(!can_write_number(Role::Operator, "Loop:HighHighLimit"));
+        assert!(!can_write_number(Role::Operator, "Unit:SaveConfiguration"));
+        assert!(!can_write_number(Role::Operator, "MV1:SP"));
+        assert!(!can_write_number(Role::Operator, "MV1:SP_Target"));
+        assert!(!can_write_number(Role::Operator, "CV1:RankHigh"));
+        assert!(!can_write_number(Role::Operator, "CV1:DynEceHigh"));
+        assert!(!can_write_number(Role::Operator, "MV1:LpCost"));
+        assert!(!can_write_number(Role::Operator, "MV1:MaxUp"));
+        assert!(!can_write_number(Role::Operator, "MV1:Weight"));
     }
 
     #[test]
     fn engineer_and_admin_can_write_all_runtime_levels() {
         for role in [Role::Engineer, Role::Admin] {
-            assert!(can_write_number(role, "Loop:SP"));
+            assert!(can_write_number(role, "Unit:OperatingMode"));
             assert!(can_write_number(role, "Loop:LowLimit"));
             assert!(can_write_number(role, "Loop:LowLowLimit"));
+            assert!(can_write_number(role, "Unit:SaveConfiguration"));
+            assert!(can_write_number(role, "CV1:DynEceHigh"));
         }
     }
 }

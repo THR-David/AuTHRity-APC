@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useTagStore } from '../store/tagStore';
 import { ToggleSwitch } from './ToggleSwitch';
 import { NextRunDisplay } from './NextRunDisplay';
+import { hasRoleAtLeast, type UserRole } from '../lib/api';
 
 interface ModelInfo {
   name: string;
@@ -11,11 +12,13 @@ interface ModelInfo {
 interface PlantOverviewProps {
   wsRef: React.RefObject<WebSocket | null>;
   onSelectModel: (name: string) => void;
+  currentRole: UserRole;
 }
 
-export const PlantOverview: React.FC<PlantOverviewProps> = ({ wsRef, onSelectModel }) => {
+export const PlantOverview: React.FC<PlantOverviewProps> = ({ wsRef, onSelectModel, currentRole }) => {
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [loading, setLoading] = useState(true);
+  const canOperate = hasRoleAtLeast(currentRole, 'operator');
 
   // 1. Fetch Models and Determine Prefixes
   useEffect(() => {
@@ -51,6 +54,7 @@ export const PlantOverview: React.FC<PlantOverviewProps> = ({ wsRef, onSelectMod
   }, []);
 
   const handleWrite = (nodeId: string, value: number) => {
+    if (!canOperate) return;
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
     wsRef.current.send(JSON.stringify({ type: "WRITE", nodeId, value }));
   };
@@ -93,6 +97,7 @@ export const PlantOverview: React.FC<PlantOverviewProps> = ({ wsRef, onSelectMod
           <ModelCard 
             key={model.name} 
             model={model} 
+            canOperate={canOperate}
             onToggle={handleToggle}
             onSelect={() => onSelectModel(model.name)}
           />
@@ -103,13 +108,16 @@ export const PlantOverview: React.FC<PlantOverviewProps> = ({ wsRef, onSelectMod
 };
 
 // --- SUB-COMPONENT FOR INDIVIDUAL CARD ---
-const ModelCard = ({ model, onToggle, onSelect }: { 
+const ModelCard = ({ model, canOperate, onToggle, onSelect }: { 
     model: ModelInfo, 
+    canOperate: boolean,
     onToggle: (p: string, m: number, c: boolean, k: boolean) => void,
     onSelect: () => void
 }) => {
-    // Subscribe to specific mode tag
+    // Subscribe to specific mode & diagnostics tags
     const opModeVal = useTagStore(state => state.tags[`${model.prefix}:OperatingMode`]?.value);
+    const ctrlStatus = useTagStore(state => state.tags[`${model.prefix}:ControllerStatus`]?.value);
+    const whyOff = useTagStore(state => state.tags[`${model.prefix}:WhyOff`]?.value);
     const mode = typeof opModeVal === 'number' ? opModeVal : 0;
     
     const calcOn = mode >= 1;
@@ -122,7 +130,24 @@ const ModelCard = ({ model, onToggle, onSelect }: {
                     <h3 className="text-lg font-bold text-white cursor-pointer hover:text-indigo-400" onClick={onSelect}>
                         {model.name}
                     </h3>
-                    <div className="text-xs text-slate-500 font-mono mt-1">{model.prefix}</div>
+                    <div className="text-xs text-slate-500 font-mono mt-1 flex items-center gap-2">
+                        <span>{model.prefix}</span>
+                        {typeof ctrlStatus === 'string' && ctrlStatus && (
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                ctrlStatus === 'Active' ? 'bg-emerald-900/40 text-emerald-300' :
+                                ctrlStatus === 'Fault' ? 'bg-red-900/40 text-red-300' :
+                                ctrlStatus === 'Monitor' ? 'bg-blue-900/40 text-blue-300' :
+                                'bg-slate-800 text-slate-400'
+                            }`}>
+                                {ctrlStatus}
+                            </span>
+                        )}
+                    </div>
+                    {typeof whyOff === 'string' && whyOff && whyOff !== 'OK' && (
+                        <div className="text-[11px] font-mono text-amber-400 mt-1 truncate max-w-[220px]" title={whyOff}>
+                            {whyOff}
+                        </div>
+                    )}
                 </div>
                 {/* Next Run Display */}
                 <div className="bg-slate-950 rounded-lg p-2 border border-slate-800">
@@ -138,6 +163,7 @@ const ModelCard = ({ model, onToggle, onSelect }: {
                     <ToggleSwitch 
                         label="Calculator"
                         enabled={calcOn}
+                        disabled={!canOperate}
                         onToggle={() => onToggle(model.prefix, mode, false, true)}
                         colorOn="bg-blue-500"
                     />
@@ -163,7 +189,7 @@ const ModelCard = ({ model, onToggle, onSelect }: {
                     <ToggleSwitch 
                         label="Control"
                         enabled={controlOn}
-                        disabled={!calcOn}
+                        disabled={!canOperate || !calcOn}
                         onToggle={() => onToggle(model.prefix, mode, true, false)}
                         colorOn="bg-emerald-500"
                     />

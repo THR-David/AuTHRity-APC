@@ -1,6 +1,6 @@
 // src/project.rs
 //
-// DMCplus-style Project Workspace:
+// APC Modeling Project Workspace:
 //   • Datasets & Vectors (with derived formulas, roles, and Include/Exclude bad-data Slices)
 //   • Master Model (with per-cell provenance tracking)
 //   • Identification Cases (Multi-TTSS Subspace + FIR, Unconstrained & Constrained, over
@@ -787,6 +787,155 @@ impl GainConstraint {
 pub enum ModelFamily {
     Subspace,
     Fir,
+    Synthesized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CaseKind {
+    #[default]
+    Identification,
+    Convoluted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SynthesisOp {
+    /// Discrete cascade convolution: `scale * (ΔS_a * S_b)` where `S_a: A -> B` and `S_b: B -> C`.
+    #[default]
+    Convolve,
+    /// Linear combination: `coeff_a * S_a + coeff_b * S_b` (e.g. sum, difference, or weighted blend).
+    LinearCombine,
+}
+
+impl SynthesisOp {
+    pub fn label(self) -> &'static str {
+        match self {
+            SynthesisOp::Convolve => "Convolve (A->B * B->C)",
+            SynthesisOp::LinearCombine => "Linear (a*S1 + b*S2)",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            SynthesisOp::Convolve => "Convolve",
+            SynthesisOp::LinearCombine => "Combine",
+        }
+    }
+}
+
+/// Points to a step-response curve either in the Master Model (`case_name == ""`)
+/// or in another Case (`case_name == "<Case Name>"`) of the active controller.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CurveSourceRef {
+    #[serde(default)]
+    pub case_name: String,
+    #[serde(default)]
+    pub output_name: String,
+    #[serde(default)]
+    pub input_name: String,
+}
+
+impl CurveSourceRef {
+    pub fn source_label(&self) -> &str {
+        if self.case_name.is_empty() {
+            "Master"
+        } else {
+            self.case_name.as_str()
+        }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        !self.output_name.trim().is_empty() && !self.input_name.trim().is_empty()
+    }
+
+    pub fn short_desc(&self) -> String {
+        if !self.is_valid() {
+            return "(select curve)".to_string();
+        }
+        format!("[{}] {} -> {}", self.source_label(), self.input_name, self.output_name)
+    }
+}
+
+/// One curve synthesis recipe row inside a Convoluted Case.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConvolutionRecipe {
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+    pub target_input: String,
+    pub target_output: String,
+    #[serde(default)]
+    pub op: SynthesisOp,
+    #[serde(default)]
+    pub source_a: CurveSourceRef,
+    #[serde(default)]
+    pub source_b: CurveSourceRef,
+    /// Unit-conversion scale factor for `Convolve`, or multiplier `a` for `LinearCombine`.
+    #[serde(default = "default_one_f64")]
+    pub coeff_a: f64,
+    /// Multiplier `b` for `LinearCombine` (unused in `Convolve`).
+    #[serde(default = "default_one_f64")]
+    pub coeff_b: f64,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+impl Default for ConvolutionRecipe {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            target_input: String::new(),
+            target_output: String::new(),
+            op: SynthesisOp::Convolve,
+            source_a: CurveSourceRef::default(),
+            source_b: CurveSourceRef::default(),
+            coeff_a: 1.0,
+            coeff_b: 1.0,
+        }
+    }
+}
+
+impl ConvolutionRecipe {
+    pub fn formula_summary(&self) -> String {
+        match self.op {
+            SynthesisOp::Convolve => {
+                let scale_prefix = if (self.coeff_a - 1.0).abs() > 1e-6 {
+                    format!("{:.3} * ", self.coeff_a)
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{}Δ({}->{}) * ({}->{})",
+                    scale_prefix,
+                    self.source_a.input_name,
+                    self.source_a.output_name,
+                    self.source_b.input_name,
+                    self.source_b.output_name,
+                )
+            }
+            SynthesisOp::LinearCombine => {
+                let a = format!("{:+.3}*({}->{})", self.coeff_a, self.source_a.input_name, self.source_a.output_name);
+                if self.source_b.is_valid() && self.coeff_b.abs() > 1e-12 {
+                    format!(
+                        "{} {:+.3}*({}->{})",
+                        a, self.coeff_b, self.source_b.input_name, self.source_b.output_name
+                    )
+                } else {
+                    a
+                }
+            }
+        }
+    }
+}
+
+/// Snapshot of an existing curve available as an input to a Convoluted Case.
+#[derive(Debug, Clone)]
+pub struct AvailableCurveInfo {
+    pub source: CurveSourceRef,
+    pub steady_state_gain: f64,
+    pub dt_sec: f64,
+    pub is_integrating: bool,
+    pub step_curve: Vec<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -802,7 +951,7 @@ pub struct IdentifiedInputCurve {
     pub fopdt_params: Option<(f64, f64, f64)>, // Optional FOPDT approximation (K, tau, dead_time)
 }
 
-/// One candidate model inside a DMCplus Identification Bank (e.g., Subspace 360m [Unc], FIR 180m [Con]).
+/// One candidate model inside an Identification Bank (e.g., Subspace 360m [Unc], FIR 180m [Con]).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CandidateModelResult {
     pub label: String,
@@ -831,7 +980,7 @@ pub struct CandidateModelResult {
     pub curves: Vec<IdentifiedInputCurve>,
 }
 
-/// One DMC3-style Subspace Parameter Trial row (defines exact TTSS & resolution independently of Master `Ts`).
+/// One Subspace Parameter Trial row (defines exact TTSS & resolution independently of Master `Ts`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubspaceTrial {
     pub ttss_min: f64,
@@ -847,7 +996,7 @@ impl SubspaceTrial {
     }
 }
 
-/// One DMC3-style FIR Parameter Trial row (defines exact TTSS, number of coefficients, and smoothing λ).
+/// One FIR Parameter Trial row (defines exact TTSS, number of coefficients, and smoothing λ).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FirTrial {
     pub ttss_min: f64,
@@ -953,17 +1102,23 @@ pub struct CaseCvBankResult {
     pub selected_candidate: usize,
 }
 
-/// A DMCplus-style Identification Case under the Controller section.
+/// An Identification Case under the Controller section.
 /// During identification, variables are simply **Dependents (Y)** and **Independents (U)**
 /// picked freely from the Case's Dataset(s) — MV / DV / CV controller roles are only assigned
 /// later when promoting curves into the Master Model.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IdCase {
     pub name: String,
+    /// Standard data-driven `Identification` Case vs. curve-synthesis `Convoluted` Case.
+    #[serde(default)]
+    pub kind: CaseKind,
     /// Optional Case Folder name (e.g. "Product Qualities", "Mass Balance") for organizing large controllers.
     #[serde(default)]
     pub folder: String,
-    pub dataset_indices: Vec<usize>, // Which project datasets feed this Case
+    pub dataset_indices: Vec<usize>, // Which project datasets feed this Case (optional validation dataset for Convoluted Cases)
+    /// Curve synthesis recipes when `kind == CaseKind::Convoluted`.
+    #[serde(default)]
+    pub synthesis_recipes: Vec<ConvolutionRecipe>,
     /// Optional Case-local sample time in seconds (`None` = inherit Master Model `sample_time`).
     #[serde(default)]
     pub sample_time_sec: Option<f64>,
@@ -988,7 +1143,7 @@ pub struct IdCase {
     #[serde(default)]
     pub gain_constraints: Vec<Vec<String>>,
 
-    // DMC3 / DMCplus Multi-TTSS Parameter Trials
+    // Multi-TTSS Parameter Trials
     pub run_subspace: bool,
     #[serde(default)]
     pub trial_template: String,
@@ -1015,8 +1170,10 @@ impl IdCase {
         let (sub_trials, fir_trials) = build_trial_template(tmpl);
         Self {
             name,
+            kind: CaseKind::Identification,
             folder: String::new(),
             dataset_indices: if dataset_count > 0 { vec![0] } else { Vec::new() },
+            synthesis_recipes: Vec::new(),
             sample_time_sec: None,
             dependents: Vec::new(),
             independents: Vec::new(),
@@ -1037,6 +1194,18 @@ impl IdCase {
             results: Vec::new(),
             last_status: "Select dataset(s), pick Independents & Dependents, then click Identify Case.".to_string(),
         }
+    }
+
+    /// Create a brand-new empty **Convoluted Case** (curve synthesis via cascade convolution or linear combination).
+    pub fn new_convoluted(name: String, dataset_count: usize) -> Self {
+        let mut c = Self::new(name, &StudioModel::default(), dataset_count);
+        c.kind = CaseKind::Convoluted;
+        c.last_status = "Add cascade convolution or linear-combination recipes, then click Synthesize.".to_string();
+        c
+    }
+
+    pub fn is_convoluted(&self) -> bool {
+        self.kind == CaseKind::Convoluted
     }
 
     pub fn apply_trial_template(&mut self, name: &str) {
@@ -1068,7 +1237,7 @@ impl IdCase {
         }
 
         self.dataset_indices.retain(|&idx| idx < dataset_count);
-        if self.dataset_indices.is_empty() && dataset_count > 0 {
+        if self.dataset_indices.is_empty() && dataset_count > 0 && self.kind == CaseKind::Identification {
             self.dataset_indices.push(0);
         }
         for bank in &mut self.results {
@@ -1353,6 +1522,233 @@ impl SteadyStateOperatingPoint {
     }
 }
 
+/// One monetarily priced CV / stream row in the LP Cost Calculator.
+/// Its steady-state gain from each MV is multiplied by `gain_scale` (e.g. `0.5` to convert `%OP -> Flow`)
+/// and then by `cost_per_unit` (`+` = Cost, `-` = Value) to project indirect cost onto each MV.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PricedCvItem {
+    pub cv_name: String,
+    pub cost_per_unit: f64,
+    #[serde(default = "default_one_f64")]
+    pub gain_scale: f64,
+}
+
+fn default_one_f64() -> f64 {
+    1.0
+}
+
+/// Persisted steady-state LP Cost Calculator inputs (Direct MV Cost + Indirect Priced CV Economics).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LpCostCalculatorConfig {
+    #[serde(default)]
+    pub priced_cvs: Vec<PricedCvItem>,
+    /// Direct monetary cost (+) / value (-) per unit MV, keyed by MV name.
+    #[serde(default)]
+    pub direct_mv_costs: HashMap<String, f64>,
+}
+
+impl LpCostCalculatorConfig {
+    /// Compute `(direct_cost, per_cv_indirect_costs, total_lp_cost)` for every MV in `model`.
+    pub fn evaluate(&self, model: &StudioModel) -> Vec<(f64, Vec<(f64, f64)>, f64)> {
+        let gains = model.current_mv_gain_matrix();
+        let cv_index: HashMap<&str, usize> = model
+            .cvs
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.name.as_str(), i))
+            .collect();
+
+        model
+            .mvs
+            .iter()
+            .enumerate()
+            .map(|(j, mv)| {
+                let direct = self.direct_mv_costs.get(&mv.name).copied().unwrap_or(0.0);
+                let mut total = direct;
+                let mut breakdown = Vec::with_capacity(self.priced_cvs.len());
+                for item in &self.priced_cvs {
+                    let eff_gain = cv_index
+                        .get(item.cv_name.as_str())
+                        .and_then(|&ci| gains.get(ci).and_then(|r| r.get(j)).copied())
+                        .unwrap_or(0.0)
+                        * item.gain_scale;
+                    let indirect = eff_gain * item.cost_per_unit;
+                    total += indirect;
+                    breakdown.push((eff_gain, indirect));
+                }
+                (direct, breakdown, total)
+            })
+            .collect()
+    }
+
+    pub fn rename_cv(&mut self, old_name: &str, new_name: &str) {
+        for item in &mut self.priced_cvs {
+            if item.cv_name == old_name {
+                item.cv_name = new_name.to_string();
+            }
+        }
+    }
+
+    pub fn rename_mv(&mut self, old_name: &str, new_name: &str) {
+        if let Some(v) = self.direct_mv_costs.remove(old_name) {
+            self.direct_mv_costs.insert(new_name.to_string(), v);
+        }
+    }
+}
+
+/// Helper to collect available source curves across the active Controller (Master Model + other Cases).
+impl StudioController {
+    /// List all non-zero curves available as sources for a Convoluted Case
+    /// (excludes `exclude_case_idx` to prevent self-recursion).
+    pub fn list_available_curves(&self, exclude_case_idx: Option<usize>) -> Vec<AvailableCurveInfo> {
+        let mut out = Vec::new();
+        let master_dt = self.master.sample_time.max(0.1);
+        let mv_curves = self.master.active_mv_curves();
+        let dv_curves = self.master.active_dv_curves();
+
+        // 1. Master Model MV & DV curves
+        for (ci, cv) in self.master.cvs.iter().enumerate() {
+            for (mj, mv) in self.master.mvs.iter().enumerate() {
+                if let Some(curve) = mv_curves.get(ci).and_then(|r| r.get(mj)) {
+                    let peak = curve.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+                    if peak > 1e-12 {
+                        let gain = if cv.is_integrating {
+                            crate::model::curve_tail_ramp_rate(curve, master_dt)
+                        } else {
+                            curve.last().copied().unwrap_or(0.0)
+                        };
+                        out.push(AvailableCurveInfo {
+                            source: CurveSourceRef {
+                                case_name: String::new(),
+                                output_name: cv.name.clone(),
+                                input_name: mv.name.clone(),
+                            },
+                            steady_state_gain: gain,
+                            dt_sec: master_dt,
+                            is_integrating: cv.is_integrating,
+                            step_curve: curve.clone(),
+                        });
+                    }
+                }
+            }
+            for (dj, dv) in self.master.dvs.iter().enumerate() {
+                if let Some(curve) = dv_curves.get(ci).and_then(|r| r.get(dj)) {
+                    let peak = curve.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+                    if peak > 1e-12 {
+                        let gain = if cv.is_integrating {
+                            crate::model::curve_tail_ramp_rate(curve, master_dt)
+                        } else {
+                            curve.last().copied().unwrap_or(0.0)
+                        };
+                        out.push(AvailableCurveInfo {
+                            source: CurveSourceRef {
+                                case_name: String::new(),
+                                output_name: cv.name.clone(),
+                                input_name: dv.name.clone(),
+                            },
+                            steady_state_gain: gain,
+                            dt_sec: master_dt,
+                            is_integrating: cv.is_integrating,
+                            step_curve: curve.clone(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Selected candidate curves from every other Case in this Controller
+        for (c_idx, case) in self.cases.iter().enumerate() {
+            if Some(c_idx) == exclude_case_idx {
+                continue;
+            }
+            for bank in &case.results {
+                let Some(cand) = bank.candidates.get(bank.selected_candidate) else {
+                    continue;
+                };
+                let c_dt = if cand.dt_sec > 0.05 { cand.dt_sec } else { master_dt };
+                for ic in &cand.curves {
+                    let peak = ic.step_curve.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+                    if peak > 1e-12 {
+                        out.push(AvailableCurveInfo {
+                            source: CurveSourceRef {
+                                case_name: case.name.clone(),
+                                output_name: bank.cv_name.clone(),
+                                input_name: ic.input_name.clone(),
+                            },
+                            steady_state_gain: ic.steady_state_gain,
+                            dt_sec: c_dt,
+                            is_integrating: ic.is_integrating || cand.is_integrating,
+                            step_curve: ic.step_curve.clone(),
+                        });
+                    }
+                }
+            }
+        }
+
+        out
+    }
+
+    /// Resolve a specific `CurveSourceRef` from the Master Model or another Case.
+    pub fn resolve_curve_source(
+        &self,
+        src: &CurveSourceRef,
+        exclude_case_idx: Option<usize>,
+    ) -> Option<AvailableCurveInfo> {
+        if !src.is_valid() {
+            return None;
+        }
+        let master_dt = self.master.sample_time.max(0.1);
+        if src.case_name.is_empty() {
+            let mv_curves = self.master.active_mv_curves();
+            let dv_curves = self.master.active_dv_curves();
+            let ci = self.master.cvs.iter().position(|c| c.name == src.output_name)?;
+            let is_int = self.master.cvs[ci].is_integrating;
+            let curve = if let Some(mj) = self.master.mvs.iter().position(|m| m.name == src.input_name) {
+                mv_curves.get(ci).and_then(|r| r.get(mj))?.clone()
+            } else if let Some(dj) = self.master.dvs.iter().position(|d| d.name == src.input_name) {
+                dv_curves.get(ci).and_then(|r| r.get(dj))?.clone()
+            } else {
+                return None;
+            };
+            let gain = if is_int {
+                crate::model::curve_tail_ramp_rate(&curve, master_dt)
+            } else {
+                curve.last().copied().unwrap_or(0.0)
+            };
+            return Some(AvailableCurveInfo {
+                source: src.clone(),
+                steady_state_gain: gain,
+                dt_sec: master_dt,
+                is_integrating: is_int,
+                step_curve: curve,
+            });
+        }
+
+        for (c_idx, case) in self.cases.iter().enumerate() {
+            if Some(c_idx) == exclude_case_idx || case.name != src.case_name {
+                continue;
+            }
+            for bank in &case.results {
+                if bank.cv_name != src.output_name {
+                    continue;
+                }
+                let cand = bank.candidates.get(bank.selected_candidate)?;
+                let c_dt = if cand.dt_sec > 0.05 { cand.dt_sec } else { master_dt };
+                if let Some(ic) = cand.curves.iter().find(|c| c.input_name == src.input_name) {
+                    return Some(AvailableCurveInfo {
+                        source: src.clone(),
+                        steady_state_gain: ic.steady_state_gain,
+                        dt_sec: c_dt,
+                        is_integrating: ic.is_integrating || cand.is_integrating,
+                        step_curve: ic.step_curve.clone(),
+                    });
+                }
+            }
+        }
+        None
+    }
+}
+
 /// One self-contained APC Controller inside a `StudioProject`.
 /// Multiple controllers share the same project `datasets` (raw step-test data, calculated
 /// vectors, slices, and interpolations), making it effortless to branch/compare alternatives
@@ -1372,6 +1768,9 @@ pub struct StudioController {
     /// Persisted Steady-State Simulator starting measurements, service flags & DV steps.
     #[serde(default)]
     pub ss_op: SteadyStateOperatingPoint,
+    /// Persisted LP Cost Calculator inputs (direct MV costs + priced CV streams).
+    #[serde(default)]
+    pub lp_cost_calc: LpCostCalculatorConfig,
 }
 
 impl Default for StudioController {
@@ -1384,6 +1783,7 @@ impl Default for StudioController {
             mv_provenance: Vec::new(),
             dv_provenance: Vec::new(),
             ss_op: SteadyStateOperatingPoint::default(),
+            lp_cost_calc: LpCostCalculatorConfig::default(),
         };
         ctrl.cases.push(IdCase::new("Case_1_Main".to_string(), &ctrl.master, 0));
         ctrl.sync_dimensions(0);
@@ -1410,6 +1810,7 @@ impl StudioController {
             mv_provenance: Vec::new(),
             dv_provenance: Vec::new(),
             ss_op: SteadyStateOperatingPoint::default(),
+            lp_cost_calc: LpCostCalculatorConfig::default(),
         };
         ctrl.cases.push(IdCase::new("Case_1".to_string(), &ctrl.master, dataset_count));
         ctrl.sync_dimensions(dataset_count);
@@ -1490,7 +1891,7 @@ impl StudioController {
     }
 }
 
-/// Top-level AuTHRity Model Studio Workspace (DMCplus Project).
+/// Top-level AuTHRity Model Studio Workspace (`.amsp` Project).
 /// Persists shared datasets (with sacred raw data, folders, slices, non-destructive interpolations,
 /// and calculated formulas) alongside one or more `StudioController`s (each with its own Master Model,
 /// Identification Cases, and provenance).
@@ -1895,11 +2296,18 @@ impl StudioProject {
             if let Ok(bytes) = serde_json::to_vec(&ctrl.ss_op) {
                 bytes.hash(&mut h);
             }
+            if let Ok(bytes) = serde_json::to_vec(&ctrl.lp_cost_calc) {
+                bytes.hash(&mut h);
+            }
             ctrl.cases.len().hash(&mut h);
             for c in &ctrl.cases {
                 c.name.hash(&mut h);
+                (c.kind as u8).hash(&mut h);
                 c.folder.hash(&mut h);
                 c.dataset_indices.hash(&mut h);
+                if let Ok(bytes) = serde_json::to_vec(&c.synthesis_recipes) {
+                    bytes.hash(&mut h);
+                }
                 c.dependents.hash(&mut h);
                 c.independents.hash(&mut h);
                 c.active_dependents.hash(&mut h);
@@ -1996,5 +2404,286 @@ impl AppPreferences {
         self.recent_projects.insert(0, s);
         self.recent_projects.truncate(8);
         self.save();
+    }
+}
+
+// =========================================================================
+// ZERO-RAW-COPY PROJECT SNAPSHOT & UNDO / REDO HISTORY STACK
+// =========================================================================
+
+#[derive(Clone)]
+struct VectorMetaSnapshot {
+    name: String,
+    description: String,
+    units: String,
+    role: VectorRole,
+    formula: Option<String>,
+    /// Ordinal index among non-calculated raw vectors (`None` for calculated vectors).
+    raw_ordinal: Option<usize>,
+}
+
+#[derive(Clone)]
+struct DatasetMetaSnapshot {
+    name: String,
+    source: String,
+    start_epoch_sec: Option<f64>,
+    row_count: usize,
+    raw_vector_count: usize,
+    vector_meta: Vec<VectorMetaSnapshot>,
+    slices: Vec<DataSlice>,
+    interpolations: Vec<InterpolationEdit>,
+    vector_lists: Vec<VectorList>,
+    next_edit_id: u64,
+}
+
+impl DatasetMetaSnapshot {
+    fn capture(ds: &StudioDataset) -> Self {
+        let mut raw_ord = 0usize;
+        let mut vector_meta = Vec::with_capacity(ds.vectors.len());
+        for v in &ds.vectors {
+            let ord = if v.formula.is_none() {
+                let o = raw_ord;
+                raw_ord += 1;
+                Some(o)
+            } else {
+                None
+            };
+            vector_meta.push(VectorMetaSnapshot {
+                name: v.name.clone(),
+                description: v.description.clone(),
+                units: v.units.clone(),
+                role: v.role,
+                formula: v.formula.clone(),
+                raw_ordinal: ord,
+            });
+        }
+        Self {
+            name: ds.name.clone(),
+            source: ds.source.clone(),
+            start_epoch_sec: ds.start_epoch_sec,
+            row_count: ds.timestamps_sec.len(),
+            raw_vector_count: raw_ord,
+            vector_meta,
+            slices: ds.slices.clone(),
+            interpolations: ds.interpolations.clone(),
+            vector_lists: ds.vector_lists.clone(),
+            next_edit_id: ds.next_edit_id,
+        }
+    }
+
+    /// Apply metadata back onto `ds` without ever cloning or mutating sacred `raw_values`,
+    /// then deterministically replay interpolations and calculated formulas.
+    fn apply_to(&self, ds: &mut StudioDataset) -> bool {
+        ds.ensure_raw_values();
+        let mut live_raws: Vec<Vec<f64>> = Vec::new();
+        for v in &mut ds.vectors {
+            if v.formula.is_none() {
+                live_raws.push(std::mem::take(&mut v.raw_values));
+            }
+        }
+        if ds.timestamps_sec.len() != self.row_count || live_raws.len() != self.raw_vector_count {
+            // Put raw_values back untouched if dataset identity doesn't match
+            let mut it = live_raws.into_iter();
+            for v in &mut ds.vectors {
+                if v.formula.is_none() {
+                    if let Some(rv) = it.next() {
+                        v.raw_values = rv;
+                    }
+                }
+            }
+            return false;
+        }
+
+        let mut raw_slots: Vec<Option<Vec<f64>>> = live_raws.into_iter().map(Some).collect();
+        let mut rebuilt = Vec::with_capacity(self.vector_meta.len());
+        for vm in &self.vector_meta {
+            let raw_values = match vm.raw_ordinal {
+                Some(o) => raw_slots.get_mut(o).and_then(|s| s.take()).unwrap_or_default(),
+                None => Vec::new(),
+            };
+            rebuilt.push(DataVector {
+                name: vm.name.clone(),
+                description: vm.description.clone(),
+                units: vm.units.clone(),
+                role: vm.role,
+                formula: vm.formula.clone(),
+                raw_values,
+                values: Vec::new(),
+            });
+        }
+
+        ds.name = self.name.clone();
+        ds.source = self.source.clone();
+        ds.start_epoch_sec = self.start_epoch_sec;
+        ds.vectors = rebuilt;
+        ds.slices = self.slices.clone();
+        ds.interpolations = self.interpolations.clone();
+        ds.vector_lists = self.vector_lists.clone();
+        ds.next_edit_id = self.next_edit_id;
+        ds.recompute_effective_vectors();
+        true
+    }
+}
+
+/// Lightweight project snapshot for Undo / Redo.
+/// Normal edits store ONLY dataset metadata (0 bytes of `raw_values` or `timestamps_sec` copied);
+/// `full_datasets` is populated ONLY when a dataset is deleted or added so even dataset deletion is undoable.
+#[derive(Clone)]
+pub struct ProjectSnapshot {
+    project_name: String,
+    active_controller: usize,
+    controllers: Vec<StudioController>,
+    datasets_meta: Vec<DatasetMetaSnapshot>,
+    full_datasets: Option<Vec<StudioDataset>>,
+}
+
+impl ProjectSnapshot {
+    pub fn capture(project: &StudioProject) -> Self {
+        Self {
+            project_name: project.project_name.clone(),
+            active_controller: project.active_controller,
+            controllers: project.controllers.clone(),
+            datasets_meta: project
+                .datasets
+                .iter()
+                .map(DatasetMetaSnapshot::capture)
+                .collect(),
+            full_datasets: None,
+        }
+    }
+
+    fn capture_with_full_datasets(project: &StudioProject) -> Self {
+        let mut s = Self::capture(project);
+        s.full_datasets = Some(project.datasets.clone());
+        s
+    }
+
+    fn apply_to(self, project: &mut StudioProject) {
+        project.project_name = self.project_name;
+        project.active_controller = self.active_controller;
+        project.controllers = self.controllers;
+
+        if let Some(full) = self.full_datasets {
+            project.datasets = full;
+            for ds in &mut project.datasets {
+                ds.recompute_effective_vectors();
+            }
+        } else {
+            // If Undo rolls back a newly-imported dataset at the end, truncate cleanly
+            if project.datasets.len() > self.datasets_meta.len() {
+                project.datasets.truncate(self.datasets_meta.len());
+            }
+            for (ds, meta) in project.datasets.iter_mut().zip(self.datasets_meta.iter()) {
+                let _ = meta.apply_to(ds);
+            }
+        }
+        project.sync_all();
+    }
+}
+
+/// Bounded Undo / Redo history stack driven automatically by `StudioProject::structural_fingerprint()`.
+pub struct UndoHistory {
+    undo_stack: std::collections::VecDeque<ProjectSnapshot>,
+    redo_stack: Vec<ProjectSnapshot>,
+    current_snapshot: ProjectSnapshot,
+    current_fp: u64,
+    max_steps: usize,
+}
+
+impl UndoHistory {
+    pub const DEFAULT_MAX_STEPS: usize = 25;
+
+    pub fn new(project: &StudioProject) -> Self {
+        Self {
+            undo_stack: std::collections::VecDeque::with_capacity(Self::DEFAULT_MAX_STEPS),
+            redo_stack: Vec::new(),
+            current_snapshot: ProjectSnapshot::capture(project),
+            current_fp: project.structural_fingerprint(),
+            max_steps: Self::DEFAULT_MAX_STEPS,
+        }
+    }
+
+    pub fn reset(&mut self, project: &StudioProject) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.current_snapshot = ProjectSnapshot::capture(project);
+        self.current_fp = project.structural_fingerprint();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    pub fn undo_len(&self) -> usize {
+        self.undo_stack.len()
+    }
+
+    pub fn redo_len(&self) -> usize {
+        self.redo_stack.len()
+    }
+
+    /// Call right before deleting a Dataset so Undo can restore the full deleted dataset.
+    pub fn record_before_dataset_delete(&mut self, project: &StudioProject) {
+        self.current_snapshot = ProjectSnapshot::capture_with_full_datasets(project);
+        self.current_fp = project.structural_fingerprint();
+    }
+
+    /// Detect any structural change since the last captured state and push the prior state to Undo.
+    pub fn record_if_changed(&mut self, project: &StudioProject) -> bool {
+        let cur_fp = project.structural_fingerprint();
+        if cur_fp == self.current_fp {
+            return false;
+        }
+        let prev = std::mem::replace(&mut self.current_snapshot, ProjectSnapshot::capture(project));
+        self.undo_stack.push_back(prev);
+        while self.undo_stack.len() > self.max_steps {
+            self.undo_stack.pop_front();
+        }
+        self.redo_stack.clear();
+        self.current_fp = cur_fp;
+        true
+    }
+
+    /// Undo the most recent change. Returns `true` if a state was restored.
+    pub fn undo(&mut self, project: &mut StudioProject) -> bool {
+        let Some(prev) = self.undo_stack.pop_back() else {
+            return false;
+        };
+        // If current project has more datasets than `prev` (e.g. undoing a dataset import),
+        // preserve full datasets on the Redo entry so Redo restores the imported dataset cleanly.
+        let redo_entry = if project.datasets.len() != prev.datasets_meta.len() {
+            ProjectSnapshot::capture_with_full_datasets(project)
+        } else {
+            ProjectSnapshot::capture(project)
+        };
+        self.redo_stack.push(redo_entry);
+        prev.apply_to(project);
+        self.current_snapshot = ProjectSnapshot::capture(project);
+        self.current_fp = project.structural_fingerprint();
+        true
+    }
+
+    /// Redo the most recently undone change. Returns `true` if a state was restored.
+    pub fn redo(&mut self, project: &mut StudioProject) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        let undo_entry = if project.datasets.len() != next.datasets_meta.len() {
+            ProjectSnapshot::capture_with_full_datasets(project)
+        } else {
+            ProjectSnapshot::capture(project)
+        };
+        self.undo_stack.push_back(undo_entry);
+        while self.undo_stack.len() > self.max_steps {
+            self.undo_stack.pop_front();
+        }
+        next.apply_to(project);
+        self.current_snapshot = ProjectSnapshot::capture(project);
+        self.current_fp = project.structural_fingerprint();
+        true
     }
 }

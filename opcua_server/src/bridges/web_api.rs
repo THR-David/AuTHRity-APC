@@ -323,9 +323,16 @@ async fn hot_reload_nodes(
                 Err(e) => error!("❌ Failed to save persistence file {}: {}", file_path, e),
             }
             
-            // 2. Inject Nodes
+            // 2. Non-destructive Node Merge
             match opcua::inject_nodes(state.namespace, state.node_manager, file, &model_name) {
-                Ok(_) => (StatusCode::OK, format!("Deployed & Saved {}", model_name)).into_response(),
+                Ok(summary) => (
+                    StatusCode::OK,
+                    format!(
+                        "Synced {} ({} created, {} preserved live, {} resized)",
+                        model_name, summary.created, summary.preserved, summary.resized
+                    ),
+                )
+                    .into_response(),
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
             }
         }

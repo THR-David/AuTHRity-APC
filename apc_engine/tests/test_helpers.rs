@@ -2,6 +2,7 @@
 use authrity_apc_engine::config::*;
 
 /// Create a minimal 1x1 model for testing
+#[allow(dead_code)]
 pub fn create_simple_1x1_model() -> UnifiedModel {
     UnifiedModel {
         metadata: Metadata {
@@ -32,13 +33,11 @@ pub fn create_simple_1x1_model() -> UnifiedModel {
                 dyn_ece_low: None,
                 rank: 1,
                 rank_low: None,
-                lp_cost: 0.0,
                 bias_filter: 1.0,
                 disturbance_model: authrity_apc_engine::config::DisturbanceModel::OutputStep,
                 disturbance_tau_min: 0.0,
                 analyzer_delay_min: 0.0,
                 prediction_start_min: 0.0,
-                optimization_mode: OptimizationMode::Target { value: 50.0 },
                 is_integrating: false,
                 is_intermittent: false,
                 intermittent_timeout_min: 60.0,
@@ -51,13 +50,11 @@ pub fn create_simple_1x1_model() -> UnifiedModel {
                 limits: CvLimits {
                     low_low: 10.0,
                     low: 20.0,
-                    target: 50.0,
                     high: 80.0,
                     high_high: 90.0,
                 },
                 node_ids: CvNodes {
                     pv: "CV1:PV".to_string(),
-                    target: "CV1:Target".to_string(),
                     prediction: "CV1:Pred".to_string(),
                     status: None,
                     limits: LimitNodes {
@@ -80,7 +77,7 @@ pub fn create_simple_1x1_model() -> UnifiedModel {
                 mv_pv_tol: 0.0,
                 validity_low: None,
                 validity_high: None,
-                optimization_mode: MvOptimizationMode::Target { value: 50.0 },
+                optimization_mode: MvOptimizationMode::MinCost,
                 target: None,
                 target_weight: 0.0,
                 lp_cost: 0.0,
@@ -94,6 +91,7 @@ pub fn create_simple_1x1_model() -> UnifiedModel {
                 node_ids: MvNodes {
                     pv: "MV1:PV".to_string(),
                     sp: "MV1:SP".to_string(),
+                    sp_target: Some("MV1:SP_Target".to_string()),
                     op: "MV1:OP".to_string(),
                     mode: "MV1:Mode".to_string(),
                     why_off: None,
@@ -110,13 +108,7 @@ pub fn create_simple_1x1_model() -> UnifiedModel {
             dvs: vec![],
         },
         physics: Physics {
-            gain: vec![],
-            tau: vec![],
-            dead_time: vec![],
-            gain_dv: vec![],
-            tau_dv: vec![],
-            dead_time_dv: vec![],
-            // Simple step response: MV 1% move → CV changes ~0.5 at steady state
+            // Simple step response: MV 1% move -> CV changes ~0.5 at steady state
             // Match prediction_horizon exactly (10 steps)
             step_coefficients: vec![
                 vec![vec![0.0, 0.0, 0.1, 0.25, 0.4, 0.5, 0.5, 0.5, 0.5, 0.5]],
@@ -127,6 +119,7 @@ pub fn create_simple_1x1_model() -> UnifiedModel {
 }
 
 /// Create a 2x2 model (2 CVs, 2 MVs) for MIMO testing
+#[allow(dead_code)]
 pub fn create_2x2_model() -> UnifiedModel {
     let mut model = create_simple_1x1_model();
     
@@ -141,13 +134,11 @@ pub fn create_2x2_model() -> UnifiedModel {
         dyn_ece_low: None,
         rank: 1,
         rank_low: None,
-        lp_cost: 0.0,
         bias_filter: 1.0,
         disturbance_model: authrity_apc_engine::config::DisturbanceModel::OutputStep,
         disturbance_tau_min: 0.0,
         analyzer_delay_min: 0.0,
         prediction_start_min: 0.0,
-        optimization_mode: OptimizationMode::Target { value: 45.0 },
         is_integrating: false,
         is_intermittent: false,
         intermittent_timeout_min: 60.0,
@@ -160,13 +151,11 @@ pub fn create_2x2_model() -> UnifiedModel {
         limits: CvLimits {
             low_low: 10.0,
             low: 20.0,
-            target: 45.0,
             high: 80.0,
             high_high: 90.0,
         },
         node_ids: CvNodes {
             pv: "CV2:PV".to_string(),
-            target: "CV2:Target".to_string(),
             prediction: "CV2:Pred".to_string(),
             status: None,
             limits: LimitNodes {
@@ -191,7 +180,7 @@ pub fn create_2x2_model() -> UnifiedModel {
         mv_pv_tol: 0.0,
         validity_low: None,
         validity_high: None,
-        optimization_mode: MvOptimizationMode::Target { value: 50.0 },
+        optimization_mode: MvOptimizationMode::MinCost,
         target: None,
         target_weight: 0.0,
         lp_cost: 0.0,
@@ -205,6 +194,7 @@ pub fn create_2x2_model() -> UnifiedModel {
         node_ids: MvNodes {
             pv: "MV2:PV".to_string(),
             sp: "MV2:SP".to_string(),
+            sp_target: Some("MV2:SP_Target".to_string()),
             op: "MV2:OP".to_string(),
             mode: "MV2:Mode".to_string(),
             why_off: None,
@@ -237,6 +227,7 @@ pub fn create_2x2_model() -> UnifiedModel {
 }
 
 /// Create a 1x1 model with 1 DV for disturbance testing
+#[allow(dead_code)]
 pub fn create_model_with_dv() -> UnifiedModel {
     let mut model = create_simple_1x1_model();
     

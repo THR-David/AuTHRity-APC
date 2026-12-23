@@ -95,64 +95,110 @@ impl ModelStudioApp {
                             }
                         }
                         ActiveView::CaseWorkbench => {
-                            // DMC3-inspired Case Sub-Views: Variables | Parameter Trials | Constraints | Models | Predict
-                            let active_con = self
+                            let is_conv = self
                                 .project
                                 .ctrl()
                                 .cases
                                 .get(self.cases_state.selected_case)
-                                .map(|c| c.active_constraint_count())
-                                .unwrap_or(0);
-                            for &tab in CaseSubTab::ALL {
-                                let icon = match tab {
-                                    CaseSubTab::Variables => Icon::VariablesTable,
-                                    CaseSubTab::Trials => Icon::Sliders,
-                                    CaseSubTab::Constraints => Icon::ConstraintLock,
-                                    CaseSubTab::Models => Icon::StepModels,
-                                    CaseSubTab::Predict => Icon::PredictFit,
-                                };
-                                let lbl = if tab == CaseSubTab::Constraints && active_con > 0 {
-                                    format!("Constraints ({})", active_con)
-                                } else {
-                                    tab.label().to_string()
-                                };
-                                let mut is_on = self.cases_state.sub_tab == tab;
+                                .map(|c| c.is_convoluted())
+                                .unwrap_or(false);
+                            if is_conv {
+                                // Convoluted Case Sub-Views: Synthesis | Predict
+                                for &(tab, icon, lbl) in &[
+                                    (CaseSubTab::Models, Icon::Formula, "Synthesis"),
+                                    (CaseSubTab::Predict, Icon::PredictFit, "Predict"),
+                                ] {
+                                    let mut is_on = self.cases_state.sub_tab == tab;
+                                    if tokens
+                                        .icon_toggle_button(ui, &mut is_on, icon, lbl, tokens.teal)
+                                        .clicked()
+                                    {
+                                        self.cases_state.sub_tab = tab;
+                                    }
+                                }
+
+                                ui.separator();
+
                                 if tokens
-                                    .icon_toggle_button(ui, &mut is_on, icon, &lbl, tokens.accent_cases)
+                                    .icon_accent_button(ui, Icon::Play, "Synthesize", tokens.ok)
                                     .clicked()
                                 {
-                                    self.cases_state.sub_tab = tab;
+                                    self.cases_state.pending_run = true;
                                 }
-                            }
+                                let has_results = self
+                                    .project
+                                    .ctrl()
+                                    .cases
+                                    .get(self.cases_state.selected_case)
+                                    .map(|c| !c.results.is_empty())
+                                    .unwrap_or(false);
+                                if has_results
+                                    && tokens
+                                        .icon_accent_button(ui, Icon::Promote, "Promote All -> Master", tokens.teal)
+                                        .clicked()
+                                {
+                                    self.cases_state.pending_promote_all = true;
+                                }
+                            } else {
+                                // Identification Case Sub-Views: Variables | Parameter Trials | Constraints | Models | Predict
+                                let active_con = self
+                                    .project
+                                    .ctrl()
+                                    .cases
+                                    .get(self.cases_state.selected_case)
+                                    .map(|c| c.active_constraint_count())
+                                    .unwrap_or(0);
+                                for &tab in CaseSubTab::ALL {
+                                    let icon = match tab {
+                                        CaseSubTab::Variables => Icon::VariablesTable,
+                                        CaseSubTab::Trials => Icon::Sliders,
+                                        CaseSubTab::Constraints => Icon::ConstraintLock,
+                                        CaseSubTab::Models => Icon::StepModels,
+                                        CaseSubTab::Predict => Icon::PredictFit,
+                                    };
+                                    let lbl = if tab == CaseSubTab::Constraints && active_con > 0 {
+                                        format!("Constraints ({})", active_con)
+                                    } else {
+                                        tab.label().to_string()
+                                    };
+                                    let mut is_on = self.cases_state.sub_tab == tab;
+                                    if tokens
+                                        .icon_toggle_button(ui, &mut is_on, icon, &lbl, tokens.accent_cases)
+                                        .clicked()
+                                    {
+                                        self.cases_state.sub_tab = tab;
+                                    }
+                                }
 
-                            ui.separator();
+                                ui.separator();
 
-                            if self.cases_state.is_running() {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(
-                                        RichText::new("Identifying...")
-                                            .small()
-                                            .strong()
-                                            .color(tokens.warn),
-                                    );
-                                });
-                            } else if tokens.icon_accent_button(ui, Icon::Play, "Identify Case", tokens.ok).clicked() {
-                                self.cases_state.pending_run = true;
-                            }
-                            let has_results = self
-                                .project
-                                .ctrl()
-                                .cases
-                                .get(self.cases_state.selected_case)
-                                .map(|c| !c.results.is_empty())
-                                .unwrap_or(false);
-                            if has_results
-                                && tokens
-                                    .icon_accent_button(ui, Icon::Promote, "Promote All -> Master", tokens.accent_cases)
-                                    .clicked()
-                            {
-                                self.cases_state.pending_promote_all = true;
+                                if self.cases_state.is_running() {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label(
+                                            RichText::new("Identifying...")
+                                                .small()
+                                                .strong()
+                                                .color(tokens.warn),
+                                        );
+                                    });
+                                } else if tokens.icon_accent_button(ui, Icon::Play, "Identify Case", tokens.ok).clicked() {
+                                    self.cases_state.pending_run = true;
+                                }
+                                let has_results = self
+                                    .project
+                                    .ctrl()
+                                    .cases
+                                    .get(self.cases_state.selected_case)
+                                    .map(|c| !c.results.is_empty())
+                                    .unwrap_or(false);
+                                if has_results
+                                    && tokens
+                                        .icon_accent_button(ui, Icon::Promote, "Promote All -> Master", tokens.accent_cases)
+                                        .clicked()
+                                {
+                                    self.cases_state.pending_promote_all = true;
+                                }
                             }
                         }
                         ActiveView::Optimization => {
@@ -260,14 +306,15 @@ impl ModelStudioApp {
                             }
                             ui.separator();
                             if tokens
-                                .icon_accent_button(ui, Icon::Save, "Save Model JSON...", tokens.accent_deploy)
+                                .icon_accent_button(ui, Icon::Save, "Export Release Bundle (.zip)...", tokens.accent_deploy)
+                                .on_hover_text("Export single MOC / air-gapped archive (model.json + DCS IO CSV + SHA-256 manifest)")
                                 .clicked()
                             {
-                                self.deploy_state.trigger_save_json(&self.project.ctrl().master);
+                                self.deploy_state.trigger_save_release_bundle(&self.project.ctrl().master);
                                 self.project_status = self.deploy_state.status_message.clone();
                             }
-                            if ui.button("Save OPC UA YAML...").clicked() {
-                                self.deploy_state.trigger_save_yaml(&self.project.ctrl().master);
+                            if ui.button("Save Model JSON...").clicked() {
+                                self.deploy_state.trigger_save_json(&self.project.ctrl().master);
                                 self.project_status = self.deploy_state.status_message.clone();
                             }
                             if ui.button("Export DCS IO CSV...").clicked() {
@@ -277,11 +324,6 @@ impl ModelStudioApp {
                             ui.separator();
                             if ui.button("Open Model JSON...").clicked() {
                                 self.deploy_state.trigger_open_json(&mut self.project.ctrl_mut().master);
-                                self.project.sync_all();
-                                self.project_status = self.deploy_state.status_message.clone();
-                            }
-                            if ui.button("Import Legacy (.mdl)...").clicked() {
-                                self.deploy_state.trigger_import_legacy(&mut self.project.ctrl_mut().master);
                                 self.project.sync_all();
                                 self.project_status = self.deploy_state.status_message.clone();
                             }

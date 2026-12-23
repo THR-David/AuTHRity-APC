@@ -1,5 +1,14 @@
-import React, { useState, useEffect } from 'react';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ReferenceLine,
+  ResponsiveContainer,
+} from 'recharts';
 
 interface ModelMetadata {
   name: string;
@@ -20,11 +29,12 @@ interface CVModel {
   name: string;
   description?: string;
   units?: string;
-  weight?: number;
+  rank?: number;
+  rank_low?: number;
+  is_integrating?: boolean;
   limits?: {
     low_low?: number;
     low?: number;
-    target?: number;
     high?: number;
     high_high?: number;
   };
@@ -51,12 +61,6 @@ interface DVModel {
 }
 
 interface PhysicsData {
-  gain?: number[][];
-  tau?: number[][];
-  dead_time?: number[][];
-  gain_dv?: number[][];
-  tau_dv?: number[][];
-  dead_time_dv?: number[][];
   step_coefficients?: number[][][]; // CV x MV x time_steps
   dv_coefficients?: number[][][];   // CV x DV x time_steps
 }
@@ -77,22 +81,65 @@ interface SelectedCell {
   inputIdx: number;
   inputType: 'MV' | 'DV';
   cvName: string;
+  cvUnits: string;
   inputName: string;
-  chartData: Array<{ time: number; gain: number }>;
+  inputUnits: string;
+  isIntegrating: boolean;
+  steadyGain: number;
+  rampSlopePerMin: number;
+  chartData: Array<{ timeMin: number; gain: number }>;
 }
 
 interface ModelsTabProps {
   controllerId: string;
 }
 
+const formatBound = (v: number): string => {
+  const av = Math.abs(v);
+  let s: string;
+  if (av >= 100) s = v.toFixed(0);
+  else if (av >= 10) s = v.toFixed(1);
+  else if (av >= 0.1) s = v.toFixed(2);
+  else s = v.toFixed(3);
+  return s.includes('.') ? s.replace(/\.?0+$/, '') : s;
+};
+
+const formatGainLabel = (val: number, isIntegrating: boolean): string => {
+  if (isIntegrating) {
+    return `${val >= 0 ? '+' : ''}${val.toFixed(4)}/m`;
+  }
+  const av = Math.abs(val);
+  const digits = av >= 10 ? 2 : 3;
+  return `${val >= 0 ? '+' : ''}${val.toFixed(digits)}`;
+};
+
+const formatCvRankSubtitle = (cv: CVModel): string => {
+  const rkHi = cv.rank ?? 1;
+  const rkLo = cv.rank_low ?? rkHi;
+  const hiOff = rkHi >= 9999;
+  const loOff = rkLo >= 9999;
+  let rkStr: string;
+  if (hiOff && loOff) rkStr = 'Indication';
+  else if (rkHi === rkLo) rkStr = `Rank ${rkHi}`;
+  else rkStr = `R:${hiOff ? 'off' : rkHi}/${loOff ? 'off' : rkLo}`;
+  return cv.units ? `${rkStr} · ${cv.units}` : rkStr;
+};
+
+const curveStrokeColor = (val: number, isIntegrating: boolean): string => {
+  const eps = isIntegrating ? 1e-5 : 1e-6;
+  if (val > eps) return '#a3be8c'; // Nordic sage green (matches Model Studio)
+  if (val < -eps) return '#d06670'; // Nordic coral red (matches Model Studio)
+  return '#7dd3fc'; // Subtle sky cyan for near-zero / biphasic
+};
+
 export const ModelsTab: React.FC<ModelsTabProps> = ({ controllerId }) => {
   const [model, setModel] = useState<PhysicsModel | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedCell, setSelectedCell] = useState<SelectedCell | null>(null);
-  const [compactMode, setCompactMode] = useState(false);
+  const [sharedColumnY, setSharedColumnY] = useState(true);
+  const [hideDvs, setHideDvs] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
-  const [hoveredCell, setHoveredCell] = useState<{ cvIdx: number; inputIdx: number; inputType: 'MV' | 'DV' } | null>(null);
 
   const fetchModel = async () => {
     setLoading(true);
@@ -127,12 +174,49 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({ controllerId }) => {
     fetchModel();
   }, [controllerId]);
 
+  const getStepResponse = (cvIdx: number, inputIdx: number, inputType: 'MV' | 'DV'): number[] => {
+    if (!model?.physics) return [];
+    if (inputType === 'MV' && model.physics.step_coefficients) {
+      return model.physics.step_coefficients[cvIdx]?.[inputIdx] || [];
+    }
+    if (inputType === 'DV' && model.physics.dv_coefficients) {
+      return model.physics.dv_coefficients[cvIdx]?.[inputIdx] || [];
+    }
+    return [];
+  };
+
+  // Precompute symmetric per-CV-column Y-scale bounds (matching Model Studio's Shared Column Y-Scale)
+  const colYMax = useMemo(() => {
+    if (!model) return [] as number[];
+    const cvs = model.variables.cvs;
+    const mvs = model.variables.mvs;
+    const dvs = hideDvs ? [] : (model.variables.dvs || []);
+    return cvs.map((_, cvIdx) => {
+      let maxAbs = 0;
+      for (let j = 0; j < mvs.length; j++) {
+        const coeffs = model.physics?.step_coefficients?.[cvIdx]?.[j] || [];
+        for (let k = 0; k < coeffs.length; k++) {
+          const a = Math.abs(coeffs[k]);
+          if (a > maxAbs) maxAbs = a;
+        }
+      }
+      for (let d = 0; d < dvs.length; d++) {
+        const coeffs = model.physics?.dv_coefficients?.[cvIdx]?.[d] || [];
+        for (let k = 0; k < coeffs.length; k++) {
+          const a = Math.abs(coeffs[k]);
+          if (a > maxAbs) maxAbs = a;
+        }
+      }
+      return Math.max(maxAbs * 1.15, 1e-4);
+    });
+  }, [model, hideDvs]);
+
   if (loading) {
     return (
-      <div className="h-full flex items-center justify-center">
+      <div className="h-full flex items-center justify-center py-20">
         <div className="text-center">
-          <div className="inline-block animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mb-4"></div>
-          <p className="text-slate-400">Loading active controller model...</p>
+          <div className="inline-block animate-spin rounded-full h-10 w-10 border-b-2 border-indigo-400 mb-3"></div>
+          <p className="text-slate-400 text-sm">Loading active controller model...</p>
         </div>
       </div>
     );
@@ -140,14 +224,13 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({ controllerId }) => {
 
   if (error) {
     return (
-      <div className="h-full flex items-center justify-center">
+      <div className="h-full flex items-center justify-center py-20">
         <div className="text-center">
-          <span className="text-4xl mb-4 block">⚠️</span>
-          <h3 className="text-xl font-bold mb-2 text-amber-400">No Active Controller</h3>
-          <p className="text-slate-400 mb-4">{error}</p>
+          <h3 className="text-lg font-bold mb-2 text-amber-400">No Active Controller</h3>
+          <p className="text-slate-400 text-sm mb-4">{error}</p>
           <button
             onClick={fetchModel}
-            className="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm transition-colors"
+            className="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-1.5 rounded text-xs font-bold transition-colors"
           >
             Retry
           </button>
@@ -158,190 +241,250 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({ controllerId }) => {
 
   if (!model) {
     return (
-      <div className="h-full flex items-center justify-center text-slate-500">
+      <div className="h-full flex items-center justify-center text-slate-500 py-20">
         No model data available
       </div>
     );
   }
 
-  const cvCount = model.variables.cvs.length;
-  const mvCount = model.variables.mvs.length;
-  const dvCount = model.variables.dvs?.length || 0;
+  const cvs = model.variables.cvs;
+  const mvs = model.variables.mvs;
+  const dvs = model.variables.dvs || [];
+  const sampleTime = model.tuning.sample_time || 60;
+  const pHorizon = model.tuning.prediction_horizon || 0;
+  const ttssMin = Math.round((pHorizon * sampleTime) / 60);
 
-  const cellHeight = compactMode ? 'h-24' : 'h-32';
-  const cellWidth = compactMode ? 'w-32' : 'w-40';
+  const q = searchTerm.trim().toLowerCase();
+  const mvMatches = mvs
+    .map((mv, idx) => ({ mv, idx }))
+    .filter(({ mv }) => !q || mv.name.toLowerCase().includes(q) || (mv.description || '').toLowerCase().includes(q));
+  const dvMatches = (hideDvs ? [] : dvs)
+    .map((dv, idx) => ({ dv, idx }))
+    .filter(({ dv }) => !q || dv.name.toLowerCase().includes(q) || (dv.description || '').toLowerCase().includes(q));
+  const cvMatches = cvs
+    .map((cv, idx) => ({ cv, idx }))
+    .filter(({ cv }) => !q || cv.name.toLowerCase().includes(q) || (cv.description || '').toLowerCase().includes(q));
 
-  // Filter logic: show all relationships involving matching variables
-  const mvMatches = model.variables.mvs.filter(mv => 
-    mv.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    mv.description?.toLowerCase().includes(searchTerm.toLowerCase())
-  );
-  
-  const dvMatches = model.variables.dvs?.filter(dv => 
-    dv.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    dv.description?.toLowerCase().includes(searchTerm.toLowerCase())
-  ) || [];
-  
-  const cvMatches = model.variables.cvs.filter(cv => 
-    cv.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    cv.description?.toLowerCase().includes(searchTerm.toLowerCase())
-  );
-
-  // If search is active, show:
-  // - All CVs if an input matches (to see all relationships with that input)
-  // - All inputs if a CV matches (to see all relationships with that CV)
-  // - Only matches if both sides have matches
   const hasInputMatch = mvMatches.length > 0 || dvMatches.length > 0;
   const hasCvMatch = cvMatches.length > 0;
-  
-  const filteredCVs = searchTerm === '' 
-    ? model.variables.cvs 
-    : (hasInputMatch && !hasCvMatch ? model.variables.cvs : cvMatches);
-  
-  const filteredMVs = searchTerm === ''
-    ? model.variables.mvs
-    : (hasCvMatch && !hasInputMatch ? model.variables.mvs : mvMatches);
-  
-  const filteredDVs = searchTerm === ''
-    ? (model.variables.dvs || [])
-    : (hasCvMatch && !hasInputMatch ? (model.variables.dvs || []) : dvMatches);
 
-  // Helper: Generate step response curve from FOPDT parameters
-  const generateStepResponse = (gain: number, tau: number, deadTime: number, sampleTime: number, horizon: number): number[] => {
-    const response: number[] = [];
-    for (let i = 0; i < horizon; i++) {
-      const t = i * sampleTime;
-      if (t < deadTime) {
-        response.push(0);
-      } else {
-        const value = gain * (1 - Math.exp(-(t - deadTime) / tau));
-        response.push(value);
-      }
-    }
-    return response;
+  const visibleCvs = !q
+    ? cvs.map((cv, idx) => ({ cv, idx }))
+    : hasInputMatch && !hasCvMatch
+      ? cvs.map((cv, idx) => ({ cv, idx }))
+      : cvMatches;
+
+  const visibleMvs = !q
+    ? mvs.map((mv, idx) => ({ mv, idx }))
+    : hasCvMatch && !hasInputMatch
+      ? mvs.map((mv, idx) => ({ mv, idx }))
+      : mvMatches;
+
+  const visibleDvs = hideDvs
+    ? []
+    : !q
+      ? dvs.map((dv, idx) => ({ dv, idx }))
+      : hasCvMatch && !hasInputMatch
+        ? dvs.map((dv, idx) => ({ dv, idx }))
+        : dvMatches;
+
+  type InputRow = {
+    type: 'MV' | 'DV';
+    idx: number;
+    name: string;
+    units: string;
+    description?: string;
   };
 
-  // Helper: Get step response coefficients (from step_coefficients or generated from FOPDT)
-  const getStepResponse = (cvIdx: number, inputIdx: number, inputType: 'MV' | 'DV'): number[] => {
-    if (!model?.physics) return [];
-    
-    // Check if we have step_coefficients (step_response model)
-    if (inputType === 'MV' && model.physics.step_coefficients) {
-      return model.physics.step_coefficients[cvIdx]?.[inputIdx] || [];
-    }
-    if (inputType === 'DV' && model.physics.dv_coefficients) {
-      return model.physics.dv_coefficients[cvIdx]?.[inputIdx] || [];
-    }
-    
-    // Otherwise generate from parametric model (FOPDT)
-    const gain = inputType === 'MV' 
-      ? model.physics.gain?.[cvIdx]?.[inputIdx] ?? 0
-      : model.physics.gain_dv?.[cvIdx]?.[inputIdx] ?? 0;
-    
-    const tau = inputType === 'MV'
-      ? model.physics.tau?.[cvIdx]?.[inputIdx] ?? 60
-      : model.physics.tau_dv?.[cvIdx]?.[inputIdx] ?? 60;
-    
-    const deadTime = inputType === 'MV'
-      ? model.physics.dead_time?.[cvIdx]?.[inputIdx] ?? 0
-      : model.physics.dead_time_dv?.[cvIdx]?.[inputIdx] ?? 0;
-    
-    if (gain === 0) return [];
-    
-    return generateStepResponse(gain, tau, deadTime, model.tuning.sample_time, model.tuning.prediction_horizon);
-  };
+  const inputRows: InputRow[] = [
+    ...visibleMvs.map(({ mv, idx }) => ({
+      type: 'MV' as const,
+      idx,
+      name: mv.name,
+      units: mv.units || '',
+      description: mv.description,
+    })),
+    ...visibleDvs.map(({ dv, idx }) => ({
+      type: 'DV' as const,
+      idx,
+      name: dv.name,
+      units: dv.units || '',
+      description: dv.description,
+    })),
+  ];
 
-  // Helper: Check if interaction has data
-  const hasData = (coeffs: number[]): boolean => {
-    return coeffs.length > 0 && coeffs.some(v => Math.abs(v) > 1e-10);
+  const openCellModal = (row: InputRow, cv: CVModel, cvIdx: number, coeffs: number[]) => {
+    const isInt = Boolean(cv.is_integrating);
+    const n = coeffs.length;
+    const steadyGain = n > 0 ? coeffs[n - 1] : 0;
+    const rampSlopePerMin =
+      isInt && n >= 2 ? ((coeffs[n - 1] - coeffs[n - 2]) * 60) / Math.max(sampleTime, 0.1) : 0;
+    const chartData = coeffs.map((gain, k) => ({
+      timeMin: Number((((k + 1) * sampleTime) / 60).toFixed(2)),
+      gain,
+    }));
+    setSelectedCell({
+      cvIdx,
+      inputIdx: row.idx,
+      inputType: row.type,
+      cvName: cv.name,
+      cvUnits: cv.units || '',
+      inputName: row.name,
+      inputUnits: row.units || '',
+      isIntegrating: isInt,
+      steadyGain,
+      rampSlopePerMin,
+      chartData,
+    });
   };
 
   const renderInteractionDetail = () => {
     if (!selectedCell) return null;
+    const {
+      cvName,
+      cvUnits,
+      inputName,
+      inputUnits,
+      inputType,
+      isIntegrating,
+      steadyGain,
+      rampSlopePerMin,
+      chartData,
+    } = selectedCell;
 
-    const { cvName, inputName, inputType, chartData, cvIdx, inputIdx } = selectedCell;
-    
-    // Calculate metrics
-    const finalGain = chartData.length > 0 ? chartData[chartData.length - 1].gain : 0;
-    const initialGain = chartData.length > 1 ? chartData[1].gain : 0;
-    
-    // Find 95% settling time
-    const steadyStateValue = finalGain;
-    const threshold = Math.abs(steadyStateValue * 0.95);
-    let settlingIndex = chartData.findIndex(pt => Math.abs(pt.gain) >= threshold);
-    const settlingTime = settlingIndex >= 0 ? chartData[settlingIndex].time : chartData[chartData.length - 1]?.time || 0;
+    const metricVal = isIntegrating ? rampSlopePerMin : steadyGain;
+    const stroke = curveStrokeColor(metricVal, isIntegrating);
+
+    // Deadtime estimate (first sample exceeding 2% of peak magnitude)
+    const peakAbs = chartData.reduce((m, pt) => Math.max(m, Math.abs(pt.gain)), 0);
+    const deadIdx = peakAbs > 1e-9 ? chartData.findIndex(pt => Math.abs(pt.gain) >= 0.02 * peakAbs) : -1;
+    const deadtimeMin = deadIdx >= 0 ? chartData[deadIdx].timeMin : 0;
+
+    // 95% settling time (for self-regulating CVs)
+    const settleThresh = Math.abs(steadyGain * 0.95);
+    const settleIdx =
+      !isIntegrating && settleThresh > 1e-9
+        ? chartData.findIndex(pt => Math.abs(pt.gain) >= settleThresh)
+        : -1;
+    const settleMin = settleIdx >= 0 ? chartData[settleIdx].timeMin : ttssMin;
+
+    const unitRatio =
+      cvUnits && inputUnits ? `${cvUnits} / ${inputUnits}` : cvUnits || 'Response';
 
     return (
-      <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 backdrop-blur-sm animate-in fade-in duration-200"
-           onClick={() => setSelectedCell(null)}>
-        <div className="bg-slate-900 border-2 border-blue-500 rounded-xl p-6 max-w-4xl w-full max-h-[90vh] overflow-y-auto shadow-2xl"
-             onClick={(e) => e.stopPropagation()}>
+      <div
+        className="fixed inset-0 bg-black/75 flex items-center justify-center z-50 backdrop-blur-sm animate-in fade-in duration-150"
+        onClick={() => setSelectedCell(null)}
+      >
+        <div
+          className="bg-[#1b222c] border border-slate-600/80 rounded-xl p-6 max-w-4xl w-full max-h-[90vh] overflow-y-auto shadow-2xl"
+          onClick={e => e.stopPropagation()}
+        >
           <div className="flex items-start justify-between mb-4">
             <div>
-              <h3 className="text-2xl font-bold text-white mb-1">
-                {inputName} → {cvName}
-              </h3>
-              <p className="text-sm text-slate-400">
-                {inputType} step response | {chartData.length} points @ {model.tuning.sample_time}s intervals
+              <div className="flex items-center gap-2.5 mb-1">
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${
+                    inputType === 'MV'
+                      ? 'bg-sky-900/40 text-sky-300 border-sky-500/40'
+                      : 'bg-amber-900/40 text-amber-300 border-amber-500/40'
+                  }`}
+                >
+                  {inputType}
+                </span>
+                <h3 className="text-xl font-bold text-slate-100 font-mono">
+                  {inputName} → {cvName}
+                </h3>
+                {isIntegrating && (
+                  <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-amber-900/40 text-amber-300 border border-amber-500/40">
+                    RAMP
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-400">
+                Unit step response · {chartData.length} scans @ {sampleTime}s ({ttssMin} min TTSS)
               </p>
             </div>
             <button
               onClick={() => setSelectedCell(null)}
-              className="text-slate-400 hover:text-white transition-colors text-3xl leading-none"
+              className="text-slate-400 hover:text-white transition-colors text-2xl leading-none px-2 py-0.5 rounded hover:bg-slate-800"
+              aria-label="Close"
             >
               ×
             </button>
           </div>
 
-          {/* Large Step Response Chart */}
-          <div className="bg-slate-950 rounded-lg border border-slate-700 p-4 mb-6" style={{ height: '400px' }}>
+          <div className="bg-[#12171f] rounded-lg border border-slate-700/80 p-4 mb-5" style={{ height: '380px' }}>
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={chartData} margin={{ top: 20, right: 30, bottom: 40, left: 60 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
-                <XAxis 
-                  dataKey="time" 
+              <LineChart data={chartData} margin={{ top: 16, right: 24, bottom: 28, left: 20 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#283344" />
+                <ReferenceLine y={0} stroke="#64748b" strokeDasharray="4 3" />
+                <XAxis
+                  dataKey="timeMin"
                   stroke="#94a3b8"
-                  label={{ value: 'Time (s)', position: 'bottom', offset: 0, fill: '#94a3b8' }}
+                  tick={{ fontSize: 11 }}
+                  label={{ value: 'Time (min)', position: 'insideBottom', offset: -14, fill: '#94a3b8', fontSize: 11 }}
                 />
-                <YAxis 
+                <YAxis
                   stroke="#94a3b8"
-                  label={{ value: `Gain (${model.variables.cvs[cvIdx]?.units || 'CV'}/${inputType === 'MV' ? model.variables.mvs[inputIdx]?.units : model.variables.dvs?.[inputIdx]?.units || 'input'})`, angle: -90, position: 'insideLeft', fill: '#94a3b8' }}
+                  tick={{ fontSize: 11 }}
+                  width={68}
+                  label={{ value: unitRatio, angle: -90, position: 'insideLeft', fill: '#94a3b8', fontSize: 11 }}
                 />
-                <Tooltip 
-                  contentStyle={{ backgroundColor: '#1e293b', border: '1px solid #475569', borderRadius: '8px' }}
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#1e2633',
+                    border: '1px solid #475569',
+                    borderRadius: '6px',
+                    fontSize: '12px',
+                  }}
                   labelStyle={{ color: '#94a3b8' }}
+                  labelFormatter={v => `t = ${v} min`}
+                  formatter={(v: any) => [Number(v).toFixed(4), `${cvName} <- ${inputName}`]}
                 />
-                <Line 
-                  type="monotone" 
-                  dataKey="gain" 
-                  stroke={inputType === 'MV' ? '#fbbf24' : '#ec4899'} 
-                  strokeWidth={3} 
-                  dot={{ fill: inputType === 'MV' ? '#fbbf24' : '#ec4899', r: 4 }}
+                <Line
+                  type="monotone"
+                  dataKey="gain"
+                  stroke={stroke}
+                  strokeWidth={2.5}
+                  dot={false}
+                  activeDot={{ r: 4, fill: stroke }}
+                  isAnimationActive={false}
                 />
               </LineChart>
             </ResponsiveContainer>
           </div>
 
-          {/* Step Response Metrics */}
           <div className="grid grid-cols-3 gap-4">
-            <div className="bg-slate-800 rounded-lg p-4 border border-slate-700">
-              <div className="text-xs uppercase font-bold text-slate-400 mb-2">Initial Gain</div>
-              <div className={`text-3xl font-bold font-mono ${initialGain > 0 ? 'text-emerald-400' : initialGain < 0 ? 'text-rose-400' : 'text-slate-500'}`}>
-                {initialGain.toFixed(4)}
+            <div className="bg-[#151b24] rounded-lg p-3.5 border border-slate-700/70">
+              <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400 mb-1">
+                {isIntegrating ? 'Tail Ramp Slope' : 'Steady-State Gain'}
               </div>
+              <div className="text-2xl font-bold font-mono" style={{ color: stroke }}>
+                {formatGainLabel(metricVal, isIntegrating)}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">{unitRatio}</div>
             </div>
 
-            <div className="bg-slate-800 rounded-lg p-4 border border-slate-700">
-              <div className="text-xs uppercase font-bold text-slate-400 mb-2">Final Gain</div>
-              <div className={`text-3xl font-bold font-mono ${finalGain > 0 ? 'text-emerald-400' : finalGain < 0 ? 'text-rose-400' : 'text-slate-500'}`}>
-                {finalGain.toFixed(4)}
+            <div className="bg-[#151b24] rounded-lg p-3.5 border border-slate-700/70">
+              <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400 mb-1">
+                Apparent Deadtime
               </div>
+              <div className="text-2xl font-bold font-mono text-slate-200">
+                {deadtimeMin.toFixed(1)} min
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Time to 2% of peak response</div>
             </div>
 
-            <div className="bg-slate-800 rounded-lg p-4 border border-slate-700">
-              <div className="text-xs uppercase font-bold text-slate-400 mb-2">Steady State Time</div>
-              <div className="text-3xl font-bold text-blue-400 font-mono">
-                {Math.floor(settlingTime / 60)} min
+            <div className="bg-[#151b24] rounded-lg p-3.5 border border-slate-700/70">
+              <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400 mb-1">
+                {isIntegrating ? 'Horizon End Value' : '95% Settling Time'}
+              </div>
+              <div className="text-2xl font-bold font-mono text-sky-300">
+                {isIntegrating ? `${steadyGain >= 0 ? '+' : ''}${steadyGain.toFixed(2)}` : `${settleMin.toFixed(1)} min`}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                {isIntegrating ? `At t = ${ttssMin} min` : `TTSS = ${ttssMin} min`}
               </div>
             </div>
           </div>
@@ -350,266 +493,283 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({ controllerId }) => {
     );
   };
 
-  return (
-    <div className="space-y-6 animate-in fade-in duration-300">
-      
-      <div className="bg-slate-900/50 rounded-xl border-2 border-slate-700/50 overflow-hidden shadow-lg">
-        <div className="p-4">
-          <div className="flex items-start justify-between">
-            <div className="flex-1">
-              <div className="flex items-center gap-3 mb-2">
-                <h2 className="text-2xl font-bold text-slate-100">{model.metadata.name}</h2>
-                <span className="px-2 py-1 bg-emerald-900/30 border border-emerald-700/40 text-emerald-400 text-xs font-bold rounded uppercase tracking-wide">
-                  ✓ Active
-                </span>
-                {/* Compact dimension badges */}
-                <div className="flex items-center gap-2 ml-4 text-xs">
-                  <span className="px-2 py-1 bg-slate-800 border border-slate-700 rounded text-slate-300 font-bold">
-                    {cvCount} CVs
-                  </span>
-                  <span className="px-2 py-1 bg-slate-800 border border-slate-700 rounded text-slate-300 font-bold">
-                    {mvCount} MVs
-                  </span>
-                  {dvCount > 0 && (
-                    <span className="px-2 py-1 bg-slate-800 border border-slate-700 rounded text-slate-300 font-bold">
-                      {dvCount} DVs
-                    </span>
-                  )}
-                  <span className="px-2 py-1 bg-slate-800 border border-slate-700 rounded text-slate-300 font-bold">
-                    {cvCount * (mvCount + dvCount)} interactions
-                  </span>
-                </div>
-              </div>
-              {model.metadata.description && (
-                <p className="text-slate-400 text-sm mb-2">{model.metadata.description}</p>
-              )}
-              <div className="flex items-center gap-6 text-xs text-slate-500">
-                {model.metadata.version && (
-                  <span>Version: <span className="font-mono font-bold text-slate-400">{model.metadata.version}</span></span>
-                )}
-                {model.metadata.model_type && (
-                  <span>Type: <span className="font-bold capitalize text-slate-400">{model.metadata.model_type}</span></span>
-                )}
-              </div>
-            </div>
+  // Compact inline SVG sparkline matching Model Studio's Nordic cell aesthetic
+  const renderMatrixCell = (row: InputRow, cv: CVModel, cvIdx: number) => {
+    const coeffs = getStepResponse(cvIdx, row.idx, row.type);
+    const hasCurve = coeffs.length > 0 && coeffs.some(v => Math.abs(v) > 1e-10);
+    const isInt = Boolean(cv.is_integrating);
 
-            <div className="flex gap-2">
-              <button
-                onClick={() => setCompactMode(!compactMode)}
-                className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 px-3 py-2 rounded text-xs font-bold transition-colors"
-                title="Toggle compact view"
-              >
-                {compactMode ? '📐 Normal' : '📏 Compact'}
-              </button>
-              <button
-                onClick={fetchModel}
-                className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 px-3 py-2 rounded text-xs font-bold transition-colors"
-                title="Refresh model data"
-              >
-                🔄 Refresh
-              </button>
-            </div>
-          </div>
+    if (!hasCurve) {
+      return (
+        <div
+          key={`${row.type}-${row.name}-${cv.name}`}
+          className="h-[88px] rounded-[4px] bg-[#19202a] border border-slate-800/90 flex items-center justify-center text-slate-600 select-none text-sm"
+        >
+          –
         </div>
-      </div>
+      );
+    }
 
-      {/* Search and Legend */}
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex-1">
+    const n = coeffs.length;
+    const peakAbs = coeffs.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+    const yLim = sharedColumnY ? colYMax[cvIdx] : Math.max(peakAbs * 1.15, 1e-4);
+
+    const endVal = coeffs[n - 1];
+    const slopePerMin =
+      isInt && n >= 2 ? ((coeffs[n - 1] - coeffs[n - 2]) * 60) / Math.max(sampleTime, 0.1) : 0;
+    const gainMetric = isInt ? slopePerMin : endVal;
+    const stroke = curveStrokeColor(gainMetric, isInt);
+    const gainText = formatGainLabel(gainMetric, isInt);
+
+    // Downsample smoothly to <= 120 SVG points for razor-fast rendering even at P=360
+    const stride = Math.max(1, Math.floor(n / 120));
+    const W = 200;
+    const H = 88;
+    const pts: string[] = [];
+    for (let k = 0; k < n; k += stride) {
+      const x = ((k + 1) / n) * W;
+      const clamped = Math.max(-yLim, Math.min(yLim, coeffs[k]));
+      const y = H * 0.5 - (clamped / yLim) * (H * 0.46);
+      pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+    }
+    if ((n - 1) % stride !== 0) {
+      const clamped = Math.max(-yLim, Math.min(yLim, coeffs[n - 1]));
+      const y = H * 0.5 - (clamped / yLim) * (H * 0.46);
+      pts.push(`${W.toFixed(1)},${y.toFixed(1)}`);
+    }
+
+    return (
+      <button
+        key={`${row.type}-${row.name}-${cv.name}`}
+        type="button"
+        onClick={() => openCellModal(row, cv, cvIdx, coeffs)}
+        title={`${cv.name} ← ${row.name} (${gainText}) — Click to inspect curve`}
+        className="relative h-[88px] w-full rounded-[4px] bg-[#1b222d] border border-slate-700/75 hover:border-sky-400/80 hover:bg-[#202937] transition-colors overflow-hidden cursor-pointer group text-left"
+      >
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          preserveAspectRatio="none"
+          className="absolute inset-0 w-full h-full"
+        >
+          {/* Uniform quarter-time vertical grid lines (no jarring x=100 crosshair!) */}
+          <line x1={W * 0.25} y1={0} x2={W * 0.25} y2={H} stroke="#283344" strokeWidth="1" />
+          <line x1={W * 0.5} y1={0} x2={W * 0.5} y2={H} stroke="#283344" strokeWidth="1" />
+          <line x1={W * 0.75} y1={0} x2={W * 0.75} y2={H} stroke="#283344" strokeWidth="1" />
+
+          {/* Subtle horizontal +50% / -50% grid lines */}
+          <line x1={0} y1={H * 0.27} x2={W} y2={H * 0.27} stroke="#283344" strokeWidth="1" />
+          <line x1={0} y1={H * 0.73} x2={W} y2={H * 0.73} stroke="#283344" strokeWidth="1" />
+
+          {/* Dotted y = 0 reference line */}
+          <line
+            x1={0}
+            y1={H * 0.5}
+            x2={W}
+            y2={H * 0.5}
+            stroke="#52627a"
+            strokeWidth="1"
+            strokeDasharray="3 3"
+          />
+
+          {/* Step response curve */}
+          <polyline
+            fill="none"
+            stroke={stroke}
+            strokeWidth="2"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            points={pts.join(' ')}
+          />
+
+          {/* Subtle amber corner triangle for integrating (ramp) CVs */}
+          {isInt && (
+            <polygon
+              points={`${W - 9},${H} ${W},${H - 9} ${W},${H}`}
+              fill="#d97706"
+              opacity="0.85"
+            />
+          )}
+        </svg>
+
+        {/* Inline Y-axis bounds (left edge, tucked inside plot like Model Studio) */}
+        <span className="absolute top-[2px] left-[4px] px-1 rounded-[2px] bg-[#141a22]/80 font-mono text-[9px] leading-tight text-slate-400 pointer-events-none">
+          {formatBound(yLim)}
+        </span>
+        <span className="absolute top-[33px] left-[4px] font-mono text-[9px] leading-tight text-slate-500 pointer-events-none">
+          0
+        </span>
+        <span className="absolute bottom-[2px] left-[4px] px-1 rounded-[2px] bg-[#141a22]/80 font-mono text-[9px] leading-tight text-slate-400 pointer-events-none">
+          {formatBound(-yLim)}
+        </span>
+
+        {/* Inline gain readout (top-right, matching Model Studio) */}
+        <span
+          className="absolute top-[2px] right-[4px] px-1.5 py-[1px] rounded-[2px] bg-[#141a22]/85 font-mono text-[10px] font-bold leading-tight pointer-events-none"
+          style={{ color: stroke }}
+        >
+          {gainText}
+        </span>
+      </button>
+    );
+  };
+
+  return (
+    <div className="space-y-3 animate-in fade-in duration-200">
+      {/* MODEL STUDIO-STYLE TOP RIBBON BAR */}
+      <div className="bg-[#1b222c] rounded-lg border border-slate-700/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <div className="w-1 h-4 bg-sky-400 rounded-full" />
+            <span className="text-xs font-extrabold uppercase tracking-wider text-slate-200">
+              Master Model Matrix
+            </span>
+          </div>
+
+          <span className="px-2 py-0.5 rounded bg-[#131820] border border-slate-700/80 font-mono text-[11px] text-slate-300">
+            DIMS: {cvs.length} CV × {mvs.length} MV{dvs.length > 0 ? ` + ${dvs.length} DV` : ''}
+          </span>
+
+          <span className="text-[11px] text-slate-400 font-mono">
+            TTSS: <span className="text-slate-200 font-semibold">{ttssMin}</span> min · Ts:{' '}
+            <span className="text-slate-200 font-semibold">{sampleTime}</span>s{' '}
+            <span className="text-slate-500">(P={pHorizon})</span>
+          </span>
+
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none ml-1">
+            <input
+              type="checkbox"
+              checked={sharedColumnY}
+              onChange={e => setSharedColumnY(e.target.checked)}
+              className="rounded border-slate-600 bg-slate-800 text-sky-500 focus:ring-0"
+            />
+            Shared Column Y-Scale
+          </label>
+
+          {dvs.length > 0 && (
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={hideDvs}
+                onChange={e => setHideDvs(e.target.checked)}
+                className="rounded border-slate-600 bg-slate-800 text-sky-500 focus:ring-0"
+              />
+              Hide DVs
+            </label>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
           <input
             type="text"
-            placeholder="🔍 Search variables (CV, MV, DV names)..."
+            placeholder="Filter CV / MV / DV..."
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2 text-sm text-slate-200 placeholder-slate-500 focus:border-blue-500 focus:outline-none transition-colors"
+            onChange={e => setSearchTerm(e.target.value)}
+            className="w-44 bg-[#12171f] border border-slate-700 rounded px-2.5 py-1 text-xs text-slate-200 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
           />
-        </div>
-        <div className="flex items-center gap-4 text-xs">
-          <span className="text-slate-400 font-bold">LEGEND:</span>
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 bg-amber-500 rounded"></div>
-            <span className="text-slate-300">MV (Manipulated)</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 bg-pink-500 rounded"></div>
-            <span className="text-slate-300">DV (Disturbance)</span>
-          </div>
+          <button
+            onClick={fetchModel}
+            className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 px-2.5 py-1 rounded text-xs font-semibold transition-colors"
+            title="Reload active controller model"
+          >
+            Refresh
+          </button>
         </div>
       </div>
 
-      {/* MODEL MATRIX - ALL INPUTS (MVs + DVs) → CVs */}
-      <div className="bg-slate-900/50 rounded-xl border-2 border-slate-700 overflow-hidden shadow-lg">
-        <div className="bg-gradient-to-r from-slate-800 to-slate-700 px-4 py-3 border-b-2 border-slate-700">
-          <h3 className="font-extrabold text-slate-100 text-[13px] tracking-wide uppercase">
-            📊 Model Matrix - Step Response Curves
-          </h3>
-          <p className="text-xs text-slate-300 mt-1">
-            Click any graph to view details. Rows = CVs, Columns = Inputs (MVs + DVs)
-          </p>
-        </div>
+      {/* MATRIX GRID: Rows = Inputs (MVs then DVs), Columns = Outputs (CVs) */}
+      <div className="bg-[#161c24] rounded-lg border border-slate-700/80 p-3 overflow-x-auto shadow-lg">
+        <div
+          className="grid gap-1.5 items-stretch"
+          style={{
+            gridTemplateColumns: `148px repeat(${Math.max(visibleCvs.length, 1)}, minmax(128px, 1fr))`,
+          }}
+        >
+          {/* Top-left corner header */}
+          <div className="px-2 py-1.5 flex flex-col justify-end">
+            <span className="text-[11px] font-semibold text-slate-400">Input \ Output</span>
+            <span className="text-[10px] text-slate-600">Click cell to inspect</span>
+          </div>
 
-        <div className="overflow-x-auto p-4">
-          <div className="inline-block min-w-full">
-            {/* Header Row */}
-            <div className="flex gap-1 mb-1">
-              <div className={`${compactMode ? 'w-24' : 'w-32'} flex-shrink-0 px-2 py-2 font-bold uppercase text-[10px] text-slate-400`}>
-                CV \ Input →
+          {/* CV Column Headers */}
+          {visibleCvs.map(({ cv }) => (
+            <div key={cv.name} className="px-1.5 py-1 flex flex-col justify-end min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className="text-xs font-bold text-slate-100 font-mono truncate"
+                  title={cv.description || cv.name}
+                >
+                  {cv.name}
+                </span>
+                {cv.is_integrating && (
+                  <span className="px-1 py-[1px] rounded text-[9px] font-extrabold uppercase bg-amber-900/40 text-amber-300 border border-amber-500/40 shrink-0">
+                    RAMP
+                  </span>
+                )}
               </div>
-              {/* MV Headers */}
-              {filteredMVs.map((mv) => (
-                <div 
-                  key={mv.name} 
-                  className={`${cellWidth} flex-shrink-0 px-2 py-2 font-bold text-[9px] text-amber-400 text-center bg-amber-900/10 rounded`}
-                  style={{ writingMode: compactMode ? 'vertical-rl' : 'horizontal-tb', transform: compactMode ? 'none' : 'rotate(-45deg)', transformOrigin: 'center' }}
-                  title={`${mv.name}${mv.description ? ' - ' + mv.description : ''}`}
-                >
-                  {mv.name}
-                </div>
-              ))}
-              {/* DV Headers */}
-              {filteredDVs.map((dv) => (
-                <div 
-                  key={dv.name} 
-                  className={`${cellWidth} flex-shrink-0 px-2 py-2 font-bold text-[9px] text-pink-400 text-center bg-pink-900/10 rounded`}
-                  style={{ writingMode: compactMode ? 'vertical-rl' : 'horizontal-tb', transform: compactMode ? 'none' : 'rotate(-45deg)', transformOrigin: 'center' }}
-                  title={`${dv.name}${dv.description ? ' - ' + dv.description : ''}`}
-                >
-                  {dv.name}
-                </div>
-              ))}
+              <span className="text-[10px] text-slate-400 truncate">
+                {formatCvRankSubtitle(cv)}
+              </span>
             </div>
+          ))}
 
-            {/* Data Rows */}
-            {filteredCVs.map((cv) => {
-              const actualCvIdx = model.variables.cvs.indexOf(cv);
-              return (
-                <div key={cv.name} className="flex gap-1 mb-1">
-                  <div 
-                    className={`${compactMode ? 'w-24' : 'w-32'} flex-shrink-0 px-2 py-3 font-bold text-[10px] text-indigo-400 flex items-center bg-indigo-900/10 rounded`}
-                    title={`${cv.name}${cv.description ? ' - ' + cv.description : ''}`}
+          {/* Input Rows (MVs first, then DVs) */}
+          {inputRows.map((row, rowPos) => {
+            const isFirstDv =
+              row.type === 'DV' && (rowPos === 0 || inputRows[rowPos - 1].type === 'MV');
+            return (
+              <React.Fragment key={`${row.type}-${row.name}`}>
+                {isFirstDv && visibleMvs.length > 0 && (
+                  <div
+                    className="h-[1px] bg-slate-700/70 my-1"
+                    style={{ gridColumn: `1 / span ${visibleCvs.length + 1}` }}
+                  />
+                )}
+                {/* Row label */}
+                <div className="px-2 py-1.5 flex flex-col justify-start min-w-0">
+                  <span
+                    className={`text-xs font-bold font-mono truncate ${
+                      row.type === 'MV' ? 'text-sky-300' : 'text-amber-300'
+                    }`}
+                    title={row.description || row.name}
                   >
-                    {cv.name}
-                  </div>
-                  
-                  {/* MV Response Cells */}
-                  {filteredMVs.map((mv) => {
-                    const actualMvIdx = model.variables.mvs.indexOf(mv);
-                    const coeffs = getStepResponse(actualCvIdx, actualMvIdx, 'MV');
-                    const hasResponse = hasData(coeffs);
-                    const chartData = coeffs.map((gain, idx) => ({
-                      time: idx * model.tuning.sample_time,
-                      gain
-                    }));
-                    const finalGain = coeffs.length > 0 ? coeffs[coeffs.length - 1] : 0;
-                    const isHovered = hoveredCell?.cvIdx === actualCvIdx && hoveredCell?.inputIdx === actualMvIdx && hoveredCell?.inputType === 'MV';
-                    
-                    // Get tau for tooltip
-                    const tau = model.physics?.tau?.[actualCvIdx]?.[actualMvIdx];
-                    
-                    return (
-                      <div 
-                        key={mv.name}
-                        className={`${cellWidth} flex-shrink-0 p-1 ${isHovered ? 'ring-2 ring-amber-500' : ''}`}
-                        onMouseEnter={() => setHoveredCell({ cvIdx: actualCvIdx, inputIdx: actualMvIdx, inputType: 'MV' })}
-                        onMouseLeave={() => setHoveredCell(null)}
-                      >
-                        <div
-                          onClick={() => hasResponse && setSelectedCell({ 
-                            cvIdx: actualCvIdx, 
-                            inputIdx: actualMvIdx, 
-                            inputType: 'MV',
-                            cvName: cv.name,
-                            inputName: mv.name,
-                            chartData
-                          })}
-                          className={`${cellHeight} rounded border relative ${hasResponse ? 'border-amber-600/30 bg-slate-800/50 cursor-pointer hover:border-amber-500 hover:shadow-lg' : 'border-slate-700/20 bg-slate-900/20'} transition`}
-                          title={hasResponse ? `${cv.name} ← ${mv.name}\nGain: ${finalGain.toFixed(4)}${tau ? `\nτ: ${tau.toFixed(1)}s` : ''}` : 'No data'}
-                        >
-                          {hasResponse ? (
-                            <>
-                              <ResponsiveContainer width="100%" height="100%">
-                                <LineChart data={chartData} margin={{top: 5, right: 5, bottom: 5, left: 5}}>
-                                  <CartesianGrid strokeDasharray="2 2" stroke="#334155" opacity={0.3} />
-                                  <YAxis domain={['auto', 'auto']} hide />
-                                  <Line type="monotone" dataKey="gain" stroke="#fbbf24" strokeWidth={1.5} dot={false} />
-                                </LineChart>
-                              </ResponsiveContainer>
-                              {/* Final gain overlay */}
-                              <div className="absolute bottom-1 right-1 bg-slate-950/80 px-1 py-0.5 rounded text-[8px] font-mono font-bold text-amber-400 border border-amber-600/30">
-                                K={Math.abs(finalGain) < 0.01 ? finalGain.toExponential(1) : finalGain.toFixed(3)}
-                              </div>
-                            </>
-                          ) : (
-                            <div className="flex items-center justify-center h-full text-xs text-slate-600">No data</div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-
-                  {/* DV Response Cells */}
-                  {filteredDVs.map((dv) => {
-                    const actualDvIdx = model.variables.dvs?.indexOf(dv) ?? 0;
-                    const coeffs = getStepResponse(actualCvIdx, actualDvIdx, 'DV');
-                    const hasResponse = hasData(coeffs);
-                    const chartData = coeffs.map((gain, idx) => ({
-                      time: idx * model.tuning.sample_time,
-                      gain
-                    }));
-                    const finalGain = coeffs.length > 0 ? coeffs[coeffs.length - 1] : 0;
-                    const isHovered = hoveredCell?.cvIdx === actualCvIdx && hoveredCell?.inputIdx === actualDvIdx && hoveredCell?.inputType === 'DV';
-                    
-                    const tau = model.physics?.tau_dv?.[actualCvIdx]?.[actualDvIdx];
-                    
-                    return (
-                      <div 
-                        key={dv.name}
-                        className={`${cellWidth} flex-shrink-0 p-1 ${isHovered ? 'ring-2 ring-pink-500' : ''}`}
-                        onMouseEnter={() => setHoveredCell({ cvIdx: actualCvIdx, inputIdx: actualDvIdx, inputType: 'DV' })}
-                        onMouseLeave={() => setHoveredCell(null)}
-                      >
-                        <div
-                          onClick={() => hasResponse && setSelectedCell({ 
-                            cvIdx: actualCvIdx, 
-                            inputIdx: actualDvIdx, 
-                            inputType: 'DV',
-                            cvName: cv.name,
-                            inputName: dv.name,
-                            chartData
-                          })}
-                          className={`${cellHeight} rounded border relative ${hasResponse ? 'border-pink-600/30 bg-slate-800/50 cursor-pointer hover:border-pink-500 hover:shadow-lg' : 'border-slate-700/20 bg-slate-900/20'} transition`}
-                          title={hasResponse ? `${cv.name} ← ${dv.name}\nGain: ${finalGain.toFixed(4)}${tau ? `\nτ: ${tau.toFixed(1)}s` : ''}` : 'No data'}
-                        >
-                          {hasResponse ? (
-                            <>
-                              <ResponsiveContainer width="100%" height="100%">
-                                <LineChart data={chartData} margin={{top: 5, right: 5, bottom: 5, left: 5}}>
-                                  <CartesianGrid strokeDasharray="2 2" stroke="#334155" opacity={0.3} />
-                                  <YAxis domain={['auto', 'auto']} hide />
-                                  <Line type="monotone" dataKey="gain" stroke="#ec4899" strokeWidth={1.5} dot={false} />
-                                </LineChart>
-                              </ResponsiveContainer>
-                              <div className="absolute bottom-1 right-1 bg-slate-950/80 px-1 py-0.5 rounded text-[8px] font-mono font-bold text-pink-400 border border-pink-600/30">
-                                K={Math.abs(finalGain) < 0.01 ? finalGain.toExponential(1) : finalGain.toFixed(3)}
-                              </div>
-                            </>
-                          ) : (
-                            <div className="flex items-center justify-center h-full text-xs text-slate-600">No data</div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
+                    {row.name}
+                  </span>
+                  <span className="text-[10px] text-slate-400 truncate">
+                    {row.type}
+                    {row.units ? ` · ${row.units}` : ''}
+                  </span>
                 </div>
-              );
-            })}
+
+                {/* Cells across all CVs */}
+                {visibleCvs.map(({ cv, idx: cvIdx }) => renderMatrixCell(row, cv, cvIdx))}
+              </React.Fragment>
+            );
+          })}
+        </div>
+
+        {/* Footer legend strip matching Model Studio */}
+        <div className="mt-3 pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+          <div className="flex items-center gap-4">
+            <span>
+              <span className="inline-block w-2.5 h-0.5 bg-[#a3be8c] align-middle mr-1.5" />
+              Positive gain
+            </span>
+            <span>
+              <span className="inline-block w-2.5 h-0.5 bg-[#d06670] align-middle mr-1.5" />
+              Negative gain
+            </span>
+            <span>
+              <span className="inline-block w-2 h-2 bg-amber-600 align-middle mr-1.5 rounded-[1px]" />
+              Integrating (Ramp)
+            </span>
           </div>
+          <span className="font-mono text-[10px] text-slate-500">
+            {model.metadata.name} {model.metadata.version ? `v${model.metadata.version}` : ''}
+          </span>
         </div>
       </div>
 
-      {/* Detail Modal */}
-      {selectedCell && renderInteractionDetail()}
-
+      {renderInteractionDetail()}
     </div>
   );
 };

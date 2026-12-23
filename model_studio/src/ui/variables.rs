@@ -6,7 +6,7 @@
 //   • DVs Table (Typical Move, Limits, Validity Clamps)
 
 use crate::model::{
-    DisturbanceModel, MvOptType, StudioCv, StudioDv, StudioModel, StudioMv, VariableTransform,
+    DisturbanceModel, MvOptType, StudioCv, StudioDv, StudioMv, VariableTransform,
 };
 use crate::theme::ThemeTokens;
 use crate::ui::help::{card_help_button, HelpTopic};
@@ -36,7 +36,9 @@ fn edit_opt_limit(ui: &mut egui::Ui, val: &mut Option<f64>, default_seed: f64) {
     });
 }
 
-pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
+pub fn show(ui: &mut egui::Ui, ctrl: &mut crate::project::StudioController, tokens: &ThemeTokens) {
+    let model = &mut ctrl.master;
+    let lp_calc = &mut ctrl.lp_cost_calc;
     let dup_names = model.duplicate_variable_names();
     if !dup_names.is_empty() {
         let fill = Color32::from_rgba_unmultiplied(
@@ -384,6 +386,7 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
 
             for (old, new) in mv_renames {
                 model.propagate_variable_rename("MV", &old, &new);
+                lp_calc.rename_mv(&old, &new);
             }
             if let Some(idx) = mv_to_remove {
                 if model.mvs.len() > 1 {
@@ -517,7 +520,6 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                             .column(Column::exact(62.0).clip(true))  // SS ECE Lo
                             .column(Column::exact(62.0).clip(true))  // Dyn ECE Hi
                             .column(Column::exact(62.0).clip(true))  // Dyn ECE Lo
-                            .column(Column::exact(60.0).clip(true))  // LP Cost
                             .column(Column::exact(68.0).clip(true))  // LL
                             .column(Column::exact(68.0).clip(true))  // Low
                             .column(Column::exact(68.0).clip(true))  // High
@@ -533,7 +535,6 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                                     ("SS Lo", tokens.purple),
                                     ("Dyn Hi", tokens.teal),
                                     ("Dyn Lo", tokens.teal),
-                                    ("LP Cost", tokens.teal),
                                     ("LL", tokens.danger),
                                     ("Low", tokens.ok),
                                     ("High", tokens.ok),
@@ -561,7 +562,6 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
                                         row.col(|ui| { num_ece(ui, &mut cv.ece_low).width(54.0).decimals(3).show(); });
                                         row.col(|ui| { num_ece(ui, &mut cv.dyn_ece_high).width(54.0).decimals(3).show(); });
                                         row.col(|ui| { num_ece(ui, &mut cv.dyn_ece_low).width(54.0).decimals(3).show(); });
-                                        row.col(|ui| { num_f64(ui, &mut cv.lp_cost).width(52.0).decimals(3).show(); });
                                         row.col(|ui| { num_f64(ui, &mut cv.low_low).width(60.0).decimals(3).show(); });
                                         row.col(|ui| { num_f64(ui, &mut cv.low).width(60.0).decimals(3).show(); });
                                         row.col(|ui| { num_f64(ui, &mut cv.high).width(60.0).decimals(3).show(); });
@@ -757,6 +757,7 @@ pub fn show(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
 
             for (old, new) in cv_renames {
                 model.propagate_variable_rename("CV", &old, &new);
+                lp_calc.rename_cv(&old, &new);
             }
             if let Some(idx) = cv_to_remove {
                 if model.cvs.len() > 1 {

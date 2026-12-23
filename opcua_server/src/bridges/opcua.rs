@@ -62,7 +62,10 @@ pub fn load_initial_models(
                         println!("Successfully loaded: {}", model_name);
                         models_count += 1;
                     },
-                    Err(e) => warn!("Failed to load model {}: {}", model_name, e),
+                    Err(e) => {
+                        eprintln!("  ❌ Failed to load model {}: {}", model_name, e);
+                        warn!("Failed to load model {}: {}", model_name, e);
+                    }
                 }
             }
         }
@@ -80,62 +83,70 @@ pub fn add_nodes_from_file(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let s = fs::read_to_string(path)?;
     let nodes_file: NodesFile = serde_yaml::from_str(&s)?;
-    inject_nodes(ns, manager, nodes_file, model_name)
+    let _ = inject_nodes(ns, manager, nodes_file, model_name)?;
+    Ok(())
 }
 
-/// Inject nodes into the OPC UA address space
+/// Summary returned by non-destructive node merge (`inject_nodes`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NodeMergeSummary {
+    pub created: usize,
+    pub preserved: usize,
+    pub resized: usize,
+}
+
+/// Inject or non-destructively merge nodes into the OPC UA address space.
+/// Existing live variables retain their current operator/process values (`LowLimit`, `HighLimit`,
+/// `OperatingMode`, `Robustness`, `Weight`, `PV`, `SP`, `SP_Target`, `Mode`); only missing nodes
+/// are created and resized `DoubleArray` nodes (e.g. `Prediction`, `FuturePlan`) have their length updated.
 pub fn inject_nodes(
     ns: u16,
     manager: Arc<InMemoryNodeManager<SimpleNodeManagerImpl>>,
     nodes_file: NodesFile,
     model_name: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<NodeMergeSummary, Box<dyn std::error::Error>> {
 
     let address_space = manager.address_space();
     let mut address_space = address_space.write();
 
-    // 1. Root Folder for the Model (e.g., "Model5")
+    // 1. Root Folder for the Model (e.g., "DC4_RGA_2026")
     let model_root_id = NodeId::new(ns, model_name.to_string());
-    
-    // Check if it exists? If strictly "Hot Reloading" means "Update", we might want to clear old nodes?
-    // For now, we purely Add/Update. Existing nodes receive new values/defs.
-    
+
     if address_space.find_node(&model_root_id).is_none() {
         address_space.add_folder(&model_root_id, model_name, model_name, &NodeId::objects_folder_id());
         println!("  📁 Created root: ns={};s={}", ns, model_name);
     }
 
-    // This variable tracks where the NEXT node should be placed.
-    // It defaults to the model root.
     let mut current_parent_id = model_root_id.clone();
-    let mut node_count = 0;
+    let mut summary = NodeMergeSummary::default();
 
     for spec in nodes_file.nodes {
-        // CLEAN NODE ID: Use the YAML string directly. 
-        // This prevents the "ns=2;s=model:ns=2;s=tag" nesting error.
         let node_id = NodeId::new(ns, spec.node_id.clone());
-
         let browse = spec.browse_name.clone().unwrap_or_else(|| spec.node_id.clone());
         let display = spec.display_name.clone().unwrap_or_else(|| browse.clone());
         let class = spec.node_class.unwrap_or_else(|| "Variable".to_string());
 
         match class.as_str() {
             "Object" => {
-                // Objects are always placed in the Model Root (top level of the model)
-                address_space.add_folder(&node_id, &browse, &display, &model_root_id);
-                
-                // Set description attribute if provided
-                if let Some(desc) = &spec.description {
-                    if let Some(node) = address_space.find_node_mut(&node_id) {
-                        node.as_mut_node().set_description(LocalizedText::new("en", desc));
+                if address_space.find_node(&node_id).is_some() {
+                    if let Some(desc) = &spec.description {
+                        if let Some(node) = address_space.find_node_mut(&node_id) {
+                            node.as_mut_node().set_description(LocalizedText::new("en", desc));
+                        }
                     }
+                    summary.preserved += 1;
+                } else {
+                    address_space.add_folder(&node_id, &browse, &display, &model_root_id);
+                    if let Some(desc) = &spec.description {
+                        if let Some(node) = address_space.find_node_mut(&node_id) {
+                            node.as_mut_node().set_description(LocalizedText::new("en", desc));
+                        }
+                    }
+                    let desc_info = spec.description.as_deref().unwrap_or("");
+                    println!("  📁 Object: ns={};s={} [{}]", ns, spec.node_id, desc_info);
+                    summary.created += 1;
                 }
-                
-                // UPDATE PARENT: Subsequent variables will now fall into THIS object
                 current_parent_id = node_id.clone();
-                let desc_info = spec.description.as_deref().unwrap_or("");
-                println!("  📁 Object: ns={};s={} [{}]", ns, spec.node_id, desc_info);
-                node_count += 1;
             }
             "Variable" | _ => {
                 let dt_str = spec.data_type.unwrap_or_else(|| "Double".to_string());
@@ -148,19 +159,16 @@ pub fn inject_nodes(
                         if is_array { vec![val; array_len].into() } else { val.into() }
                     }
                     "doublearray" => {
-                        // Parse array from initial_value if it's an array, otherwise empty
                         if let Some(YamlValue::Sequence(seq)) = &spec.initial_value {
                             let vals: Vec<f64> = seq.iter()
                                 .filter_map(|v| v.as_f64())
                                 .collect();
-                            // If empty, use placeholder element for type inference
                             if vals.is_empty() {
                                 vec![0.0f64].into()
                             } else {
                                 Variant::from(vals)
                             }
                         } else {
-                            // Create DoubleArray with single zero element (will be replaced)
                             vec![0.0f64].into()
                         }
                     }
@@ -174,20 +182,17 @@ pub fn inject_nodes(
                         if is_array { vec![ua_str; array_len].into() } else { ua_str.into() }
                     }
                     "stringarray" => {
-                        // Parse array from initial_value if it's an array, otherwise empty
                         if let Some(YamlValue::Sequence(seq)) = &spec.initial_value {
                             let vals: Vec<UAString> = seq.iter()
                                 .filter_map(|v| v.as_str())
                                 .map(|s| UAString::from(s))
                                 .collect();
-                            // If empty, use placeholder element for type inference
                             if vals.is_empty() {
                                 vec![UAString::from("")].into()
                             } else {
                                 Variant::from(vals)
                             }
                         } else {
-                            // Create StringArray with single empty element (will be replaced)
                             vec![UAString::from("")].into()
                         }
                     }
@@ -198,20 +203,50 @@ pub fn inject_nodes(
                     _ => 0.0f64.into(),
                 };
 
+                // Non-destructive merge: preserve existing live variable values on redeploy!
+                if let Some(existing_node) = address_space.find_node_mut(&node_id) {
+                    if let Some(desc) = &spec.description {
+                        existing_node.as_mut_node().set_description(LocalizedText::new("en", desc));
+                    }
+                    if dt_str.eq_ignore_ascii_case("doublearray") {
+                        if let opcua::server::address_space::NodeType::Variable(var) = existing_node {
+                            let cur_len = match var.value(
+                                opcua::types::TimestampsToReturn::Neither,
+                                &opcua::types::NumericRange::None,
+                                &opcua::types::DataEncoding::default(),
+                                0.0,
+                            ).value {
+                                Some(Variant::Array(arr)) => arr.values.len(),
+                                _ => 0,
+                            };
+                            let target_len = match &initial_variant {
+                                Variant::Array(arr) => arr.values.len(),
+                                _ => 0,
+                            };
+                            if target_len > 0 && cur_len != target_len {
+                                let _ = var.set_value(
+                                    &opcua::types::NumericRange::None,
+                                    initial_variant,
+                                );
+                                summary.resized += 1;
+                            }
+                        }
+                    }
+                    summary.preserved += 1;
+                    continue;
+                }
+
                 let mut var = Variable::new(&node_id, &browse, &display, initial_variant);
                 var.set_writable(true);
                 var.set_user_access_level(AccessLevel::CURRENT_READ | AccessLevel::CURRENT_WRITE);
-                
-                // ADD TO CURRENT PARENT: This places PV/SP inside the TIC101 folder
                 let _ = address_space.add_variables(vec![var], &current_parent_id);
-                
-                // Set description attribute after adding to address space
+
                 if let Some(desc) = &spec.description {
                     if let Some(node) = address_space.find_node_mut(&node_id) {
                         node.as_mut_node().set_description(LocalizedText::new("en", desc));
                     }
                 }
-                
+
                 let desc_info = spec.description.as_deref().unwrap_or("");
                 let unit_info = spec.engineering_units.as_deref().unwrap_or("");
                 let info = if !desc_info.is_empty() || !unit_info.is_empty() {
@@ -220,11 +255,83 @@ pub fn inject_nodes(
                     String::new()
                 };
                 println!("  ✅ Variable: ns={};s={} ({}){}", ns, spec.node_id, dt_str, info);
-                node_count += 1;
+                summary.created += 1;
             }
         }
     }
-    
-    println!("  ✅ Total nodes created: {}", node_count);
-    Ok(())
+
+    println!(
+        "  ✅ Node merge complete for '{}': {} created, {} preserved live, {} arrays resized",
+        model_name, summary.created, summary.preserved, summary.resized
+    );
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn shipped_virtual_plant_yamls_parse_and_have_expected_rcas_nodes() {
+        let models_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("models");
+        let expected: [(&str, &[&str]); 3] = [
+            (
+                "VP_PassBalancing.yaml",
+                &[
+                    "VP_PassBalancing:Heartbeat",
+                    "FC1_Bias:Mode",
+                    "FC1_Bias:SP",
+                    "FC1_Bias:SP_Target",
+                ],
+            ),
+            (
+                "VP_Splitter.yaml",
+                &[
+                    "VP_Splitter:Heartbeat",
+                    "FC_REFLUX_SP:Mode",
+                    "FC_REFLUX_SP:SP",
+                    "FC_REFLUX_SP:SP_Target",
+                    "FC_FEED_SP:Mode",
+                    "TI_FEED_PV:PV",
+                    "AI_TOP_C4:PV",
+                ],
+            ),
+            (
+                "VP_HeavyOilFractionator.yaml",
+                &[
+                    "VP_HeavyOilFractionator:Heartbeat",
+                    "VP_HeavyOilFractionator:Eps1",
+                    "TOP_DRAW_SP:Mode",
+                    "TOP_DRAW_SP:SP",
+                    "TOP_DRAW_SP:SP_Target",
+                    "TOP_EP_CV:PV",
+                    "INT_REFLUX_DV:PV",
+                ],
+            ),
+        ];
+
+        for (file_name, required_ids) in expected {
+            let path = models_dir.join(file_name);
+            let raw = fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("Failed to read {}: {}", path.display(), e));
+            let parsed: NodesFile = serde_yaml::from_str(&raw)
+                .unwrap_or_else(|e| panic!("Failed to parse {}: {}", path.display(), e));
+            let node_ids: Vec<&str> = parsed.nodes.iter().map(|n| n.node_id.as_str()).collect();
+            for req in required_ids {
+                assert!(
+                    node_ids.contains(req),
+                    "{} missing required nodeId '{}'",
+                    file_name,
+                    req
+                );
+            }
+            // Enforce AuTHRity 2.0 pure-RCAS invariant: never emit ModeTarget
+            assert!(
+                !node_ids.iter().any(|id| id.ends_with(":ModeTarget")),
+                "{} must not contain legacy ModeTarget nodes",
+                file_name
+            );
+        }
+    }
 }

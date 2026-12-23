@@ -2,14 +2,12 @@
 //
 // Editable in-memory model representation for AuTHRity Model Studio.
 // Converts cleanly to/from `authrity_apc_engine::config::UnifiedModel`,
-// generates OPC UA YAML (pure RCAS, no ModeTarget), imports legacy DMC .mdl/.txt files,
-// and computes steady-state gain matrix & Relative Gain Array (RGA).
+// generates DCS IO contracts, and computes steady-state gain matrix & Relative Gain Array (RGA).
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result};
 use authrity_apc_engine::config::{
     CvConfig, CvLimits, CvNodes, DvConfig, DvLimitNodes, DvLimits, DvNodes, LimitNodes, Metadata,
-    MvConfig, MvLimits, MvNodes, MvOptimizationMode, OptimizationMode, Physics, Tuning,
-    UnifiedModel, Variables,
+    MvConfig, MvLimits, MvNodes, MvOptimizationMode, Physics, Tuning, UnifiedModel, Variables,
 };
 pub use authrity_apc_engine::config::{DisturbanceModel, VariableTransform, WatchdogConfig};
 use nalgebra::DMatrix;
@@ -21,15 +19,6 @@ use std::collections::{BTreeMap, HashMap};
 pub enum ModelKind {
     Parametric,
     StepResponse,
-}
-
-impl ModelKind {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ModelKind::Parametric => "parametric",
-            ModelKind::StepResponse => "step_response",
-        }
-    }
 }
 
 fn default_typical_move() -> f64 {
@@ -130,7 +119,6 @@ pub struct StudioCv {
     /// Dynamic Equal Concern Error — Low limit (0.0 on legacy load syncs to `ece_low`).
     #[serde(default)]
     pub dyn_ece_low: f64,
-    pub lp_cost: f64,
     pub bias_filter: f64,
     /// Unmeasured disturbance observer model (OutputStep / InputDisturbance Kalman / OutputRamp Kalman).
     #[serde(default)]
@@ -186,7 +174,6 @@ impl StudioCv {
             ece_low: 2.0,
             dyn_ece_high: 2.0,
             dyn_ece_low: 2.0,
-            lp_cost: 0.0,
             bias_filter: 0.5,
             disturbance_model: DisturbanceModel::OutputStep,
             disturbance_tau_min: 0.0,
@@ -233,7 +220,7 @@ impl StudioCv {
     }
 }
 
-/// Steady-state MV optimization objective type (DMC3-style `Min Cost` vs `Min Movement` vs `Target`).
+/// Steady-state MV optimization objective type (`Min Cost` vs `Min Movement` vs `Target`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum MvOptType {
     /// Minimize linear economic LP cost (`lp_cost * u_ss`) inside the feasible constraint region.
@@ -433,10 +420,6 @@ impl DeployConfig {
         }
     }
 
-    pub fn default_object_id(&self, base: &str) -> String {
-        format!("{}{}", self.node_prefix.trim(), base)
-    }
-
     pub fn default_node_id(&self, base: &str, suffix: &str) -> String {
         format!(
             "{}{}{}{}",
@@ -618,7 +601,6 @@ impl Default for StudioModel {
                     ece_low: 1.0,
                     dyn_ece_high: 0.5,
                     dyn_ece_low: 1.0,
-                    lp_cost: 0.0,
                     bias_filter: 0.5,
                     disturbance_model: DisturbanceModel::OutputStep,
                     disturbance_tau_min: 0.0,
@@ -648,7 +630,6 @@ impl Default for StudioModel {
                     ece_low: 2.0,
                     dyn_ece_high: 1.5,
                     dyn_ece_low: 2.0,
-                    lp_cost: 0.0,
                     bias_filter: 0.5,
                     disturbance_model: DisturbanceModel::OutputStep,
                     disturbance_tau_min: 0.0,
@@ -1199,6 +1180,33 @@ pub struct RgaAnalysis {
     pub is_square: bool,
 }
 
+/// One connected `2×2` sub-matrix RGA evaluation (`(mv1, mv2) × (cv1, cv2)`).
+#[derive(Debug, Clone)]
+pub struct RgaPair2x2 {
+    pub mv1: usize,
+    pub mv2: usize,
+    pub cv1: usize,
+    pub cv2: usize,
+    pub k11: f64,
+    pub k12: f64,
+    pub k21: f64,
+    pub k22: f64,
+    pub det: f64,
+    pub rga11: f64,
+    pub max_abs_rga: f64,
+    pub cond_scaled: f64,
+}
+
+/// Exhaustive `2×2` RGA sweep result across all connected `(MV, CV)` pairs plus per-cell violation counts.
+#[derive(Debug, Clone)]
+pub struct RgaMatrixSweep {
+    pub pairs: Vec<RgaPair2x2>,
+    pub violation_count: usize,
+    pub max_abs_rga: f64,
+    /// `problem_counts[cv][mv]` = number of `2×2` pairs exceeding `|RGA| > tolerance` that include `(cv, mv)`.
+    pub problem_counts: Vec<Vec<usize>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct GainDiffRow {
     pub cv_name: String,
@@ -1383,72 +1391,202 @@ impl StudioModel {
         self.analyze_rga_submatrix(&cvs, &mvs)
     }
 
-    /// Scan all connected 2×2 sub-matrices and return the highest-collinearity blocks
-    /// as `(cv1, cv2, mv1, mv2, cond_scaled, max_abs_rga)`, sorted worst-first.
-    pub fn worst_collinear_2x2_blocks(&self, limit: usize) -> Vec<(usize, usize, usize, usize, f64, f64)> {
-        let n_cv = self.cvs.len();
-        let n_mv = self.mvs.len();
-        if n_cv < 2 || n_mv < 2 {
-            return Vec::new();
-        }
+    /// Extract the current `[n_cv][n_mv]` steady-state (or ramp-rate EU/min) gain matrix.
+    pub fn current_mv_gain_matrix(&self) -> Vec<Vec<f64>> {
         let curves = self.active_mv_curves();
         let ts = self.sample_time.max(0.1);
-        let mut gs = DMatrix::zeros(n_cv, n_mv);
+        let n_cv = self.cvs.len();
+        let n_mv = self.mvs.len();
+        let mut mat = vec![vec![0.0; n_mv]; n_cv];
         for i in 0..n_cv {
-            let span = Self::cv_scaling_span(&self.cvs[i]);
+            let is_int = self.cvs[i].is_integrating;
             for j in 0..n_mv {
-                let raw = Self::steady_or_ramp_gain(&curves[i][j], ts, self.cvs[i].is_integrating);
-                gs[(i, j)] = raw * (self.mvs[j].typical_move.abs().max(1e-6) / span);
+                mat[i][j] = Self::steady_or_ramp_gain(&curves[i][j], ts, is_int);
             }
         }
+        mat
+    }
 
-        let mut results: Vec<(usize, usize, usize, usize, f64, f64)> = Vec::new();
-        for c1 in 0..n_cv {
-            for c2 in (c1 + 1)..n_cv {
-                for m1 in 0..n_mv {
-                    for m2 in (m1 + 1)..n_mv {
-                        let a = gs[(c1, m1)];
-                        let b = gs[(c1, m2)];
-                        let c = gs[(c2, m1)];
-                        let d = gs[(c2, m2)];
-                        // Require all 4 entries non-negligible so we only flag genuinely coupled 2x2 loops
-                        let row1_norm = (a * a + b * b).sqrt();
-                        let row2_norm = (c * c + d * d).sqrt();
-                        let col1_norm = (a * a + c * c).sqrt();
-                        let col2_norm = (b * b + d * d).sqrt();
-                        if row1_norm < 1e-5 || row2_norm < 1e-5 || col1_norm < 1e-5 || col2_norm < 1e-5 {
+    /// Sweep all connected `2×2` sub-matrices on an arbitrary `[n_cv][n_mv]` gain matrix
+    /// (live Master gains or sandbox-tweaked gains), returning every pair sorted worst `|RGA|`
+    /// first plus a per-cell `problem_counts[cv][mv]` heat-map of violations (`|RGA| > tolerance`).
+    pub fn sweep_all_2x2_rga(
+        &self,
+        gains: &[Vec<f64>],
+        tolerance: f64,
+        exclude_integrating: bool,
+    ) -> RgaMatrixSweep {
+        let n_cv = self.cvs.len().min(gains.len());
+        let n_mv = self.mvs.len();
+        let tol = tolerance.max(1.0);
+        let mut problem_counts = vec![vec![0usize; n_mv]; n_cv];
+        let mut pairs: Vec<RgaPair2x2> = Vec::new();
+
+        if n_cv < 2 || n_mv < 2 {
+            return RgaMatrixSweep {
+                pairs,
+                violation_count: 0,
+                max_abs_rga: 0.0,
+                problem_counts,
+            };
+        }
+
+        let cv_spans: Vec<f64> = self.cvs.iter().map(Self::cv_scaling_span).collect();
+        let mv_moves: Vec<f64> = self.mvs.iter().map(|m| m.typical_move.abs().max(1e-6)).collect();
+
+        let mut violation_count = 0usize;
+        let mut max_abs_rga = 0.0_f64;
+
+        for m1 in 0..n_mv {
+            for m2 in (m1 + 1)..n_mv {
+                for c1 in 0..n_cv {
+                    if exclude_integrating && self.cvs[c1].is_integrating {
+                        continue;
+                    }
+                    for c2 in (c1 + 1)..n_cv {
+                        if exclude_integrating && self.cvs[c2].is_integrating {
                             continue;
                         }
-                        if a.abs() < 1e-6 || b.abs() < 1e-6 || c.abs() < 1e-6 || d.abs() < 1e-6 {
+                        let k11 = gains[c1].get(m1).copied().unwrap_or(0.0);
+                        let k12 = gains[c1].get(m2).copied().unwrap_or(0.0);
+                        let k21 = gains[c2].get(m1).copied().unwrap_or(0.0);
+                        let k22 = gains[c2].get(m2).copied().unwrap_or(0.0);
+
+                        // Skip disconnected 2×2 blocks where any row or column is completely empty
+                        if (k11.abs() < 1e-9 && k12.abs() < 1e-9)
+                            || (k21.abs() < 1e-9 && k22.abs() < 1e-9)
+                            || (k11.abs() < 1e-9 && k21.abs() < 1e-9)
+                            || (k12.abs() < 1e-9 && k22.abs() < 1e-9)
+                        {
                             continue;
                         }
-                        let det = a * d - b * c;
+
+                        // Scaled 2×2 for unit-invariant condition number
+                        let a = k11 * (mv_moves[m1] / cv_spans[c1]);
+                        let b = k12 * (mv_moves[m2] / cv_spans[c1]);
+                        let c = k21 * (mv_moves[m1] / cv_spans[c2]);
+                        let d = k22 * (mv_moves[m2] / cv_spans[c2]);
+
+                        let det_raw = k11 * k22 - k12 * k21;
+                        let det_s = a * d - b * c;
                         let frob_sq = a * a + b * b + c * c + d * d;
-                        let disc = (frob_sq * frob_sq - 4.0 * det * det).max(0.0).sqrt();
+                        let disc = (frob_sq * frob_sq - 4.0 * det_s * det_s).max(0.0).sqrt();
                         let s1 = ((frob_sq + disc) * 0.5).max(0.0).sqrt();
                         let s2 = ((frob_sq - disc) * 0.5).max(0.0).sqrt();
-                        let cond = if s2 > 1e-12 { s1 / s2 } else { 9999.0 };
-                        let lam11 = if det.abs() > 1e-12 {
-                            (a * d) / det
+                        let cond_scaled = if s2 > 1e-12 { (s1 / s2).min(9999.0) } else { 9999.0 };
+
+                        // Exact Bristol RGA λ11 = k11*k22 / (k11*k22 - k12*k21) (scale-invariant!)
+                        let rga11 = if det_raw.abs() > 1e-12 {
+                            ((k11 * k22) / det_raw).clamp(-9999.0, 9999.0)
+                        } else if (k11 * k22).abs() < 1e-12 && (k12 * k21).abs() < 1e-12 {
+                            continue;
                         } else {
                             9999.0
                         };
-                        let lam12 = 1.0 - lam11;
-                        let max_rga = lam11.abs().max(lam12.abs()).min(9999.0);
-                        if max_rga >= 1.5 || cond >= 8.0 {
-                            results.push((c1, c2, m1, m2, cond.min(9999.0), max_rga));
+                        let pair_max_rga = rga11.abs().max((1.0 - rga11).abs()).min(9999.0);
+
+                        if pair_max_rga > max_abs_rga {
+                            max_abs_rga = pair_max_rga;
                         }
+                        if pair_max_rga > tol {
+                            violation_count += 1;
+                            problem_counts[c1][m1] += 1;
+                            problem_counts[c1][m2] += 1;
+                            problem_counts[c2][m1] += 1;
+                            problem_counts[c2][m2] += 1;
+                        }
+
+                        pairs.push(RgaPair2x2 {
+                            mv1: m1,
+                            mv2: m2,
+                            cv1: c1,
+                            cv2: c2,
+                            k11,
+                            k12,
+                            k21,
+                            k22,
+                            det: det_raw,
+                            rga11,
+                            max_abs_rga: pair_max_rga,
+                            cond_scaled,
+                        });
                     }
                 }
             }
         }
-        results.sort_by(|x, y| {
-            y.5.partial_cmp(&x.5)
+
+        pairs.sort_by(|x, y| {
+            y.max_abs_rga
+                .partial_cmp(&x.max_abs_rga)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| y.4.partial_cmp(&x.4).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| {
+                    y.cond_scaled
+                        .partial_cmp(&x.cond_scaled)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
         });
-        results.truncate(limit);
-        results
+
+        RgaMatrixSweep {
+            pairs,
+            violation_count,
+            max_abs_rga,
+            problem_counts,
+        }
+    }
+
+    /// Apply sandbox-conditioned gains back into the Master Model as non-destructive `CurveOp::GainScale`
+    /// operations inside each unlocked cell's Curve Workbench stack (original promoted base curves are preserved).
+    /// Returns `(updated_count, skipped_locked_count)`.
+    pub fn apply_rga_gain_tweaks(&mut self, sandbox_gains: &[Vec<f64>]) -> (usize, usize) {
+        self.sync_dimensions();
+        let current = self.current_mv_gain_matrix();
+        let n_cv = self.cvs.len().min(sandbox_gains.len());
+        let n_mv = self.mvs.len();
+        let mut updated = 0usize;
+        let mut skipped_locked = 0usize;
+
+        for ci in 0..n_cv {
+            for mj in 0..n_mv {
+                let orig_k = current[ci][mj];
+                let Some(&new_k) = sandbox_gains[ci].get(mj) else {
+                    continue;
+                };
+                if !new_k.is_finite() {
+                    continue;
+                }
+                let diff = (new_k - orig_k).abs();
+                if diff <= 1e-6 * orig_k.abs().max(1.0) {
+                    continue;
+                }
+                if self.mv_cell_meta[ci][mj].locked {
+                    skipped_locked += 1;
+                    continue;
+                }
+                if orig_k.abs() > 1e-12 {
+                    let factor = new_k / orig_k;
+                    self.ensure_cell_base_curve(ci, mj, false);
+                    let ops = &mut self.mv_cell_meta[ci][mj].ops;
+                    if let Some(last) = ops.last_mut().filter(|s| s.enabled) {
+                        if let CurveOp::GainScale { factor: ref mut prev } = last.op {
+                            *prev *= factor;
+                        } else {
+                            ops.push(CurveOpStep {
+                                enabled: true,
+                                op: CurveOp::GainScale { factor },
+                            });
+                        }
+                    } else {
+                        ops.push(CurveOpStep {
+                            enabled: true,
+                            op: CurveOp::GainScale { factor },
+                        });
+                    }
+                    self.recompute_cell_curve(ci, mj, false);
+                    updated += 1;
+                }
+            }
+        }
+        (updated, skipped_locked)
     }
 
     /// Compare this controller (`self`) against a reference sibling controller (`other`).
@@ -1592,9 +1730,6 @@ impl StudioModel {
                 }
                 if (cv.high - rcv.high).abs() > 1e-6 {
                     push_t(&cv.name, "CV", "Op High", format!("{:.3}", cv.high), format!("{:.3}", rcv.high));
-                }
-                if (cv.lp_cost - rcv.lp_cost).abs() > 1e-6 {
-                    push_t(&cv.name, "CV", "LP Cost", format!("{:.4}", cv.lp_cost), format!("{:.4}", rcv.lp_cost));
                 }
                 if cv.is_integrating != rcv.is_integrating {
                     push_t(
@@ -1787,17 +1922,11 @@ impl StudioModel {
                 dyn_ece_low: Some(cv.dyn_ece_low),
                 rank: cv.rank.max(1),
                 rank_low: Some(cv.rank_low.max(1)),
-                lp_cost: cv.lp_cost,
                 bias_filter: cv.bias_filter.clamp(0.01, 1.0),
                 disturbance_model: cv.disturbance_model,
                 disturbance_tau_min: cv.disturbance_tau_min.max(0.0),
                 analyzer_delay_min: cv.analyzer_delay_min.max(0.0),
                 prediction_start_min: cv.prediction_start_min.max(0.0),
-                optimization_mode: if (cv.high - cv.low).abs() < 1e-6 {
-                    OptimizationMode::Target { value: cv.low }
-                } else {
-                    OptimizationMode::Zone
-                },
                 is_integrating: cv.is_integrating,
                 is_intermittent: cv.is_intermittent,
                 intermittent_timeout_min: cv.intermittent_timeout_min,
@@ -1810,13 +1939,11 @@ impl StudioModel {
                 limits: CvLimits {
                     low_low: cv.low_low,
                     low: cv.low,
-                    target: 0.5 * (cv.low + cv.high),
                     high: cv.high,
                     high_high: cv.high_high,
                 },
                 node_ids: CvNodes {
                     pv: self.deploy.resolve(&format!("CV:{}:PV", cv.name), &cv.name, "PV"),
-                    target: self.deploy.resolve(&format!("CV:{}:Target", cv.name), &cv.name, "Target"),
                     prediction: self.deploy.resolve(
                         &format!("CV:{}:Prediction", cv.name),
                         &cv.name,
@@ -1872,19 +1999,9 @@ impl StudioModel {
                 validity_low: mv.validity_low,
                 validity_high: mv.validity_high,
                 optimization_mode: match mv.opt_type {
-                    MvOptType::MinCost => {
-                        if mv.lp_cost < -1e-12 {
-                            MvOptimizationMode::Maximize
-                        } else if mv.lp_cost > 1e-12 {
-                            MvOptimizationMode::Minimize
-                        } else {
-                            MvOptimizationMode::Target { value: 0.0 }
-                        }
-                    }
-                    MvOptType::MinMove => MvOptimizationMode::Target { value: 0.0 },
-                    MvOptType::Target => MvOptimizationMode::Target {
-                        value: mv.target.unwrap_or(0.0),
-                    },
+                    MvOptType::MinCost => MvOptimizationMode::MinCost,
+                    MvOptType::MinMove => MvOptimizationMode::MinMove,
+                    MvOptType::Target => MvOptimizationMode::Target,
                 },
                 target: mv.target,
                 target_weight: mv.effective_target_weight(),
@@ -1899,6 +2016,11 @@ impl StudioModel {
                 node_ids: MvNodes {
                     pv: self.deploy.resolve(&format!("MV:{}:PV", mv.name), &mv.name, "PV"),
                     sp: self.deploy.resolve(&format!("MV:{}:SP", mv.name), &mv.name, "SP"),
+                    sp_target: Some(self.deploy.resolve(
+                        &format!("MV:{}:SP_Target", mv.name),
+                        &mv.name,
+                        "SP_Target",
+                    )),
                     op: self.deploy.resolve(&format!("MV:{}:OP", mv.name), &mv.name, "OP"),
                     mode: self.deploy.resolve(&format!("MV:{}:Mode", mv.name), &mv.name, "Mode"),
                     why_off: Some(self.deploy.resolve(
@@ -1978,27 +2100,10 @@ impl StudioModel {
             })
             .collect();
 
-        let physics = match self.kind {
-            ModelKind::Parametric => Physics {
-                gain: self.gain.clone(),
-                tau: self.tau.clone(),
-                dead_time: self.dead_time.clone(),
-                gain_dv: self.gain_dv.clone(),
-                tau_dv: self.tau_dv.clone(),
-                dead_time_dv: self.dead_time_dv.clone(),
-                step_coefficients: Vec::new(),
-                dv_coefficients: Vec::new(),
-            },
-            ModelKind::StepResponse => Physics {
-                gain: Vec::new(),
-                tau: Vec::new(),
-                dead_time: Vec::new(),
-                gain_dv: Vec::new(),
-                tau_dv: Vec::new(),
-                dead_time_dv: Vec::new(),
-                step_coefficients: self.active_mv_curves(),
-                dv_coefficients: self.active_dv_curves(),
-            },
+        // Always export pure step_response physics (materializing any parametric preview curves)
+        let physics = Physics {
+            step_coefficients: self.active_mv_curves(),
+            dv_coefficients: self.active_dv_curves(),
         };
 
         let sys_n = |param: &str| {
@@ -2020,6 +2125,9 @@ impl StudioModel {
             objective_function: sys_n("ObjectiveFunction"),
             save_configuration: sys_n("SaveConfiguration"),
             configuration_status: sys_n("ConfigurationStatus"),
+            prediction_horizon: sys_n("PredictionHorizon"),
+            control_horizon: sys_n("ControlHorizon"),
+            sample_time: sys_n("SampleTime"),
         });
 
         UnifiedModel {
@@ -2027,7 +2135,7 @@ impl StudioModel {
                 name: clean,
                 description: self.description.clone(),
                 version: self.version.clone(),
-                model_type: self.kind.as_str().to_string(),
+                model_type: "step_response".to_string(),
             },
             system_nodes,
             tuning: Tuning {
@@ -2047,11 +2155,7 @@ impl StudioModel {
 
     /// Load from an existing AuTHRity JSON model file.
     pub fn from_unified_model(u: UnifiedModel) -> Self {
-        let kind = if u.metadata.model_type == "step_response" {
-            ModelKind::StepResponse
-        } else {
-            ModelKind::Parametric
-        };
+        let kind = ModelKind::StepResponse;
 
         let cvs = u
             .variables
@@ -2067,15 +2171,6 @@ impl StudioModel {
                 ece_low: cv.effective_ece_low(),
                 dyn_ece_high: cv.effective_dyn_ece_high(),
                 dyn_ece_low: cv.effective_dyn_ece_low(),
-                lp_cost: if cv.lp_cost.abs() > 1e-12 {
-                    cv.lp_cost
-                } else {
-                    match cv.optimization_mode {
-                        OptimizationMode::Maximize => -1.0,
-                        OptimizationMode::Minimize => 1.0,
-                        _ => 0.0,
-                    }
-                },
                 bias_filter: cv.bias_filter,
                 disturbance_model: cv.disturbance_model,
                 disturbance_tau_min: cv.disturbance_tau_min,
@@ -2091,14 +2186,8 @@ impl StudioModel {
                 validity_high: cv.validity_high,
                 transform: cv.transform.clone(),
                 low_low: cv.limits.low_low,
-                low: match cv.optimization_mode {
-                    OptimizationMode::Target { value } => value,
-                    _ => cv.limits.low,
-                },
-                high: match cv.optimization_mode {
-                    OptimizationMode::Target { value } => value,
-                    _ => cv.limits.high,
-                },
+                low: cv.limits.low,
+                high: cv.limits.high,
                 high_high: cv.limits.high_high,
             })
             .collect();
@@ -2108,14 +2197,10 @@ impl StudioModel {
             .mvs
             .iter()
             .map(|mv| {
-                let eff_lp = if mv.lp_cost.abs() > 1e-12 {
-                    mv.lp_cost
-                } else {
-                    match mv.optimization_mode {
-                        MvOptimizationMode::Maximize => -1.0,
-                        MvOptimizationMode::Minimize => 1.0,
-                        MvOptimizationMode::Target { .. } => 0.0,
-                    }
+                let opt_type = match mv.optimization_mode {
+                    MvOptimizationMode::MinCost => MvOptType::MinCost,
+                    MvOptimizationMode::MinMove => MvOptType::MinMove,
+                    MvOptimizationMode::Target => MvOptType::Target,
                 };
                 StudioMv {
                     name: mv.name.clone(),
@@ -2130,14 +2215,8 @@ impl StudioModel {
                     validity_low: mv.validity_low,
                     validity_high: mv.validity_high,
                     typical_move: (mv.max_move * 2.0).max(1.0),
-                    opt_type: if mv.target.is_some() && mv.target_weight > 0.0 {
-                        MvOptType::Target
-                    } else if eff_lp.abs() < 1e-12 && mv.lp_quad_cost >= 0.5 {
-                        MvOptType::MinMove
-                    } else {
-                        MvOptType::MinCost
-                    },
-                    lp_cost: eff_lp,
+                    opt_type,
+                    lp_cost: mv.lp_cost,
                     lp_quad_cost: mv.lp_quad_cost,
                     target: mv.target,
                     target_weight: mv.target_weight,
@@ -2182,12 +2261,12 @@ impl StudioModel {
             cvs,
             mvs,
             dvs,
-            gain: u.physics.gain,
-            tau: u.physics.tau,
-            dead_time: u.physics.dead_time,
-            gain_dv: u.physics.gain_dv,
-            tau_dv: u.physics.tau_dv,
-            dead_time_dv: u.physics.dead_time_dv,
+            gain: Vec::new(),
+            tau: Vec::new(),
+            dead_time: Vec::new(),
+            gain_dv: Vec::new(),
+            tau_dv: Vec::new(),
+            dead_time_dv: Vec::new(),
             step_coefficients: u.physics.step_coefficients,
             dv_coefficients: u.physics.dv_coefficients,
             mv_cell_meta: Vec::new(),
@@ -2220,7 +2299,6 @@ impl StudioModel {
                     "dyn_ece_low": cv.effective_dyn_ece_low(),
                     "rank": cv.effective_rank_high(),
                     "rank_low": cv.effective_rank_low(),
-                    "lp_cost": cv.lp_cost,
                     "bias_filter": cv.bias_filter,
                     "disturbance_model": cv.disturbance_model,
                     "disturbance_tau_min": cv.disturbance_tau_min,
@@ -2235,22 +2313,14 @@ impl StudioModel {
                     "validity_low": cv.validity_low,
                     "validity_high": cv.validity_high,
                     "transform": cv.transform,
-                    "optimization_mode": match &cv.optimization_mode {
-                        OptimizationMode::Target { value } => json!({ "type": "Target", "value": value }),
-                        OptimizationMode::Zone => json!({ "type": "Zone" }),
-                        OptimizationMode::Maximize => json!({ "type": "Maximize" }),
-                        OptimizationMode::Minimize => json!({ "type": "Minimize" }),
-                    },
                     "limits": {
                         "low_low": cv.limits.low_low,
                         "low": cv.limits.low,
-                        "target": cv.limits.target,
                         "high": cv.limits.high,
                         "high_high": cv.limits.high_high
                     },
                     "node_ids": {
                         "pv": cv.node_ids.pv,
-                        "target": cv.node_ids.target,
                         "prediction": cv.node_ids.prediction,
                         "status": self.deploy.resolve(&format!("CV:{}:Status", cv.name), &cv.name, "Status"),
                         "limits": {
@@ -2284,11 +2354,7 @@ impl StudioModel {
                     "lp_cost": mv.lp_cost,
                     "lp_quad_cost": mv.lp_quad_cost,
                     "target_weight": mv.target_weight,
-                    "optimization_mode": match &mv.optimization_mode {
-                        MvOptimizationMode::Target { value } => json!({ "type": "Target", "value": value }),
-                        MvOptimizationMode::Maximize => json!({ "type": "Maximize" }),
-                        MvOptimizationMode::Minimize => json!({ "type": "Minimize" }),
-                    },
+                    "optimization_mode": mv.optimization_mode,
                     "limits": {
                         "low_low": mv.limits.low_low,
                         "low": mv.limits.low,
@@ -2298,6 +2364,7 @@ impl StudioModel {
                     "node_ids": {
                         "pv": mv.node_ids.pv,
                         "sp": mv.node_ids.sp,
+                        "sp_target": self.deploy.resolve(&format!("MV:{}:SP_Target", mv.name), &mv.name, "SP_Target"),
                         "op": mv.node_ids.op,
                         "mode": mv.node_ids.mode,
                         "why_off": self.deploy.resolve(&format!("MV:{}:WhyOff", mv.name), &mv.name, "WhyOff"),
@@ -2389,12 +2456,6 @@ impl StudioModel {
                 "dvs": dvs_json
             },
             "physics": {
-                "gain": u.physics.gain,
-                "tau": u.physics.tau,
-                "dead_time": u.physics.dead_time,
-                "gain_dv": u.physics.gain_dv,
-                "tau_dv": u.physics.tau_dv,
-                "dead_time_dv": u.physics.dead_time_dv,
                 "step_coefficients": u.physics.step_coefficients,
                 "dv_coefficients": u.physics.dv_coefficients
             }
@@ -2574,7 +2635,11 @@ impl StudioModel {
             };
             let pv_desc = format!("{} — MV process value ({})", desc_tag, mv.units);
             let sp_desc = format!(
-                "{} — MV setpoint (APC writes only when DCS Mode == 3 RCAS)",
+                "{} — Live actual DCS setpoint feedback (e.g. PID RCAS_OUT / SP)",
+                desc_tag
+            );
+            let sp_target_desc = format!(
+                "{} — APC requested setpoint target (e.g. PID RCAS_IN; echoes SP when not in RCAS for bumpless transfer)",
                 desc_tag
             );
             let op_desc = format!(
@@ -2599,12 +2664,23 @@ impl StudioModel {
                 &mv.name,
                 IoCategory::Mv,
                 "SP",
-                IoDirection::Bidirectional,
+                IoDirection::DcsToApc,
                 true,
                 "Double",
                 format!("MV:{}:SP", mv.name),
                 "0.0".to_string(),
                 &sp_desc,
+            );
+            push_row(
+                &mv.name,
+                IoCategory::Mv,
+                "SP_Target",
+                IoDirection::ApcToDcs,
+                true,
+                "Double",
+                format!("MV:{}:SP_Target", mv.name),
+                "0.0".to_string(),
+                &sp_target_desc,
             );
             push_row(
                 &mv.name,
@@ -2793,9 +2869,8 @@ impl StudioModel {
                 "CV constraint/quality status (Normal / HighLimit / LowLimit / Violation / BadQuality)",
             );
             for (param, val, desc) in [
-                ("Target", 0.5 * (cv.low + cv.high), "CV setpoint (used when Low == High)"),
-                ("LowLimit", cv.low, "Operator low limit"),
-                ("HighLimit", cv.high, "Operator high limit"),
+                ("LowLimit", cv.low, "Operator low limit (Low == High acts as Setpoint)"),
+                ("HighLimit", cv.high, "Operator high limit (Low == High acts as Setpoint)"),
                 ("LowLowLimit", cv.low_low, "Engineering low-low limit"),
                 ("HighHighLimit", cv.high_high, "Engineering high-high limit"),
             ] {
@@ -3206,390 +3281,6 @@ impl StudioModel {
         dups.sort();
         dups
     }
-
-    /// Generate OPC UA node map YAML (pure RCAS — no ModeTarget node).
-    pub fn to_opcua_yaml(&self) -> String {
-        let sys_name = self.clean_name();
-        let sys_obj = self.deploy.default_object_id(&sys_name);
-        let ns_uri = self.deploy.effective_namespace(&sys_name);
-        let pred_zeros = vec!["0.0"; self.prediction_horizon.max(1)].join(",");
-        let plan_zeros = vec!["0.0"; self.control_horizon.max(1)].join(",");
-
-        let mut y = format!(
-            "namespace: \"{}\"\nnodes:\n  # System Control & Watchdog Diagnostics\n  - nodeId: \"{}\"\n    nodeClass: \"Object\"\n",
-            ns_uri.replace('"', "\\\""),
-            sys_obj.replace('"', "\\\"")
-        );
-        for (name, dtype, init) in [
-            ("OperatingMode", "Int32", "0"),
-            ("Heartbeat", "Int32", "0"),
-            ("ControllerStatus", "String", "\"Off\""),
-            ("WhyOff", "String", "\"OK\""),
-            ("LastRunTime", "String", "\"\""),
-            ("ExecutionTimeMs", "Double", "0.0"),
-            ("NextRun", "Double", "0.0"),
-            ("SolverStatus", "Int32", "0"),
-            ("Feasible", "Boolean", "true"),
-            ("ActiveConstraints", "Int32", "0"),
-            ("Robustness", "Double", "0.0"),
-            ("ObjectiveFunction", "Double", "0.0"),
-            ("SaveConfiguration", "Boolean", "false"),
-            ("ConfigurationStatus", "String", "\"Ready\""),
-        ] {
-            let nid = self
-                .deploy
-                .resolve(&format!("SYS:{}", name), &sys_name, name);
-            y.push_str(&format!(
-                "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"{}\"\n    initialValue: {}\n",
-                nid.replace('"', "\\\""),
-                dtype,
-                init
-            ));
-        }
-        y.push('\n');
-
-        for cv in &self.cvs {
-            let obj_id = self.deploy.default_object_id(&cv.name);
-            y.push_str(&format!(
-                "  # CV: {}\n  - nodeId: \"{}\"\n    nodeClass: \"Object\"\n",
-                cv.name,
-                obj_id.replace('"', "\\\"")
-            ));
-            if !cv.description.trim().is_empty() {
-                y.push_str(&format!(
-                    "    description: \"{}\"\n",
-                    cv.description.replace('"', "\\\"")
-                ));
-            }
-            for (suffix, val) in [
-                ("PV", 0.0),
-                ("Target", 0.5 * (cv.low + cv.high)),
-                ("LowLimit", cv.low),
-                ("HighLimit", cv.high),
-                ("LowLowLimit", cv.low_low),
-                ("HighHighLimit", cv.high_high),
-                ("Bias", 0.0),
-                ("SteadyState", 0.0),
-            ] {
-                let nid = self
-                    .deploy
-                    .resolve(&format!("CV:{}:{}", cv.name, suffix), &cv.name, suffix);
-                y.push_str(&format!(
-                    "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"Double\"\n    initialValue: {}\n",
-                    nid.replace('"', "\\\""),
-                    val
-                ));
-            }
-            let status_nid = self
-                .deploy
-                .resolve(&format!("CV:{}:Status", cv.name), &cv.name, "Status");
-            y.push_str(&format!(
-                "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"String\"\n    initialValue: \"Normal\"\n",
-                status_nid.replace('"', "\\\"")
-            ));
-            let pred_nid = self.deploy.resolve(
-                &format!("CV:{}:Prediction", cv.name),
-                &cv.name,
-                "Prediction",
-            );
-            y.push_str(&format!(
-                "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"DoubleArray\"\n    initialValue: [{}]\n\n",
-                pred_nid.replace('"', "\\\""),
-                pred_zeros
-            ));
-        }
-
-        for mv in &self.mvs {
-            let obj_id = self.deploy.default_object_id(&mv.name);
-            y.push_str(&format!(
-                "  # MV: {}\n  - nodeId: \"{}\"\n    nodeClass: \"Object\"\n",
-                mv.name,
-                obj_id.replace('"', "\\\"")
-            ));
-            if !mv.description.trim().is_empty() {
-                y.push_str(&format!(
-                    "    description: \"{}\"\n",
-                    mv.description.replace('"', "\\\"")
-                ));
-            }
-            for (suffix, val) in [
-                ("PV", 0.0),
-                ("SP", 0.0),
-                ("OP", 0.0),
-                ("LowLimit", mv.low),
-                ("HighLimit", mv.high),
-                ("LowLowLimit", mv.low_low),
-                ("HighHighLimit", mv.high_high),
-                ("Weight", mv.weight_r),
-                ("LastMove", 0.0),
-                ("SteadyState", 0.0),
-            ] {
-                let nid = self
-                    .deploy
-                    .resolve(&format!("MV:{}:{}", mv.name, suffix), &mv.name, suffix);
-                y.push_str(&format!(
-                    "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"Double\"\n    initialValue: {}\n",
-                    nid.replace('"', "\\\""),
-                    val
-                ));
-            }
-            if let Some(t) = mv.target {
-                if mv.target_weight > 0.0 {
-                    let target_nid = self.deploy.resolve(
-                        &format!("MV:{}:Target", mv.name),
-                        &mv.name,
-                        "Target",
-                    );
-                    y.push_str(&format!(
-                        "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"Double\"\n    initialValue: {}\n",
-                        target_nid.replace('"', "\\\""),
-                        t
-                    ));
-                }
-            }
-            let mode_nid = self
-                .deploy
-                .resolve(&format!("MV:{}:Mode", mv.name), &mv.name, "Mode");
-            y.push_str(&format!(
-                "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"Int32\"\n    initialValue: 0\n    comment: \"0=Operator, 1=Auto, 2=Cascade, 3=RemoteCascade\"\n",
-                mode_nid.replace('"', "\\\"")
-            ));
-            let why_nid = self
-                .deploy
-                .resolve(&format!("MV:{}:WhyOff", mv.name), &mv.name, "WhyOff");
-            y.push_str(&format!(
-                "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"String\"\n    initialValue: \"OK\"\n",
-                why_nid.replace('"', "\\\"")
-            ));
-            let plan_nid = self.deploy.resolve(
-                &format!("MV:{}:FuturePlan", mv.name),
-                &mv.name,
-                "FuturePlan",
-            );
-            y.push_str(&format!(
-                "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"DoubleArray\"\n    initialValue: [{}]\n\n",
-                plan_nid.replace('"', "\\\""),
-                plan_zeros
-            ));
-        }
-
-        for dv in &self.dvs {
-            let obj_id = self.deploy.default_object_id(&dv.name);
-            y.push_str(&format!(
-                "  # DV: {}\n  - nodeId: \"{}\"\n    nodeClass: \"Object\"\n",
-                dv.name,
-                obj_id.replace('"', "\\\"")
-            ));
-            if !dv.description.trim().is_empty() {
-                y.push_str(&format!(
-                    "    description: \"{}\"\n",
-                    dv.description.replace('"', "\\\"")
-                ));
-            }
-            for (suffix, val) in [
-                ("PV", 0.0),
-                ("LowLimit", dv.low),
-                ("HighLimit", dv.high),
-                ("SteadyState", 0.0),
-            ] {
-                let nid = self
-                    .deploy
-                    .resolve(&format!("DV:{}:{}", dv.name, suffix), &dv.name, suffix);
-                y.push_str(&format!(
-                    "  - nodeId: \"{}\"\n    nodeClass: \"Variable\"\n    dataType: \"Double\"\n    initialValue: {}\n",
-                    nid.replace('"', "\\\""),
-                    val
-                ));
-            }
-            y.push('\n');
-        }
-
-        y
-    }
-
-    /// Import a legacy DMC step-response file (`.mdl` / `.txt`).
-    pub fn import_legacy_dmc_text(content: &str, file_stem: &str) -> Result<Self> {
-        let lines: Vec<&str> = content.lines().collect();
-        if lines.len() < 4 {
-            return Err(anyhow!("File is too short to be a legacy DMC model"));
-        }
-
-        // Find header line: 0  num_mvs  horizon  tss_min
-        let mut header_idx = None;
-        let mut num_mvs = 0usize;
-        let mut horizon = 0usize;
-        let mut tss_min = 20.0f64;
-
-        for (i, line) in lines.iter().enumerate().take(10) {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 4 {
-                if let (Ok(m), Ok(h), Ok(tss)) = (
-                    parts[1].parse::<usize>(),
-                    parts[2].parse::<usize>(),
-                    parts[3].parse::<f64>(),
-                ) {
-                    if m > 0 && h > 0 && tss > 0.0 {
-                        header_idx = Some(i);
-                        num_mvs = m;
-                        horizon = h;
-                        tss_min = tss;
-                        break;
-                    }
-                }
-            }
-        }
-
-        let start = header_idx.ok_or_else(|| {
-            anyhow!("Could not locate legacy DMC header line (expected: 0 <num_mvs> <horizon> <tss_min>)")
-        })?;
-
-        let sample_time = ((tss_min * 60.0) / (horizon as f64)).max(1.0);
-
-        let mut cv_names: Vec<String> = Vec::new();
-        let mut cv_units: Vec<String> = Vec::new();
-        let mut mv_names: Vec<String> = Vec::new();
-        let mut mv_units: Vec<String> = Vec::new();
-        let mut curves: Vec<Vec<Vec<f64>>> = Vec::new();
-
-        let mut idx = start + 1;
-        while idx < lines.len() {
-            let raw = lines[idx];
-            let trimmed = raw.trim();
-            idx += 1;
-            if trimmed.is_empty() {
-                continue;
-            }
-
-            let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            // Detect CV block header: "<CV_NAME> <UNITS> <flag> <num>" (does not start with numeric)
-            let first_is_num = parts[0].parse::<f64>().is_ok();
-            if !first_is_num && parts.len() >= 2 {
-                // Check if this starts a new CV or an MV curve inside the current CV
-                let looks_like_cv = parts.len() >= 4
-                    && parts[2].parse::<i32>().is_ok()
-                    && parts[3].parse::<f64>().is_ok();
-
-                if looks_like_cv {
-                    cv_names.push(parts[0].to_string());
-                    cv_units.push(parts[1].to_string());
-                    curves.push(vec![vec![0.0; horizon]; num_mvs]);
-                    continue;
-                }
-
-                // Otherwise treat as MV entry within the current CV
-                if let Some(cv_row) = curves.last_mut() {
-                    let mv_name = parts[0].to_string();
-                    let mv_unit = parts.get(1).copied().unwrap_or("").to_string();
-                    let mv_pos = if let Some(pos) = mv_names.iter().position(|n| n == &mv_name) {
-                        pos
-                    } else {
-                        mv_names.push(mv_name);
-                        mv_units.push(mv_unit);
-                        mv_names.len() - 1
-                    };
-
-                    // Read numeric step coefficients across subsequent lines until we have `horizon` values
-                    let mut vals = Vec::with_capacity(horizon);
-                    while vals.len() < horizon && idx < lines.len() {
-                        let next_trim = lines[idx].trim();
-                        if next_trim.is_empty() {
-                            idx += 1;
-                            continue;
-                        }
-                        let nums: Result<Vec<f64>, _> = next_trim
-                            .split_whitespace()
-                            .map(|tok| tok.parse::<f64>())
-                            .collect();
-                        match nums {
-                            Ok(v) if !v.is_empty() => {
-                                vals.extend(v);
-                                idx += 1;
-                            }
-                            _ => break,
-                        }
-                    }
-
-                    if !vals.is_empty() {
-                        vals.truncate(horizon);
-                        let last = *vals.last().unwrap_or(&0.0);
-                        vals.resize(horizon, last);
-                        if mv_pos < cv_row.len() {
-                            cv_row[mv_pos] = vals;
-                        }
-                    }
-                }
-            }
-        }
-
-        if cv_names.is_empty() || mv_names.is_empty() {
-            return Err(anyhow!("No CV/MV curves found in legacy DMC file"));
-        }
-
-        // Normalize mv_names count to match parsed MVs
-        let final_mvs = mv_names.len();
-        for row in &mut curves {
-            row.truncate(final_mvs);
-            while row.len() < final_mvs {
-                row.push(vec![0.0; horizon]);
-            }
-        }
-
-        let cvs: Vec<StudioCv> = cv_names
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let mut cv = StudioCv::new(i + 1);
-                cv.name = name.clone();
-                cv.units = cv_units.get(i).cloned().unwrap_or_default();
-                cv.ece_high = 1.0;
-                cv.ece_low = 1.0;
-                cv
-            })
-            .collect();
-
-        let mvs: Vec<StudioMv> = mv_names
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let mut mv = StudioMv::new(i + 1);
-                mv.name = name.clone();
-                mv.units = mv_units.get(i).cloned().unwrap_or_default();
-                mv.max_move = 1.0;
-                mv
-            })
-            .collect();
-
-        let mut model = Self {
-            name: file_stem.to_string(),
-            description: format!("Imported legacy DMC model ({})", file_stem),
-            version: "1.3".to_string(),
-            kind: ModelKind::StepResponse,
-            sample_time,
-            prediction_horizon: horizon,
-            control_horizon: (horizon / 3).clamp(1, horizon),
-            solver_tolerance: 1e-5,
-            max_iterations: 100,
-            robustness: 0.0,
-            move_blocking: true,
-            watchdog: WatchdogConfig::default(),
-            deploy: DeployConfig::default(),
-            cvs,
-            mvs,
-            dvs: Vec::new(),
-            gain: Vec::new(),
-            tau: Vec::new(),
-            dead_time: Vec::new(),
-            gain_dv: Vec::new(),
-            tau_dv: Vec::new(),
-            dead_time_dv: Vec::new(),
-            step_coefficients: curves,
-            dv_coefficients: Vec::new(),
-            mv_cell_meta: Vec::new(),
-            dv_cell_meta: Vec::new(),
-        };
-        model.sync_dimensions();
-        Ok(model)
-    }
 }
 
 /// Analytical integrating ramp-plus-lag (IFOPDT) curve sampled at t = (step + 1) * sample_time.
@@ -3790,8 +3481,19 @@ pub fn fopdt_curve(k: f64, tau: f64, theta: f64, sample_time: f64, horizon: usiz
 }
 
 /// Time-accurate linear resampling of a step-response curve from `(old_dt, curve.len())`
-/// onto `(new_dt, new_p)` with `S(0) = 0`. Beyond the source horizon, holds flat at steady state
-/// for self-regulating CVs or continues linearly along the tail slope for integrating CVs.
+/// Steady-state tail ramp rate (`EU/min` per unit MV) for an integrating step-response curve.
+pub fn curve_tail_ramp_rate(curve: &[f64], ts_sec: f64) -> f64 {
+    if curve.len() < 2 || ts_sec <= 0.0 {
+        return 0.0;
+    }
+    let k = (curve.len() / 5).clamp(1, 10);
+    let tail_start = curve.len() - 1 - k;
+    let dy = curve[curve.len() - 1] - curve[tail_start];
+    let dt_min = (k as f64) * ts_sec / 60.0;
+    if dt_min > 1e-9 { dy / dt_min } else { 0.0 }
+}
+
+/// Resample a step-response curve sampled at `old_dt` seconds onto `(new_dt, new_p)`.
 pub fn resample_step_curve(
     curve: &[f64],
     old_dt: f64,

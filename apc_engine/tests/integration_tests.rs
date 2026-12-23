@@ -90,18 +90,17 @@ fn test_1x1_setpoint_tracking() {
         let cv = plant.get_output();
         tracking_errors.push((cv - target).abs());
 
-        // Compute control move
+        // Compute control move (setpoint tracking via cv_min == cv_max == target)
         let result = controller.next_move(
             &[cv],        // current_pvs
-            &[target],    // targets
             &[mv],        // current_mvs
             &[],          // current_dvs
             &[],          // mv_targets
             &[10.0],      // dynamic_min
             &[90.0],      // dynamic_max
-            &[20.0],      // cv_min
-            &[80.0],      // cv_max
-            &[1.0],            &[0.1],       // mv_weights
+            &[target],    // cv_min
+            &[target],    // cv_max
+            &[0.1],       // mv_weights
             true,         // commit
         );
 
@@ -142,9 +141,9 @@ fn test_1x1_setpoint_change() {
         let cv = plant.get_output();
 
         let result = controller.next_move(
-            &[cv], &[target], &[mv], &[], &[],
-            &[10.0], &[90.0], &[20.0], &[80.0],
-            &[1.0], &[0.1], true,
+            &[cv], &[mv], &[], &[],
+            &[10.0], &[90.0], &[target], &[target],
+            &[0.1], true,
         );
 
         mv += result.next_move[0];
@@ -173,9 +172,9 @@ fn test_1x1_mv_constraints() {
         let cv = plant.get_output();
 
         let result = controller.next_move(
-            &[cv], &[target], &[mv], &[], &[],
-            &[10.0], &[90.0], &[20.0], &[80.0],
-            &[1.0], &[0.1], true,
+            &[cv], &[mv], &[], &[],
+            &[10.0], &[90.0], &[target], &[target],
+            &[0.1], true,
         );
 
         mv += result.next_move[0];
@@ -225,9 +224,9 @@ fn test_1x1_disturbance_rejection() {
 
         // Controller compensates for DV
         let result = controller.next_move(
-            &[cv], &[target], &[mv], &[dv], &[],
-            &[10.0], &[90.0], &[20.0], &[80.0],
-            &[1.0], &[0.1], true,
+            &[cv], &[mv], &[dv], &[],
+            &[10.0], &[90.0], &[target], &[target],
+            &[0.1], true,
         );
 
         mv += result.next_move[0];
@@ -270,9 +269,9 @@ fn test_1x1_stability_long_run() {
         all_cvs.push(cv);
 
         let result = controller.next_move(
-            &[cv], &[target], &[mv], &[], &[],
-            &[10.0], &[90.0], &[20.0], &[80.0],
-            &[1.0], &[0.1], true,
+            &[cv], &[mv], &[], &[],
+            &[10.0], &[90.0], &[target], &[target],
+            &[0.1], true,
         );
 
         mv += result.next_move[0];
@@ -312,9 +311,9 @@ fn test_1x1_aggressive_target() {
         let cv = plant.get_output();
 
         let result = controller.next_move(
-            &[cv], &[target], &[mv], &[], &[],
-            &[10.0], &[90.0], &[20.0], &[80.0],
-            &[1.0], &[0.1], true,
+            &[cv], &[mv], &[], &[],
+            &[10.0], &[90.0], &[target], &[target],
+            &[0.1], true,
         );
 
         mv += result.next_move[0];

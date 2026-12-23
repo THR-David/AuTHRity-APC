@@ -486,6 +486,9 @@ fn variant_to_json(var: &Variant) -> serde_json::Value {
         Variant::Double(d) => serde_json::json!(d),
         Variant::Float(f) => serde_json::json!(f),
         Variant::Int32(i) => serde_json::json!(i),
+        Variant::Int64(i) => serde_json::json!(i),
+        Variant::UInt32(u) => serde_json::json!(u),
+        Variant::UInt64(u) => serde_json::json!(u),
         Variant::Boolean(b) => serde_json::json!(b),
         Variant::String(s) => serde_json::json!(s.as_ref()),
         Variant::Array(arr) => {

@@ -1,5 +1,5 @@
 // src/ui/datasets_tab.rs
-// Clean DMCplus-style Datasets & Vector Trends Viewport:
+// Clean Datasets & Vector Trends Viewport:
 //   • All vectors live in the Left Project Browser (Name, Description, Units + Folder organization)
 //   • Main canvas is ~80% dedicated to the Vector Trends & Slice Editor plot
 //   • Single unified bottom card: "Data Modifications & Slices"
@@ -32,7 +32,7 @@ pub enum VarBindingKind {
     Constant(f64),
 }
 
-/// DMC3-style dataset trend layout modes:
+/// Dataset trend layout modes:
 ///   • `Distributed` — stacked synchronized subplots (one Y-axis per vector, shared X-axis)
 ///   • `Overlay`     — single plot with each vector normalized 0..100% to compare phase & dead time
 ///   • `Common`      — single shared physical Y-axis
@@ -145,8 +145,8 @@ impl Default for DatasetsTabState {
 impl DatasetsTabState {
     pub fn trigger_import_file(&mut self, project: &mut StudioProject) -> bool {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Plant Data (DMC .clc, .csv, .txt)", &["clc", "CLC", "csv", "CSV", "txt"])
-            .add_filter("Aspen DMC Collect (*.clc)", &["clc", "CLC"])
+            .add_filter("Plant Step-Test Data (*.clc, *.csv, *.txt)", &["clc", "CLC", "csv", "CSV", "txt"])
+            .add_filter("ASCII Step-Test Collect (*.clc)", &["clc", "CLC"])
             .add_filter("CSV Plant Data (*.csv)", &["csv", "CSV", "txt"])
             .pick_file()
         {
@@ -344,7 +344,7 @@ pub fn show(
             );
             ui.add_space(4.0);
             ui.label(
-                RichText::new("Import Aspen .clc / CSV step-test files or connect to QuestDB Historian.")
+                RichText::new("Import .clc / CSV step-test files or connect to QuestDB Historian.")
                     .color(tokens.text_secondary),
             );
             ui.add_space(18.0);
@@ -356,12 +356,12 @@ pub fn show(
                     tokens.card_frame().show(&mut cols[0], |ui| {
                         ui.set_min_size(egui::vec2(card_w - 28.0, 145.0));
                         ui.vertical(|ui| {
-                            tokens.section_micro_label(ui, "DMC Collect / CSV", tokens.accent_master);
+                            tokens.section_micro_label(ui, "Step-Test .CLC / CSV", tokens.accent_master);
                             ui.add_space(6.0);
                             ui.label(RichText::new("Import CLC / CSV File").size(14.5).strong().color(tokens.text_primary));
                             ui.add_space(4.0);
                             ui.label(
-                                RichText::new("Load Aspen DMC Collect (.clc) response tests or timestamped CSV/TXT historian exports.")
+                                RichText::new("Load ASCII step-test (.clc) response files or timestamped CSV/TXT historian exports.")
                                     .small()
                                     .color(tokens.text_secondary),
                             );
@@ -463,7 +463,7 @@ pub fn show(
             ui.horizontal_wrapped(|ui| {
                 tokens.section_micro_label(ui, "Vector Trends & Slice Editor", tokens.accent_datasets);
 
-                // DMC3-style Plot Display Mode selector: Distributed | Overlay | Common
+                // Plot Display Mode selector: Distributed | Overlay | Common
                 for (mode, icon, lbl, tip) in [
                     (
                         PlotDisplayMode::Distributed,

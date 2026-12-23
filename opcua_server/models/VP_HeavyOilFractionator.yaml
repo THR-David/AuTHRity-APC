@@ -1,0 +1,1493 @@
+# Auto-generated AuTHRity 2.0 Pure-RCAS OPC UA Node Map for VP_HeavyOilFractionator
+nodes:
+  - nodeId: "VP_HeavyOilFractionator:ControlNodes"
+    nodeClass: Object
+    browseName: "VP_HeavyOilFractionator System"
+    displayName: "VP_HeavyOilFractionator System"
+    description: "Heavy Oil Fractionator Controller System, Diagnostics & Uncertainty Dials"
+
+  - nodeId: "VP_HeavyOilFractionator:OperatingMode"
+    nodeClass: Variable
+    browseName: "OperatingMode"
+    displayName: "OperatingMode"
+    dataType: Int32
+    initialValue: 0
+
+  - nodeId: "VP_HeavyOilFractionator:Heartbeat"
+    nodeClass: Variable
+    browseName: "Heartbeat"
+    displayName: "Heartbeat"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "VP_HeavyOilFractionator:SolverStatus"
+    nodeClass: Variable
+    browseName: "SolverStatus"
+    displayName: "SolverStatus"
+    dataType: Int32
+    initialValue: 0
+
+  - nodeId: "VP_HeavyOilFractionator:ExecutionTimeMs"
+    nodeClass: Variable
+    browseName: "ExecutionTimeMs"
+    displayName: "ExecutionTimeMs"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "VP_HeavyOilFractionator:NextRun"
+    nodeClass: Variable
+    browseName: "NextRun"
+    displayName: "NextRun"
+    dataType: Double
+    initialValue: 60.0
+
+  - nodeId: "VP_HeavyOilFractionator:PredictionHorizon"
+    nodeClass: Variable
+    browseName: "PredictionHorizon"
+    displayName: "PredictionHorizon"
+    dataType: Int32
+    initialValue: 210
+
+  - nodeId: "VP_HeavyOilFractionator:ControlHorizon"
+    nodeClass: Variable
+    browseName: "ControlHorizon"
+    displayName: "ControlHorizon"
+    dataType: Int32
+    initialValue: 20
+
+  - nodeId: "VP_HeavyOilFractionator:SampleTime"
+    nodeClass: Variable
+    browseName: "SampleTime"
+    displayName: "SampleTime"
+    dataType: Double
+    initialValue: 60.0
+
+  - nodeId: "VP_HeavyOilFractionator:ObjectiveFunction"
+    nodeClass: Variable
+    browseName: "ObjectiveFunction"
+    displayName: "ObjectiveFunction"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "VP_HeavyOilFractionator:SaveConfiguration"
+    nodeClass: Variable
+    browseName: "SaveConfiguration"
+    displayName: "SaveConfiguration"
+    dataType: Boolean
+    initialValue: false
+
+  - nodeId: "VP_HeavyOilFractionator:ConfigurationStatus"
+    nodeClass: Variable
+    browseName: "ConfigurationStatus"
+    displayName: "ConfigurationStatus"
+    dataType: String
+    initialValue: "Ready"
+
+  - nodeId: "VP_HeavyOilFractionator:Robustness"
+    nodeClass: Variable
+    browseName: "Robustness"
+    displayName: "Robustness"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "VP_HeavyOilFractionator:ControllerStatus"
+    nodeClass: Variable
+    browseName: "ControllerStatus"
+    displayName: "ControllerStatus"
+    dataType: String
+    initialValue: "Off"
+
+  - nodeId: "VP_HeavyOilFractionator:WhyOff"
+    nodeClass: Variable
+    browseName: "WhyOff"
+    displayName: "WhyOff"
+    dataType: String
+    initialValue: "OK"
+
+  - nodeId: "VP_HeavyOilFractionator:LastRunTime"
+    nodeClass: Variable
+    browseName: "LastRunTime"
+    displayName: "LastRunTime"
+    dataType: String
+    initialValue: ""
+
+  - nodeId: "VP_HeavyOilFractionator:Feasible"
+    nodeClass: Variable
+    browseName: "Feasible"
+    displayName: "Feasible"
+    dataType: Boolean
+    initialValue: true
+
+  - nodeId: "VP_HeavyOilFractionator:ActiveConstraints"
+    nodeClass: Variable
+    browseName: "ActiveConstraints"
+    displayName: "ActiveConstraints"
+    dataType: Int32
+    initialValue: 0
+
+  - nodeId: "VP_HeavyOilFractionator:Eps1"
+    nodeClass: Variable
+    browseName: "Eps1"
+    displayName: "Eps1"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "VP_HeavyOilFractionator:Eps2"
+    nodeClass: Variable
+    browseName: "Eps2"
+    displayName: "Eps2"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "VP_HeavyOilFractionator:Eps3"
+    nodeClass: Variable
+    browseName: "Eps3"
+    displayName: "Eps3"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "VP_HeavyOilFractionator:DisturbanceEnable"
+    nodeClass: Variable
+    browseName: "DisturbanceEnable"
+    displayName: "DisturbanceEnable"
+    dataType: Boolean
+    initialValue: false
+
+  - nodeId: "TOP_EP_CV"
+    nodeClass: Object
+    browseName: "TOP_EP_CV"
+    displayName: "TOP_EP_CV"
+    description: "Top Product End Point"
+
+  - nodeId: "TOP_EP_CV:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TOP_EP_CV:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "TOP_EP_CV:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TOP_EP_CV:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TOP_EP_CV:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "TOP_EP_CV:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: -1.00
+
+  - nodeId: "TOP_EP_CV:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: -0.50
+
+  - nodeId: "TOP_EP_CV:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 0.50
+
+  - nodeId: "TOP_EP_CV:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 1.00
+
+  - nodeId: "TOP_EP_CV:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 20
+
+  - nodeId: "TOP_EP_CV:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 20
+
+  - nodeId: "TOP_EP_CV:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 0.100
+
+  - nodeId: "TOP_EP_CV:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 0.100
+
+  - nodeId: "TOP_EP_CV:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 0.150
+
+  - nodeId: "TOP_EP_CV:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 0.150
+
+  - nodeId: "TOP_EP_CV:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.50
+
+  - nodeId: "SIDE_EP_CV"
+    nodeClass: Object
+    browseName: "SIDE_EP_CV"
+    displayName: "SIDE_EP_CV"
+    description: "Side Product End Point"
+
+  - nodeId: "SIDE_EP_CV:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "SIDE_EP_CV:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "SIDE_EP_CV:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "SIDE_EP_CV:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "SIDE_EP_CV:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "SIDE_EP_CV:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: -1.00
+
+  - nodeId: "SIDE_EP_CV:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: -0.50
+
+  - nodeId: "SIDE_EP_CV:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 0.50
+
+  - nodeId: "SIDE_EP_CV:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 1.00
+
+  - nodeId: "SIDE_EP_CV:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 20
+
+  - nodeId: "SIDE_EP_CV:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 20
+
+  - nodeId: "SIDE_EP_CV:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 0.100
+
+  - nodeId: "SIDE_EP_CV:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 0.100
+
+  - nodeId: "SIDE_EP_CV:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 0.150
+
+  - nodeId: "SIDE_EP_CV:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 0.150
+
+  - nodeId: "SIDE_EP_CV:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.50
+
+  - nodeId: "TOP_TEMP_CV"
+    nodeClass: Object
+    browseName: "TOP_TEMP_CV"
+    displayName: "TOP_TEMP_CV"
+    description: "Top Tray Temperature"
+
+  - nodeId: "TOP_TEMP_CV:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TOP_TEMP_CV:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "TOP_TEMP_CV:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TOP_TEMP_CV:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TOP_TEMP_CV:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "TOP_TEMP_CV:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: -5.00
+
+  - nodeId: "TOP_TEMP_CV:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: -3.50
+
+  - nodeId: "TOP_TEMP_CV:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 3.50
+
+  - nodeId: "TOP_TEMP_CV:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 5.00
+
+  - nodeId: "TOP_TEMP_CV:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 9999
+
+  - nodeId: "TOP_TEMP_CV:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 9999
+
+  - nodeId: "TOP_TEMP_CV:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "TOP_TEMP_CV:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "TOP_TEMP_CV:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "TOP_TEMP_CV:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "TOP_TEMP_CV:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.70
+
+  - nodeId: "UPP_REFLUX_TEMP_CV"
+    nodeClass: Object
+    browseName: "UPP_REFLUX_TEMP_CV"
+    displayName: "UPP_REFLUX_TEMP_CV"
+    description: "Upper Reflux Temperature"
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: -6.00
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: -4.50
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 4.50
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 6.00
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 9999
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 9999
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "UPP_REFLUX_TEMP_CV:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.70
+
+  - nodeId: "SIDE_TEMP_CV"
+    nodeClass: Object
+    browseName: "SIDE_TEMP_CV"
+    displayName: "SIDE_TEMP_CV"
+    description: "Side Draw Temperature"
+
+  - nodeId: "SIDE_TEMP_CV:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "SIDE_TEMP_CV:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "SIDE_TEMP_CV:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "SIDE_TEMP_CV:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "SIDE_TEMP_CV:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "SIDE_TEMP_CV:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: -5.00
+
+  - nodeId: "SIDE_TEMP_CV:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: -3.50
+
+  - nodeId: "SIDE_TEMP_CV:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 3.50
+
+  - nodeId: "SIDE_TEMP_CV:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 5.00
+
+  - nodeId: "SIDE_TEMP_CV:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 9999
+
+  - nodeId: "SIDE_TEMP_CV:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 9999
+
+  - nodeId: "SIDE_TEMP_CV:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "SIDE_TEMP_CV:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "SIDE_TEMP_CV:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "SIDE_TEMP_CV:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "SIDE_TEMP_CV:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.70
+
+  - nodeId: "INT_REFLUX_TEMP_CV"
+    nodeClass: Object
+    browseName: "INT_REFLUX_TEMP_CV"
+    displayName: "INT_REFLUX_TEMP_CV"
+    description: "Intermediate Reflux Temperature"
+
+  - nodeId: "INT_REFLUX_TEMP_CV:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "INT_REFLUX_TEMP_CV:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "INT_REFLUX_TEMP_CV:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "INT_REFLUX_TEMP_CV:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "INT_REFLUX_TEMP_CV:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "INT_REFLUX_TEMP_CV:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: -6.00
+
+  - nodeId: "INT_REFLUX_TEMP_CV:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: -4.50
+
+  - nodeId: "INT_REFLUX_TEMP_CV:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 4.50
+
+  - nodeId: "INT_REFLUX_TEMP_CV:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 6.00
+
+  - nodeId: "INT_REFLUX_TEMP_CV:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 9999
+
+  - nodeId: "INT_REFLUX_TEMP_CV:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 9999
+
+  - nodeId: "INT_REFLUX_TEMP_CV:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "INT_REFLUX_TEMP_CV:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "INT_REFLUX_TEMP_CV:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "INT_REFLUX_TEMP_CV:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 1000000.000
+
+  - nodeId: "INT_REFLUX_TEMP_CV:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.70
+
+  - nodeId: "BTM_REFLUX_TEMP_CV"
+    nodeClass: Object
+    browseName: "BTM_REFLUX_TEMP_CV"
+    displayName: "BTM_REFLUX_TEMP_CV"
+    description: "Bottoms Reflux Temperature"
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:Prediction"
+    nodeClass: Variable
+    browseName: "Prediction"
+    displayName: "Prediction"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:Bias"
+    nodeClass: Variable
+    browseName: "Bias"
+    displayName: "Bias"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:Status"
+    nodeClass: Variable
+    browseName: "Status"
+    displayName: "Status"
+    dataType: String
+    initialValue: "Normal"
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: -1.00
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: -0.50
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 0.50
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 1.00
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:RankHigh"
+    nodeClass: Variable
+    browseName: "RankHigh"
+    displayName: "RankHigh"
+    dataType: Int32
+    initialValue: 10
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:RankLow"
+    nodeClass: Variable
+    browseName: "RankLow"
+    displayName: "RankLow"
+    dataType: Int32
+    initialValue: 10
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:EceHigh"
+    nodeClass: Variable
+    browseName: "EceHigh"
+    displayName: "EceHigh"
+    dataType: Double
+    initialValue: 0.100
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:EceLow"
+    nodeClass: Variable
+    browseName: "EceLow"
+    displayName: "EceLow"
+    dataType: Double
+    initialValue: 0.100
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:DynEceHigh"
+    nodeClass: Variable
+    browseName: "DynEceHigh"
+    displayName: "DynEceHigh"
+    dataType: Double
+    initialValue: 0.150
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:DynEceLow"
+    nodeClass: Variable
+    browseName: "DynEceLow"
+    displayName: "DynEceLow"
+    dataType: Double
+    initialValue: 0.150
+
+  - nodeId: "BTM_REFLUX_TEMP_CV:BiasFilter"
+    nodeClass: Variable
+    browseName: "BiasFilter"
+    displayName: "BiasFilter"
+    dataType: Double
+    initialValue: 0.60
+
+  - nodeId: "TOP_DRAW_SP"
+    nodeClass: Object
+    browseName: "TOP_DRAW_SP"
+    displayName: "TOP_DRAW_SP"
+    description: "Top Product Draw SP"
+
+  - nodeId: "TOP_DRAW_SP:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TOP_DRAW_SP:SP"
+    nodeClass: Variable
+    browseName: "SP"
+    displayName: "SP"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TOP_DRAW_SP:SP_Target"
+    nodeClass: Variable
+    browseName: "SP_Target"
+    displayName: "SP_Target"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TOP_DRAW_SP:OP"
+    nodeClass: Variable
+    browseName: "OP"
+    displayName: "OP"
+    dataType: Double
+    initialValue: 50.0
+
+  - nodeId: "TOP_DRAW_SP:Mode"
+    nodeClass: Variable
+    browseName: "Mode"
+    displayName: "Mode"
+    dataType: Int32
+    initialValue: 3
+
+  - nodeId: "TOP_DRAW_SP:WhyOff"
+    nodeClass: Variable
+    browseName: "WhyOff"
+    displayName: "WhyOff"
+    dataType: String
+    initialValue: "OK"
+
+  - nodeId: "TOP_DRAW_SP:FuturePlan"
+    nodeClass: Variable
+    browseName: "FuturePlan"
+    displayName: "FuturePlan"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "TOP_DRAW_SP:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TOP_DRAW_SP:LastMove"
+    nodeClass: Variable
+    browseName: "LastMove"
+    displayName: "LastMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TOP_DRAW_SP:Target"
+    nodeClass: Variable
+    browseName: "Target"
+    displayName: "Target"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TOP_DRAW_SP:Weight"
+    nodeClass: Variable
+    browseName: "Weight"
+    displayName: "Weight"
+    dataType: Double
+    initialValue: 1.500
+
+  - nodeId: "TOP_DRAW_SP:LpCost"
+    nodeClass: Variable
+    browseName: "LpCost"
+    displayName: "LpCost"
+    dataType: Double
+    initialValue: 0.000
+
+  - nodeId: "TOP_DRAW_SP:MaxUp"
+    nodeClass: Variable
+    browseName: "MaxUp"
+    displayName: "MaxUp"
+    dataType: Double
+    initialValue: 0.05
+
+  - nodeId: "TOP_DRAW_SP:MaxDn"
+    nodeClass: Variable
+    browseName: "MaxDn"
+    displayName: "MaxDn"
+    dataType: Double
+    initialValue: 0.05
+
+  - nodeId: "TOP_DRAW_SP:MaxSsMove"
+    nodeClass: Variable
+    browseName: "MaxSsMove"
+    displayName: "MaxSsMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TOP_DRAW_SP:MinMove"
+    nodeClass: Variable
+    browseName: "MinMove"
+    displayName: "MinMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TOP_DRAW_SP:PvSpTol"
+    nodeClass: Variable
+    browseName: "PvSpTol"
+    displayName: "PvSpTol"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "TOP_DRAW_SP:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: -0.60
+
+  - nodeId: "TOP_DRAW_SP:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: -0.50
+
+  - nodeId: "TOP_DRAW_SP:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 0.50
+
+  - nodeId: "TOP_DRAW_SP:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 0.60
+
+  - nodeId: "SIDE_DRAW_SP"
+    nodeClass: Object
+    browseName: "SIDE_DRAW_SP"
+    displayName: "SIDE_DRAW_SP"
+    description: "Side Product Draw SP"
+
+  - nodeId: "SIDE_DRAW_SP:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "SIDE_DRAW_SP:SP"
+    nodeClass: Variable
+    browseName: "SP"
+    displayName: "SP"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "SIDE_DRAW_SP:SP_Target"
+    nodeClass: Variable
+    browseName: "SP_Target"
+    displayName: "SP_Target"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "SIDE_DRAW_SP:OP"
+    nodeClass: Variable
+    browseName: "OP"
+    displayName: "OP"
+    dataType: Double
+    initialValue: 50.0
+
+  - nodeId: "SIDE_DRAW_SP:Mode"
+    nodeClass: Variable
+    browseName: "Mode"
+    displayName: "Mode"
+    dataType: Int32
+    initialValue: 3
+
+  - nodeId: "SIDE_DRAW_SP:WhyOff"
+    nodeClass: Variable
+    browseName: "WhyOff"
+    displayName: "WhyOff"
+    dataType: String
+    initialValue: "OK"
+
+  - nodeId: "SIDE_DRAW_SP:FuturePlan"
+    nodeClass: Variable
+    browseName: "FuturePlan"
+    displayName: "FuturePlan"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "SIDE_DRAW_SP:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "SIDE_DRAW_SP:LastMove"
+    nodeClass: Variable
+    browseName: "LastMove"
+    displayName: "LastMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "SIDE_DRAW_SP:Target"
+    nodeClass: Variable
+    browseName: "Target"
+    displayName: "Target"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "SIDE_DRAW_SP:Weight"
+    nodeClass: Variable
+    browseName: "Weight"
+    displayName: "Weight"
+    dataType: Double
+    initialValue: 1.500
+
+  - nodeId: "SIDE_DRAW_SP:LpCost"
+    nodeClass: Variable
+    browseName: "LpCost"
+    displayName: "LpCost"
+    dataType: Double
+    initialValue: 0.000
+
+  - nodeId: "SIDE_DRAW_SP:MaxUp"
+    nodeClass: Variable
+    browseName: "MaxUp"
+    displayName: "MaxUp"
+    dataType: Double
+    initialValue: 0.05
+
+  - nodeId: "SIDE_DRAW_SP:MaxDn"
+    nodeClass: Variable
+    browseName: "MaxDn"
+    displayName: "MaxDn"
+    dataType: Double
+    initialValue: 0.05
+
+  - nodeId: "SIDE_DRAW_SP:MaxSsMove"
+    nodeClass: Variable
+    browseName: "MaxSsMove"
+    displayName: "MaxSsMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "SIDE_DRAW_SP:MinMove"
+    nodeClass: Variable
+    browseName: "MinMove"
+    displayName: "MinMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "SIDE_DRAW_SP:PvSpTol"
+    nodeClass: Variable
+    browseName: "PvSpTol"
+    displayName: "PvSpTol"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "SIDE_DRAW_SP:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: -0.60
+
+  - nodeId: "SIDE_DRAW_SP:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: -0.50
+
+  - nodeId: "SIDE_DRAW_SP:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 0.50
+
+  - nodeId: "SIDE_DRAW_SP:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 0.60
+
+  - nodeId: "BTM_REFLUX_SP"
+    nodeClass: Object
+    browseName: "BTM_REFLUX_SP"
+    displayName: "BTM_REFLUX_SP"
+    description: "Bottoms Reflux Duty SP"
+
+  - nodeId: "BTM_REFLUX_SP:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "BTM_REFLUX_SP:SP"
+    nodeClass: Variable
+    browseName: "SP"
+    displayName: "SP"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "BTM_REFLUX_SP:SP_Target"
+    nodeClass: Variable
+    browseName: "SP_Target"
+    displayName: "SP_Target"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "BTM_REFLUX_SP:OP"
+    nodeClass: Variable
+    browseName: "OP"
+    displayName: "OP"
+    dataType: Double
+    initialValue: 50.0
+
+  - nodeId: "BTM_REFLUX_SP:Mode"
+    nodeClass: Variable
+    browseName: "Mode"
+    displayName: "Mode"
+    dataType: Int32
+    initialValue: 3
+
+  - nodeId: "BTM_REFLUX_SP:WhyOff"
+    nodeClass: Variable
+    browseName: "WhyOff"
+    displayName: "WhyOff"
+    dataType: String
+    initialValue: "OK"
+
+  - nodeId: "BTM_REFLUX_SP:FuturePlan"
+    nodeClass: Variable
+    browseName: "FuturePlan"
+    displayName: "FuturePlan"
+    dataType: DoubleArray
+    initialValue: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  - nodeId: "BTM_REFLUX_SP:SteadyState"
+    nodeClass: Variable
+    browseName: "SteadyState"
+    displayName: "SteadyState"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "BTM_REFLUX_SP:LastMove"
+    nodeClass: Variable
+    browseName: "LastMove"
+    displayName: "LastMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "BTM_REFLUX_SP:Target"
+    nodeClass: Variable
+    browseName: "Target"
+    displayName: "Target"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "BTM_REFLUX_SP:Weight"
+    nodeClass: Variable
+    browseName: "Weight"
+    displayName: "Weight"
+    dataType: Double
+    initialValue: 2.000
+
+  - nodeId: "BTM_REFLUX_SP:LpCost"
+    nodeClass: Variable
+    browseName: "LpCost"
+    displayName: "LpCost"
+    dataType: Double
+    initialValue: 10.000
+
+  - nodeId: "BTM_REFLUX_SP:MaxUp"
+    nodeClass: Variable
+    browseName: "MaxUp"
+    displayName: "MaxUp"
+    dataType: Double
+    initialValue: 0.05
+
+  - nodeId: "BTM_REFLUX_SP:MaxDn"
+    nodeClass: Variable
+    browseName: "MaxDn"
+    displayName: "MaxDn"
+    dataType: Double
+    initialValue: 0.05
+
+  - nodeId: "BTM_REFLUX_SP:MaxSsMove"
+    nodeClass: Variable
+    browseName: "MaxSsMove"
+    displayName: "MaxSsMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "BTM_REFLUX_SP:MinMove"
+    nodeClass: Variable
+    browseName: "MinMove"
+    displayName: "MinMove"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "BTM_REFLUX_SP:PvSpTol"
+    nodeClass: Variable
+    browseName: "PvSpTol"
+    displayName: "PvSpTol"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "BTM_REFLUX_SP:LowLowLimit"
+    nodeClass: Variable
+    browseName: "LowLowLimit"
+    displayName: "LowLowLimit"
+    dataType: Double
+    initialValue: -0.60
+
+  - nodeId: "BTM_REFLUX_SP:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: -0.50
+
+  - nodeId: "BTM_REFLUX_SP:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 0.50
+
+  - nodeId: "BTM_REFLUX_SP:HighHighLimit"
+    nodeClass: Variable
+    browseName: "HighHighLimit"
+    displayName: "HighHighLimit"
+    dataType: Double
+    initialValue: 0.60
+
+  - nodeId: "INT_REFLUX_DV"
+    nodeClass: Object
+    browseName: "INT_REFLUX_DV"
+    displayName: "INT_REFLUX_DV"
+    description: "Intermediate Reflux Duty Disturbance"
+
+  - nodeId: "INT_REFLUX_DV:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "INT_REFLUX_DV:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: -0.50
+
+  - nodeId: "INT_REFLUX_DV:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 0.50
+
+  - nodeId: "UPP_REFLUX_DV"
+    nodeClass: Object
+    browseName: "UPP_REFLUX_DV"
+    displayName: "UPP_REFLUX_DV"
+    description: "Upper Reflux Duty Disturbance"
+
+  - nodeId: "UPP_REFLUX_DV:PV"
+    nodeClass: Variable
+    browseName: "PV"
+    displayName: "PV"
+    dataType: Double
+    initialValue: 0.0
+
+  - nodeId: "UPP_REFLUX_DV:LowLimit"
+    nodeClass: Variable
+    browseName: "LowLimit"
+    displayName: "LowLimit"
+    dataType: Double
+    initialValue: -0.50
+
+  - nodeId: "UPP_REFLUX_DV:HighLimit"
+    nodeClass: Variable
+    browseName: "HighLimit"
+    displayName: "HighLimit"
+    dataType: Double
+    initialValue: 0.50

@@ -1,13 +1,14 @@
 // src/main.rs
 //
-// AuTHRity Model Studio — DMCplus-Style Native Rust/egui Engineering Workbench
-// Styled with a SolidCraft-inspired token-driven CAD workstation shell:
+// AuTHRity Model Studio — Native Rust/egui APC Modeling Workbench
+// Styled with a token-driven CAD workstation shell:
 //   • Top Application Bar (Brand Mark, Workspace Tabs with Bottom Accent Bars, Theme Switcher)
 //   • Contextual Command Ribbon (Project I/O, Quick Actions, Active Workspace Context)
 //   • Left Project Browser (Opaque Sidebar, Micro-Headers, Left Accent-Rail Tree Rows)
 //   • Main Viewport Canvas (Layered Opaque Surface Cards & Theme-Aware 60 FPS Plots)
 //   • Bottom Status Bar (Live Telemetry, Model Dimensions, Active Theme)
 
+mod bundle;
 mod icons;
 mod model;
 mod project;
@@ -19,7 +20,7 @@ mod vector_ops;
 
 use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, Stroke};
 use icons::Icon;
-use project::{AppPreferences, IdCase, StudioDataset, StudioProject, VectorList};
+use project::{AppPreferences, IdCase, StudioDataset, StudioProject, UndoHistory, VectorList};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use theme::{ThemePreset, ThemeTokens};
@@ -103,6 +104,7 @@ pub(crate) enum PendingUnsavedAction {
 
 pub(crate) struct ModelStudioApp {
     pub(crate) project: StudioProject,
+    pub(crate) undo_history: UndoHistory,
     pub(crate) current_project_path: Option<PathBuf>,
     pub(crate) saved_fingerprint: u64,
     pub(crate) is_dirty: bool,
@@ -143,9 +145,11 @@ impl Default for ModelStudioApp {
         let prefs = AppPreferences::load();
         let theme_preset = ThemePreset::from_label(&prefs.theme_name);
         let project = StudioProject::new_blank();
+        let undo_history = UndoHistory::new(&project);
         let saved_fingerprint = project.structural_fingerprint();
         Self {
             project,
+            undo_history,
             current_project_path: None,
             saved_fingerprint,
             is_dirty: false,
@@ -227,6 +231,7 @@ impl ModelStudioApp {
         self.collapsed_case_folders.clear();
         self.active_view = ActiveView::Datasets;
         self.sidebar_section = SidebarSection::Datasets;
+        self.undo_history.reset(&self.project);
         self.mark_clean();
         self.project_status = "Created new blank project.".to_string();
     }
@@ -263,6 +268,7 @@ impl ModelStudioApp {
                         self.sidebar_section = SidebarSection::Datasets;
                     }
                 }
+                self.undo_history.reset(&self.project);
                 self.mark_clean();
                 self.project_status = format!("Opened {}", path.display());
             }
@@ -331,6 +337,62 @@ impl ModelStudioApp {
         self.create_new_case_in_folder(String::new());
     }
 
+    fn clamp_ui_after_restore(&mut self) {
+        let ds_len = self.project.datasets.len();
+        if ds_len == 0 {
+            self.datasets_state.selected_dataset = 0;
+            self.datasets_state.selected_vector_list = None;
+            self.datasets_state.plotted_vectors.clear();
+        } else {
+            self.datasets_state.selected_dataset = self.datasets_state.selected_dataset.min(ds_len - 1);
+            let vl_len = self.project.datasets[self.datasets_state.selected_dataset].vector_lists.len();
+            if let Some(vl) = self.datasets_state.selected_vector_list {
+                if vl >= vl_len {
+                    self.datasets_state.selected_vector_list = None;
+                }
+            }
+        }
+        let c_len = self.project.ctrl().cases.len();
+        self.cases_state.selected_case = if c_len == 0 {
+            0
+        } else {
+            self.cases_state.selected_case.min(c_len - 1)
+        };
+        if let Some(case) = self.project.ctrl().cases.get(self.cases_state.selected_case) {
+            if case.is_convoluted()
+                && !matches!(self.cases_state.sub_tab, CaseSubTab::Models | CaseSubTab::Predict)
+            {
+                self.cases_state.sub_tab = CaseSubTab::Models;
+            }
+            let r_len = case.results.len();
+            self.cases_state.selected_result_cv = if r_len == 0 {
+                0
+            } else {
+                self.cases_state.selected_result_cv.min(r_len - 1)
+            };
+        }
+        self.matrix_state.selected_cell = None;
+        self.matrix_state.workbench_open = false;
+        self.opt_state.last_sim = None;
+        self.sim_state.reset_for_controller_switch();
+        self.rename_target = None;
+        self.refresh_dirty_now();
+    }
+
+    pub(crate) fn perform_undo(&mut self) {
+        if self.undo_history.undo(&mut self.project) {
+            self.clamp_ui_after_restore();
+            self.project_status = format!("Undid change ({} remaining).", self.undo_history.undo_len());
+        }
+    }
+
+    pub(crate) fn perform_redo(&mut self) {
+        if self.undo_history.redo(&mut self.project) {
+            self.clamp_ui_after_restore();
+            self.project_status = format!("Redid change ({} remaining).", self.undo_history.redo_len());
+        }
+    }
+
     pub(crate) fn create_new_case_in_folder(&mut self, folder: String) {
         let ds_count = self.project.datasets.len();
         let ctrl = self.project.ctrl_mut();
@@ -343,6 +405,21 @@ impl ModelStudioApp {
         self.active_view = ActiveView::CaseWorkbench;
         self.sidebar_section = SidebarSection::Controller;
         self.project_status = format!("Created empty case Case_{}", idx);
+    }
+
+    pub(crate) fn create_new_convoluted_case_in_folder(&mut self, folder: String) {
+        let ds_count = self.project.datasets.len();
+        let ctrl = self.project.ctrl_mut();
+        let conv_num = ctrl.cases.iter().filter(|c| c.is_convoluted()).count() + 1;
+        let name = format!("Convolved_{}", conv_num);
+        let mut new_case = IdCase::new_convoluted(name.clone(), ds_count);
+        new_case.folder = folder;
+        ctrl.cases.push(new_case);
+        self.cases_state.selected_case = ctrl.cases.len() - 1;
+        self.cases_state.sub_tab = CaseSubTab::Models;
+        self.active_view = ActiveView::CaseWorkbench;
+        self.sidebar_section = SidebarSection::Controller;
+        self.project_status = format!("Created Convoluted Case '{}'", name);
     }
 
     pub(crate) fn switch_active_controller(&mut self, idx: usize) {
@@ -642,7 +719,8 @@ impl eframe::App for ModelStudioApp {
         }
 
         // Global CAD keyboard shortcuts
-        let (k_new, k_open, k_save, k_save_as, k_sidebar) = ctx.input(|i| {
+        let typing_in_widget = ctx.wants_keyboard_input();
+        let (k_new, k_open, k_save, k_save_as, k_sidebar, k_undo, k_redo) = ctx.input(|i| {
             let cmd = i.modifiers.command;
             let shift = i.modifiers.shift;
             (
@@ -651,6 +729,10 @@ impl eframe::App for ModelStudioApp {
                 cmd && !shift && i.key_pressed(egui::Key::S),
                 cmd && shift && i.key_pressed(egui::Key::S),
                 cmd && !shift && i.key_pressed(egui::Key::B),
+                !typing_in_widget && cmd && !shift && i.key_pressed(egui::Key::Z),
+                !typing_in_widget
+                    && ((cmd && !shift && i.key_pressed(egui::Key::Y))
+                        || (cmd && shift && i.key_pressed(egui::Key::Z))),
             )
         });
         if k_new {
@@ -663,6 +745,10 @@ impl eframe::App for ModelStudioApp {
             let _ = self.save_project();
         } else if k_sidebar {
             self.show_sidebar = !self.show_sidebar;
+        } else if k_undo {
+            self.perform_undo();
+        } else if k_redo {
+            self.perform_redo();
         }
 
         // =====================================================================
@@ -772,13 +858,13 @@ impl eframe::App for ModelStudioApp {
                             self.datasets_state.show_questdb = true;
                             ui.close_menu();
                         }
-                        if ui.button("Export Master Model JSON...").clicked() {
-                            self.deploy_state.trigger_save_json(&self.project.ctrl().master);
+                        if ui.button("Export Release Bundle (.zip)...").clicked() {
+                            self.deploy_state.trigger_save_release_bundle(&self.project.ctrl().master);
                             self.project_status = self.deploy_state.status_message.clone();
                             ui.close_menu();
                         }
-                        if ui.button("Export OPC UA YAML (Pure RCAS)...").clicked() {
-                            self.deploy_state.trigger_save_yaml(&self.project.ctrl().master);
+                        if ui.button("Export Master Model JSON...").clicked() {
+                            self.deploy_state.trigger_save_json(&self.project.ctrl().master);
                             self.project_status = self.deploy_state.status_message.clone();
                             ui.close_menu();
                         }
@@ -798,6 +884,32 @@ impl eframe::App for ModelStudioApp {
 
                     // --- EDIT MENU ---
                     ui.menu_button("Edit", |ui| {
+                        let undo_lbl = if self.undo_history.can_undo() {
+                            format!("Undo ({})\tCtrl+Z", self.undo_history.undo_len())
+                        } else {
+                            "Undo\tCtrl+Z".to_string()
+                        };
+                        if ui
+                            .add_enabled(self.undo_history.can_undo(), egui::Button::new(undo_lbl))
+                            .clicked()
+                        {
+                            self.perform_undo();
+                            ui.close_menu();
+                        }
+                        let redo_lbl = if self.undo_history.can_redo() {
+                            format!("Redo ({})\tCtrl+Y", self.undo_history.redo_len())
+                        } else {
+                            "Redo\tCtrl+Y".to_string()
+                        };
+                        if ui
+                            .add_enabled(self.undo_history.can_redo(), egui::Button::new(redo_lbl))
+                            .clicked()
+                        {
+                            self.perform_redo();
+                            ui.close_menu();
+                        }
+                        ui.separator();
+
                         let has_ds = !self.project.datasets.is_empty();
                         if ui
                             .add_enabled(has_ds, egui::Button::new("Create Calculated Vector..."))
@@ -810,6 +922,10 @@ impl eframe::App for ModelStudioApp {
                         }
                         if ui.button("New Identification Case").clicked() {
                             self.create_new_case();
+                            ui.close_menu();
+                        }
+                        if ui.button("New Convoluted Case").clicked() {
+                            self.create_new_convoluted_case_in_folder(String::new());
                             ui.close_menu();
                         }
                         ui.separator();
@@ -1014,7 +1130,7 @@ impl eframe::App for ModelStudioApp {
                     ui::datasets_tab::show(ui, &mut self.project, &mut self.datasets_state, &tokens);
                 }
                 ActiveView::MasterVariables => {
-                    ui::variables::show(ui, &mut self.project.ctrl_mut().master, &tokens);
+                    ui::variables::show(ui, self.project.ctrl_mut(), &tokens);
                     self.project.sync_all();
                 }
                 ActiveView::MasterMatrix => {
@@ -1125,6 +1241,8 @@ impl eframe::App for ModelStudioApp {
                             ("Ctrl + O", "Open project (.amsp / .json)"),
                             ("Ctrl + S", "Save project (atomic crash-safe write)"),
                             ("Ctrl + Shift + S", "Save project as..."),
+                            ("Ctrl + Z", "Undo last project change"),
+                            ("Ctrl + Y / Ctrl + Shift + Z", "Redo undone change"),
                             ("Ctrl + B", "Toggle left Project Browser sidebar"),
                             ("Right-Click", "Context menu on Datasets, Folders, Vectors & Cases"),
                         ] {
@@ -1147,7 +1265,7 @@ impl eframe::App for ModelStudioApp {
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .show(ctx, |ui| {
                     ui.label(RichText::new("AuTHRity Model Studio").size(16.0).strong().color(tokens.accent_primary));
-                    ui.label(RichText::new("Native Rust DMCplus-Style APC Modeling Workbench").color(tokens.text_secondary));
+                    ui.label(RichText::new("Native Rust APC Modeling & Simulation Workbench").color(tokens.text_secondary));
                     ui.add_space(6.0);
                     ui.label("• Non-destructive data layer (raw .clc / CSV / QuestDB values are sacred)");
                     ui.label("• Multi-TTSS Subspace (Hankel SVD) + Regularized FIR (Unconstrained & Clarabel QP Constrained)");
@@ -1155,6 +1273,13 @@ impl eframe::App for ModelStudioApp {
                     ui.label("• Crash-safe atomic .amsp project persistence");
                 });
             self.show_about_modal = open;
+        }
+        // Auto-capture lightweight Undo snapshot whenever a committed structural change occurred
+        // (skipped while mid-keystroke in a text box or holding down a mouse drag).
+        if !ctx.wants_keyboard_input() && !ctx.input(|i| i.pointer.any_down()) {
+            if self.undo_history.record_if_changed(&self.project) {
+                self.refresh_dirty_now();
+            }
         }
     }
 }
@@ -1164,7 +1289,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1460.0, 900.0])
             .with_min_inner_size([1024.0, 640.0])
-            .with_title("AuTHRity Model Studio — DMCplus Workbench"),
+            .with_title("AuTHRity Model Studio — APC Modeling Workbench"),
         ..Default::default()
     };
 
@@ -1209,7 +1334,7 @@ mod tests {
     }
 
     #[test]
-    fn test_dmcplus_multi_ttss_subspace_fir_unconstrained_and_constrained_bank() {
+    fn test_multi_ttss_subspace_fir_unconstrained_and_constrained_bank() {
         let mut project = StudioProject::default();
         // Verify every brand-new Case starts completely empty (no pre-populated variables!)
         assert!(project.ctrl().cases[0].dependents.is_empty());
@@ -1230,7 +1355,7 @@ mod tests {
         c0.add_independent("Steam".to_string());
         c0.add_independent("Feed_Flow".to_string());
 
-        // Configure DMCplus multi-TTSS bank: 3 Subspace + 3 FIR horizons, both Unconstrained & Constrained
+        // Configure multi-TTSS bank: 3 Subspace + 3 FIR horizons, both Unconstrained & Constrained
         c0.subspace_trials = [3.0, 5.0, 8.0]
             .iter()
             .map(|&ttss| crate::project::SubspaceTrial {
@@ -1352,11 +1477,11 @@ mod tests {
         assert_eq!(sim.solver_failures, 0);
         assert_eq!(sim.bang_bang_flips, 0);
 
-        // Verify Pure-RCAS YAML & UnifiedModel JSON export
+        // Verify Pure-RCAS UnifiedModel JSON & Release Bundle export
         let json_str = project.ctrl().master.to_json_pretty().unwrap();
         let parsed: authrity_apc_engine::config::UnifiedModel = serde_json::from_str(&json_str).unwrap();
         assert_eq!(parsed.variables.cvs.len(), 2);
-        assert!(!project.ctrl().master.to_opcua_yaml().contains("ModeTarget"));
+        assert!(!json_str.contains("ModeTarget"));
     }
 
     #[test]
@@ -1548,7 +1673,7 @@ mod tests {
             new_gain
         );
 
-        // Benchmark DP_DEBUT_PV with the exact DMC3 "90 to 360" template (even when Master Ts = 10s!)
+        // Benchmark DP_DEBUT_PV with the "90 to 360" multi-TTSS template (even when Master Ts = 10s!)
         project.ctrl_mut().master.sample_time = 10.0;
         let mut dp_case = crate::project::IdCase::new(
             "DP_Benchmark".to_string(),
@@ -2164,8 +2289,13 @@ mod tests {
         let mv0 = m.mvs[0].name.clone();
         m.deploy.set_override(
             &format!("MV:{}:SP", mv0),
-            "DCS.LIC101.SP_RCAS",
+            "DCS.LIC101.RCAS_OUT",
             &m.deploy.default_node_id(&mv0, "SP"),
+        );
+        m.deploy.set_override(
+            &format!("MV:{}:SP_Target", mv0),
+            "DCS.LIC101.RCAS_IN",
+            &m.deploy.default_node_id(&mv0, "SP_Target"),
         );
 
         // 1. Pre-deploy checks pass cleanly on default valid model
@@ -2178,40 +2308,44 @@ mod tests {
             checks
         );
 
-        // 2. Generated YAML, JSON, and CSV honor prefix/separator/overrides, include diagnostics, and emit ZERO ModeTarget
-        let yaml = m.to_opcua_yaml();
+        // 2. Single-source JSON, CSV, and .zip Release Bundle honor prefix/separator/overrides, include diagnostics & SHA-256, and emit ZERO ModeTarget
         let json_str = m.to_json_pretty().expect("JSON export");
         let csv = m.to_dcs_io_csv();
+        let (manifest_str, zip_bytes) = crate::bundle::build_release_bundle(&m).expect("Bundle export");
 
-        assert!(!yaml.contains("ModeTarget"), "YAML must never emit ModeTarget");
         assert!(!json_str.contains("ModeTarget"), "JSON must never emit ModeTarget");
         assert!(!csv.contains("ModeTarget"), "CSV must never emit ModeTarget");
-
-        assert!(yaml.contains("namespace: \"urn:plant:unit2:dmc\""));
-        assert!(yaml.contains("WhyOff"));
-        assert!(yaml.contains("LastRunTime"));
-        assert!(yaml.contains("ControllerStatus"));
-        assert!(yaml.contains("Feasible"));
-        assert!(yaml.contains("ActiveConstraints"));
-        assert!(yaml.contains("nodeId: \"DCS.LIC101.SP_RCAS\""));
+        assert_eq!(&zip_bytes[0..4], b"PK\x03\x04", "Release bundle must be valid PKZIP");
+        let manifest_val: serde_json::Value = serde_json::from_str(&manifest_str).expect("Valid manifest JSON");
+        assert_eq!(manifest_val["model_type"], "step_response");
+        let expected_sha = crate::bundle::sha256_hex(json_str.as_bytes());
+        assert_eq!(manifest_val["files"][0]["name"], "model.json");
+        assert_eq!(manifest_val["files"][0]["sha256"], expected_sha);
 
         assert!(json_str.contains("\"system_nodes\""));
         assert!(json_str.contains("\"why_off\""));
         assert!(json_str.contains("\"last_run_time\""));
-        assert!(json_str.contains("DCS.LIC101.SP_RCAS"));
+        assert!(json_str.contains("\"sp_target\""));
+        assert!(json_str.contains("DCS.LIC101.RCAS_OUT"));
+        assert!(json_str.contains("DCS.LIC101.RCAS_IN"));
 
         // 3. Exported JSON stays 100% backward-compatible with apc_engine::config::UnifiedModel
         let parsed: authrity_apc_engine::config::UnifiedModel =
             serde_json::from_str(&json_str).expect("UnifiedModel must deserialize exported JSON");
-        assert_eq!(parsed.variables.mvs[0].node_ids.sp, "DCS.LIC101.SP_RCAS");
+        assert_eq!(parsed.variables.mvs[0].node_ids.sp, "DCS.LIC101.RCAS_OUT");
+        assert_eq!(
+            parsed.variables.mvs[0].node_ids.sp_target.as_deref(),
+            Some("DCS.LIC101.RCAS_IN")
+        );
         assert_eq!(
             parsed.variables.mvs[0].node_ids.pv,
             format!("U2.{}.PV", mv0)
         );
 
-        // 4. CSV contains header + DCS_Interface markers + overridden NodeId
+        // 4. CSV contains header + strictly unidirectional DCS_Interface SP / SP_Target + overridden NodeIds
         assert!(csv.starts_with("Variable,Category,Parameter,Direction,DCS_Interface,DataType,NodeId,InitialValue,Description\n"));
-        assert!(csv.contains("DCS.LIC101.SP_RCAS"));
+        assert!(csv.contains(",SP,DCS -> APC,Yes,Double,DCS.LIC101.RCAS_OUT,"));
+        assert!(csv.contains(",SP_Target,APC -> DCS,Yes,Double,DCS.LIC101.RCAS_IN,"));
         assert!(csv.contains(",WhyOff,APC -> DCS,Yes,String,"));
         assert!(csv.contains(",LastRunTime,APC -> DCS,Yes,String,"));
 
@@ -2219,7 +2353,7 @@ mod tests {
         let mv1 = m.mvs[1].name.clone();
         m.deploy.set_override(
             &format!("MV:{}:SP", mv1),
-            "DCS.LIC101.SP_RCAS",
+            "DCS.LIC101.RCAS_OUT",
             &m.deploy.default_node_id(&mv1, "SP"),
         );
         let dup_checks = m.pre_deploy_checks();
@@ -2350,5 +2484,398 @@ mod tests {
         assert_eq!(c.dependents, vec!["Y2", "Y1"]);
         assert_eq!(c.independents, vec!["U2", "U1"]);
         assert_eq!(c.gain_constraints[1][0], "0", "Y1 <- U2 constraint must move to [1][0]");
+    }
+
+    #[test]
+    fn test_lp_cost_calculator_and_rga_2x2_sweep_and_conditioning() {
+        // 1. LP Cost Calculator: Direct MV Cost + Sum(Gain * Scale * CV Cost)
+        let mut ctrl = project::StudioController::default();
+        let m = &mut ctrl.master;
+        m.kind = model::ModelKind::StepResponse;
+        m.prediction_horizon = 10;
+        m.cvs.clear();
+        m.mvs.clear();
+        m.dvs.clear();
+        for name in ["Steam_OP", "Naphtha_PV"] {
+            let mut cv = model::StudioCv::new(m.cvs.len() + 1);
+            cv.name = name.to_string();
+            m.cvs.push(cv);
+        }
+        for name in ["MV_Reboil", "MV_Reflux", "MV_Pres", "MV_Dist"] {
+            let mut mv = model::StudioMv::new(m.mvs.len() + 1);
+            mv.name = name.to_string();
+            m.mvs.push(mv);
+        }
+        m.sync_dimensions();
+        let steam_gains = [3.34, 0.322, -1.527, 0.0];
+        let naphtha_gains = [-0.80, 0.0, 1.68, 0.0];
+        for j in 0..4 {
+            m.step_coefficients[0][j] = vec![steam_gains[j]; 10];
+            m.step_coefficients[1][j] = vec![naphtha_gains[j]; 10];
+        }
+
+        ctrl.lp_cost_calc.priced_cvs = vec![
+            project::PricedCvItem {
+                cv_name: "Steam_OP".to_string(),
+                cost_per_unit: 2.5,
+                gain_scale: 0.5, // %OP -> Flow conversion
+            },
+            project::PricedCvItem {
+                cv_name: "Naphtha_PV".to_string(),
+                cost_per_unit: -15.0,
+                gain_scale: 1.0,
+            },
+        ];
+        ctrl.lp_cost_calc
+            .direct_mv_costs
+            .insert("MV_Dist".to_string(), -3.0);
+
+        let eval = ctrl.lp_cost_calc.evaluate(&ctrl.master);
+        assert!((eval[0].2 - 16.175).abs() < 1e-3, "Reboil LP cost: {}", eval[0].2);
+        assert!((eval[1].2 - 0.4025).abs() < 1e-3, "Reflux LP cost: {}", eval[1].2);
+        assert!((eval[2].2 - (-27.10875)).abs() < 1e-3, "Pres LP cost: {}", eval[2].2);
+        assert!((eval[3].2 - (-3.0)).abs() < 1e-6, "Dist LP cost: {}", eval[3].2);
+
+        // 2. 2×2 RGA Sweep, Problem Heat-Map & Non-Destructive Gain Conditioning Apply
+        let mut rga_model = model::StudioModel::default();
+        rga_model.kind = model::ModelKind::StepResponse;
+        rga_model.prediction_horizon = 10;
+        rga_model.sync_dimensions();
+        // Collinear 2×2 block: K = [[-1.0, 1.0], [1.06, -0.95]] -> det = -0.11, λ11 = -8.636 (violates Tol 7.0)
+        rga_model.step_coefficients[0][0] = vec![-1.0; 10];
+        rga_model.step_coefficients[0][1] = vec![1.0; 10];
+        rga_model.step_coefficients[1][0] = vec![1.06; 10];
+        rga_model.step_coefficients[1][1] = vec![-0.95; 10];
+
+        let mut g = rga_model.current_mv_gain_matrix();
+        let sweep_bad = rga_model.sweep_all_2x2_rga(&g, 7.0, true);
+        assert_eq!(sweep_bad.violation_count, 1);
+        assert!((sweep_bad.pairs[0].rga11 - (-8.63636)).abs() < 1e-3);
+        assert_eq!(sweep_bad.problem_counts[0][0], 1);
+        assert_eq!(sweep_bad.problem_counts[1][1], 1);
+
+        // Condition K[1][1] from -0.95 -> -1.40 -> det = +0.34, λ11 = +4.118 (< Tol 7.0)
+        g[1][1] = -1.40;
+        let sweep_ok = rga_model.sweep_all_2x2_rga(&g, 7.0, true);
+        assert_eq!(sweep_ok.violation_count, 0);
+        assert!((sweep_ok.pairs[0].rga11 - 4.11765).abs() < 1e-3);
+
+        // Apply tweaks back to Master non-destructively (base_curve preserved!)
+        let (upd, skipped) = rga_model.apply_rga_gain_tweaks(&g);
+        assert_eq!((upd, skipped), (1, 0));
+        assert!((*rga_model.step_coefficients[1][1].last().unwrap() - (-1.40)).abs() < 1e-6);
+        assert!((*rga_model.mv_cell_meta[1][1].base_curve.last().unwrap() - (-0.95)).abs() < 1e-6);
+        assert_eq!(rga_model.mv_cell_meta[1][1].ops.len(), 1);
+    }
+
+    #[test]
+    fn test_convoluted_case_cascade_linear_predict_and_roundtrip() {
+        use crate::project::{
+            CandidateModelResult, CaseCvBankResult, CaseKind, ConvolutionRecipe, CurveSourceRef,
+            DataVector, GainConstraint, IdCase, IdentifiedInputCurve, ModelFamily, StudioDataset,
+            StudioProject, SynthesisOp, VectorRole,
+        };
+        use crate::sysid::{
+            convolve_step_curves, linear_combine_step_curves, run_convoluted_case,
+        };
+
+        // 1. Exact discrete convolution properties: gain multiplication, deadtime additivity & commutativity
+        let mut s_delay2 = vec![0.0; 20];
+        for k in 2..20 {
+            s_delay2[k] = 2.0;
+        }
+        let mut s_delay3 = vec![0.0; 20];
+        for k in 3..20 {
+            s_delay3[k] = -1.5;
+        }
+        let conv12 = convolve_step_curves(&s_delay2, &s_delay3, 1.0);
+        let conv21 = convolve_step_curves(&s_delay3, &s_delay2, 1.0);
+        for k in 0..5 {
+            assert_eq!(conv12[k], 0.0, "Deadtime must add: 2 + 3 = 5 scans (k={})", k);
+        }
+        assert!((conv12[5] - (-3.0)).abs() < 1e-12, "Step must arrive at k=5 with gain -3.0");
+        assert!((conv12[19] - (-3.0)).abs() < 1e-12);
+        for k in 0..20 {
+            assert!((conv12[k] - conv21[k]).abs() < 1e-12, "Discrete convolution must be commutative");
+        }
+
+        // Smooth cascade of two FOPDT lags + scale factor: K_AB=1.5, K_BC=-0.8, scale=0.5 => K_AC = -0.60
+        let dt = 60.0;
+        let p = 60usize;
+        let s_ab: Vec<f64> = (1..=p)
+            .map(|k| 1.5 * (1.0 - (-(k as f64) / 4.0).exp()))
+            .collect();
+        let s_bc: Vec<f64> = (1..=p)
+            .map(|k| -0.8 * (1.0 - (-(k as f64) / 6.0).exp()))
+            .collect();
+        let s_ac = convolve_step_curves(&s_ab, &s_bc, 0.5);
+        assert!(
+            (*s_ac.last().unwrap() - (-0.60)).abs() < 0.005,
+            "Cascade steady-state gain should converge to 0.5 * 1.5 * (-0.8) = -0.60, got {}",
+            s_ac.last().unwrap()
+        );
+
+        // Linear combination: 1.0 * S1 - 0.5 * S2
+        let lin = linear_combine_step_curves(&s_ab, 1.0, &s_bc, -0.5);
+        assert!((*lin.last().unwrap() - (1.5 - 0.5 * (-0.8))).abs() < 0.01);
+
+        // 2. Full Convoluted Case pulling A->B from an Identification Case and B->C from Master Model,
+        //    validating Predict against synthetic plant data, promoting to Master, and .amsp round-trip!
+        let mut proj = StudioProject::new_blank();
+        {
+            let m = &mut proj.ctrl_mut().master;
+            m.kind = model::ModelKind::StepResponse;
+            m.sample_time = dt;
+            m.prediction_horizon = p;
+            m.cvs.clear();
+            m.mvs.clear();
+            m.dvs.clear();
+
+            let mut cv_c = model::StudioCv::new(1);
+            cv_c.name = "Quality_C".to_string();
+            m.cvs.push(cv_c);
+
+            let mut mv_b = model::StudioMv::new(1);
+            mv_b.name = "Temp_B".to_string();
+            m.mvs.push(mv_b);
+
+            m.sync_dimensions();
+            m.step_coefficients[0][0] = s_bc.clone();
+        }
+
+        // Case 0: Identification Case holding A -> Temp_B (MV_A is NOT yet in Master Model!)
+        let mut id_case = IdCase::new("InnerLoop".to_string(), &proj.ctrl().master, 0);
+        id_case.results = vec![CaseCvBankResult {
+            cv_idx: 0,
+            cv_name: "Temp_B".to_string(),
+            selected_candidate: 0,
+            candidates: vec![CandidateModelResult {
+                label: "Subspace 60m".to_string(),
+                family: ModelFamily::Subspace,
+                ttss_min: 60.0,
+                dt_sec: dt,
+                is_integrating: false,
+                horizon_steps: p,
+                constrained: false,
+                state_order: Some(1),
+                r2: 0.99,
+                rmse: 0.01,
+                n_samples: 100,
+                start_epoch_sec: None,
+                segment_lengths: vec![],
+                times: vec![],
+                measured: vec![],
+                predicted: vec![],
+                curves: vec![IdentifiedInputCurve {
+                    input_idx: 0,
+                    input_name: "MV_A".to_string(),
+                    constraint: GainConstraint::Free,
+                    steady_state_gain: *s_ab.last().unwrap(),
+                    is_integrating: false,
+                    step_curve: s_ab.clone(),
+                    fopdt_params: None,
+                }],
+            }],
+        }];
+        proj.ctrl_mut().cases = vec![id_case];
+
+        // Synthetic plant dataset where Quality_C is generated by the exact true cascade S_AC * Δ(MV_A)!
+        let n_pts = 180usize;
+        let timestamps_sec: Vec<f64> = (0..n_pts).map(|k| (k as f64) * dt).collect();
+        let mv_a_vals: Vec<f64> = (0..n_pts)
+            .map(|k| if k < 30 { 10.0 } else if k < 100 { 14.0 } else { 11.0 })
+            .collect();
+        let s_ac_true = convolve_step_curves(&s_ab, &s_bc, 1.0);
+        let mut qual_c_vals = vec![50.0; n_pts];
+        for k in 1..n_pts {
+            let mut y = 50.0;
+            for past in 0..k {
+                let du = mv_a_vals[past + 1] - mv_a_vals[past];
+                if du.abs() > 1e-12 {
+                    let s_idx = (k - past - 1).min(p - 1);
+                    y += s_ac_true[s_idx] * du;
+                }
+            }
+            qual_c_vals[k] = y;
+        }
+        proj.datasets.push(StudioDataset {
+            name: "CascadePlant".to_string(),
+            source: "synthetic".to_string(),
+            start_epoch_sec: None,
+            timestamps_sec,
+            vectors: vec![
+                DataVector {
+                    name: "MV_A".to_string(),
+                    description: "Upstream MV".to_string(),
+                    units: "%".to_string(),
+                    role: VectorRole::Mv,
+                    raw_values: mv_a_vals.clone(),
+                    values: mv_a_vals,
+                    formula: None,
+                },
+                DataVector {
+                    name: "Quality_C".to_string(),
+                    description: "Downstream Quality".to_string(),
+                    units: "psi".to_string(),
+                    role: VectorRole::Cv,
+                    raw_values: qual_c_vals.clone(),
+                    values: qual_c_vals,
+                    formula: None,
+                },
+            ],
+            slices: vec![],
+            interpolations: vec![],
+            vector_lists: vec![],
+            next_edit_id: 0,
+        });
+
+        // Case 1: Convoluted Case chaining Case("InnerLoop": MV_A -> Temp_B) * Master(Temp_B -> Quality_C)
+        let mut conv_case = IdCase::new_convoluted("Cascade_RVP".to_string(), proj.datasets.len());
+        conv_case.dataset_indices = vec![0];
+        conv_case.synthesis_recipes.push(ConvolutionRecipe {
+            enabled: true,
+            target_input: "MV_A".to_string(),
+            target_output: "Quality_C".to_string(),
+            op: SynthesisOp::Convolve,
+            source_a: CurveSourceRef {
+                case_name: "InnerLoop".to_string(),
+                input_name: "MV_A".to_string(),
+                output_name: "Temp_B".to_string(),
+            },
+            source_b: CurveSourceRef {
+                case_name: String::new(), // Master Model
+                input_name: "Temp_B".to_string(),
+                output_name: "Quality_C".to_string(),
+            },
+            coeff_a: 1.0,
+            coeff_b: 1.0,
+        });
+        let fp_before = proj.structural_fingerprint();
+        proj.ctrl_mut().cases.push(conv_case);
+        let fp_after = proj.structural_fingerprint();
+        assert_ne!(fp_before, fp_after, "Adding Convoluted Case must update structural fingerprint");
+
+        let banks = run_convoluted_case(&proj, 1).expect("Convoluted Case synthesis should succeed");
+        assert_eq!(banks.len(), 1);
+        assert_eq!(banks[0].cv_name, "Quality_C");
+        let cand = &banks[0].candidates[0];
+        assert_eq!(cand.family, ModelFamily::Synthesized);
+        assert_eq!(cand.curves.len(), 1);
+        assert!((cand.curves[0].steady_state_gain - (-1.20)).abs() < 0.01);
+        assert!(
+            cand.r2 > 0.999 && cand.n_samples == n_pts,
+            "Predict validation on exact cascade plant data must give R² > 0.999, got R²={:.5}, n={}",
+            cand.r2,
+            cand.n_samples
+        );
+        proj.ctrl_mut().cases[1].results = banks;
+
+        // Promote synthesized curve into Master Model & verify provenance + gzip .amsp round-trip
+        let curve = proj.ctrl().cases[1].results[0].candidates[0].curves[0].clone();
+        let lbl = proj.ctrl().cases[1].results[0].candidates[0].label.clone();
+        let r2 = proj.ctrl().cases[1].results[0].candidates[0].r2;
+        assert!(proj.promote_curve_to_master_by_name("Cascade_RVP", &lbl, r2, "Quality_C", &curve, dt, Some(false)));
+        let mv_a_idx = proj.ctrl().master.mvs.iter().position(|m| m.name == "MV_A").expect("MV_A added to Master");
+        assert!(proj.ctrl().mv_provenance[0][mv_a_idx].contains("Cascade_RVP"));
+
+        let tmp = std::env::temp_dir().join("authrity_test_convoluted.amsp");
+        proj.save_to_file(&tmp).expect("Save .amsp with Convoluted Case");
+        let loaded = StudioProject::load_from_file(&tmp).expect("Load .amsp with Convoluted Case");
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(loaded.ctrl().cases[1].kind, CaseKind::Convoluted);
+        assert_eq!(loaded.ctrl().cases[1].synthesis_recipes.len(), 1);
+        assert_eq!(loaded.ctrl().cases[1].results[0].candidates[0].family, ModelFamily::Synthesized);
+    }
+
+    #[test]
+    fn test_undo_redo_zero_copy_slices_interp_master_and_dataset_delete() {
+        use crate::project::{DataSlice, DataVector, SliceKind, StudioDataset, StudioProject, UndoHistory, VectorRole};
+
+        let mut proj = StudioProject::new_blank();
+        proj.datasets.push(StudioDataset {
+            name: "PlantTest".to_string(),
+            source: "unit_test".to_string(),
+            start_epoch_sec: None,
+            timestamps_sec: (0..20).map(|i| (i as f64) * 60.0).collect(),
+            vectors: vec![DataVector {
+                name: "TagA".to_string(),
+                description: "Raw tag".to_string(),
+                units: "%".to_string(),
+                role: VectorRole::Cv,
+                raw_values: (0..20).map(|i| if i == 10 { 999.0 } else { 50.0 }).collect(),
+                values: (0..20).map(|i| if i == 10 { 999.0 } else { 50.0 }).collect(),
+                formula: None,
+            }],
+            slices: vec![],
+            interpolations: vec![],
+            vector_lists: vec![],
+            next_edit_id: 0,
+        });
+        proj.ctrl_mut().master = model::StudioModel::default();
+        let orig_high = proj.ctrl().master.cvs[0].high;
+
+        let mut history = UndoHistory::new(&proj);
+        assert!(!history.can_undo());
+        assert!(!history.can_redo());
+
+        // Step 1: Edit Master CV High Limit
+        proj.ctrl_mut().master.cvs[0].high = orig_high + 15.0;
+        assert!(history.record_if_changed(&proj));
+        assert_eq!(history.undo_len(), 1);
+
+        // Step 2: Add Bad Slice & Interpolation on Dataset (raw_values[10] == 999.0 stays sacred!)
+        proj.datasets[0].slices.push(DataSlice {
+            name: "Trip_1".to_string(),
+            start_sec: 120.0,
+            end_sec: 300.0,
+            kind: SliceKind::ExcludeBad,
+            enabled: true,
+            vector_names: vec![],
+        });
+        proj.datasets[0].add_interpolation(vec!["TagA".to_string()], 540.0, 660.0, "spike".to_string());
+        assert!((proj.datasets[0].vectors[0].values[10] - 50.0).abs() < 1e-6);
+        assert_eq!(proj.datasets[0].vectors[0].raw_values[10], 999.0);
+        assert!(history.record_if_changed(&proj));
+        assert_eq!(history.undo_len(), 2);
+
+        // Step 3: Delete entire Dataset (with pre-delete backup)
+        history.record_before_dataset_delete(&proj);
+        proj.datasets.remove(0);
+        assert!(history.record_if_changed(&proj));
+        assert!(proj.datasets.is_empty());
+        assert_eq!(history.undo_len(), 3);
+
+        // Undo 1: Restores deleted Dataset intact (with slice & interpolation replayed!)
+        assert!(history.undo(&mut proj));
+        assert_eq!(proj.datasets.len(), 1);
+        assert_eq!(proj.datasets[0].slices.len(), 1);
+        assert_eq!(proj.datasets[0].interpolations.len(), 1);
+        assert!((proj.datasets[0].vectors[0].values[10] - 50.0).abs() < 1e-6);
+        assert_eq!(proj.datasets[0].vectors[0].raw_values[10], 999.0);
+
+        // Undo 2: Reverts slice & interpolation via zero-copy Meta restore -> spike returns in effective `values`!
+        assert!(history.undo(&mut proj));
+        assert!(proj.datasets[0].slices.is_empty());
+        assert!(proj.datasets[0].interpolations.is_empty());
+        assert_eq!(proj.datasets[0].vectors[0].values[10], 999.0);
+        assert_eq!(proj.datasets[0].vectors[0].raw_values[10], 999.0);
+
+        // Undo 3: Reverts Master CV High Limit back to orig_high
+        assert!(history.undo(&mut proj));
+        assert!((proj.ctrl().master.cvs[0].high - orig_high).abs() < 1e-9);
+        assert!(!history.can_undo());
+        assert_eq!(history.redo_len(), 3);
+
+        // Redo 1 & Redo 2: Restores Master High Limit + Slice & Interpolation cleanly
+        assert!(history.redo(&mut proj));
+        assert!((proj.ctrl().master.cvs[0].high - (orig_high + 15.0)).abs() < 1e-9);
+        assert!(history.redo(&mut proj));
+        assert_eq!(proj.datasets[0].slices.len(), 1);
+        assert!((proj.datasets[0].vectors[0].values[10] - 50.0).abs() < 1e-6);
+
+        // New edit branches history and clears remaining Redo stack
+        proj.ctrl_mut().master.cvs[0].high = orig_high + 25.0;
+        assert!(history.record_if_changed(&proj));
+        assert!(!history.can_redo());
     }
 }

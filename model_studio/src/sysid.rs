@@ -1,6 +1,6 @@
 // src/sysid.rs
 //
-// DMCplus-grade System Identification & Data Acquisition Engine:
+// System Identification & Data Acquisition Engine:
 //   • QuestDB Tag Discovery + HTTP SQL Loader (primary historian workflow)
 //   • CSV File Loader (offline / pre-APC exports)
 //   • Coupled MIMO Synthetic Plant Generator (with realistic spikes & multi-input moves)
@@ -279,7 +279,7 @@ pub fn load_dataset_from_csv(path: &Path) -> Result<StudioDataset> {
     })
 }
 
-/// Auto-detect and load either an Aspen DMCplus Collect (`.clc`) file or a standard `.csv`/`.txt` file.
+/// Auto-detect and load either an ASCII step-test collect (`.clc`) file or a standard `.csv`/`.txt` file.
 pub fn load_dataset_from_file(path: &Path) -> Result<StudioDataset> {
     let is_clc_ext = path
         .extension()
@@ -290,7 +290,7 @@ pub fn load_dataset_from_file(path: &Path) -> Result<StudioDataset> {
         return load_dataset_from_clc(path);
     }
 
-    // Content sniff in case a .txt file is actually an Aspen .CLC export
+    // Content sniff in case a .txt file is actually an ASCII .CLC export
     if let Ok(head) = std::fs::read_to_string(path) {
         if head.lines().take(15).any(|l| l.trim().starts_with("==========")) {
             return load_dataset_from_clc(path);
@@ -299,7 +299,7 @@ pub fn load_dataset_from_file(path: &Path) -> Result<StudioDataset> {
     load_dataset_from_csv(path)
 }
 
-/// Parse an Aspen DMCplus Collect (`.clc`) ASCII data file into a `StudioDataset`:
+/// Parse an ASCII step-test collect (`.clc`) data file into a `StudioDataset`:
 ///   • Header: title, description, n_tags, tags_per_block, start_time, dt_tenths_sec, n_rows
 ///   • Tag table (`====` delimited): `TagName~~~Alias~~~Description~~~Units`
 ///   • Multi-block data (`====` delimited, typically 10 tags/block): `MM-DD-YYYY HH:MM:SS, val, G/B, ...`
@@ -361,7 +361,7 @@ pub fn load_dataset_from_clc(path: &Path) -> Result<StudioDataset> {
     let header_start_epoch = header
         .get(4)
         .and_then(|s| parse_clc_timestamp(s.trim()));
-    // Header line 6 in Aspen DMC Collect (.clc) is the plant sample interval in seconds (e.g. 20s).
+    // Header line 6 in ASCII .clc step-test exports is the plant sample interval in seconds (e.g. 20s).
     let header_dt_sec: Option<f64> = header
         .get(5)
         .and_then(|s| s.parse::<f64>().ok())
@@ -408,7 +408,7 @@ pub fn load_dataset_from_clc(path: &Path) -> Result<StudioDataset> {
     }
 
     // Build timeline anchored at Header Start Time (line 5) with Header Sample Time (line 6, seconds).
-    // (In Aspen training/simulator .clc exports, wall-clock row timestamps may be 10x accelerated
+    // (In accelerated simulator .clc exports, wall-clock row timestamps may be 10x accelerated
     //  while header line 6 holds the true plant sample period, e.g. 20s.)
     let row0_epoch = data_blocks[0]
         .first()
@@ -465,7 +465,7 @@ pub fn load_dataset_from_clc(path: &Path) -> Result<StudioDataset> {
         }
     }
 
-    // Drop trailing all-bad sentinel rows (e.g., `-9999.00,B` at end of DMC Collect files)
+    // Drop trailing all-bad sentinel rows (e.g., `-9999.00,B` at end of step-test .clc files)
     let mut clean_rows = n_rows;
     while clean_rows > 0 && !row_has_any_good[clean_rows - 1] {
         clean_rows -= 1;
@@ -502,13 +502,13 @@ pub fn load_dataset_from_clc(path: &Path) -> Result<StudioDataset> {
     let trimmed_tail = n_rows - clean_rows;
     let source = if trimmed_tail > 0 || bad_sample_count > 0 {
         format!(
-            "DMC Collect (.clc): {} ({} trailing bad row(s) dropped)",
+            "Step-Test Collect (.clc): {} ({} trailing bad row(s) dropped)",
             path.file_name().and_then(|s| s.to_str()).unwrap_or("file.clc"),
             trimmed_tail
         )
     } else {
         format!(
-            "DMC Collect (.clc): {}",
+            "Step-Test Collect (.clc): {}",
             path.file_name().and_then(|s| s.to_str()).unwrap_or("file.clc")
         )
     };
@@ -691,7 +691,7 @@ struct NormalEquations {
     scale: f64,
 }
 
-/// Run a DMCplus Multi-TTSS Identification Case across all selected datasets & clean slices.
+/// Run a Multi-TTSS Identification Case across all selected datasets & clean slices.
 /// Produces a full candidate bank per active CV:
 ///   • Subspace [Unc] & [Con] for each Subspace TTSS horizon (e.g. 45, 90, 120 min)
 ///   • FIR [Unc] & [Con] for each FIR TTSS horizon
@@ -880,7 +880,7 @@ where
         let mut candidates: Vec<CandidateModelResult> = Vec::new();
 
         // Helper: if Dependent is Integrating, integrate rate step curves (EU/min) -> ramp step curves (EU).
-        // Keep `measured` / `predicted` / `r2` on the drift-free Rate dY/dt (EU/min) signal (matching DMC3!).
+        // Keep `measured` / `predicted` / `r2` on the drift-free Rate dY/dt (EU/min) signal.
         let finalize_candidate = |mut cand: CandidateModelResult, dt_trial: f64| -> CandidateModelResult {
             if !is_integrating {
                 return cand;
@@ -1405,7 +1405,7 @@ fn identify_subspace_candidate(
     let sv = &svd.singular_values;
     let max_order = (r - 1).min(sv.len()).min(trial_max_order.clamp(2, 20)).max(1);
 
-    // Automatic DMCplus-style state order selection from Hankel singular value drop-off
+    // Automatic state order selection from Hankel singular value drop-off
     let order = if let Some(ord) = manual_order {
         ord.clamp(1, max_order)
     } else {
@@ -2014,3 +2014,471 @@ fn compute_fit_metrics(measured: &[f64], simulated: &[f64]) -> (f64, f64) {
     let r2 = if sst > 1e-12 { 1.0 - sse / sst } else { 0.0 };
     (r2, rmse)
 }
+
+// =========================================================================
+// CONVOLUTED MODELS (DISCRETE STEP-RESPONSE CONVOLUTION & LINEAR SYNTHESIS)
+// =========================================================================
+
+/// Exact discrete step-response cascade convolution on a common uniform time grid:
+///
+///   `S_AC[k] = scale * sum_{j=0..=k} ΔS_AB[j] * S_BC[k - j]`
+///
+/// where `ΔS_AB[0] = S_AB[0]` and `ΔS_AB[j] = S_AB[j] - S_AB[j - 1]` for `j >= 1`.
+///
+/// Properties:
+///   • Steady-state gain: `K_AC = scale * K_AB * K_BC`
+///   • Deadtime additivity: `θ_AC = θ_AB + θ_BC`
+///   • Commutative for LTI curves (`ΔS_AB * S_BC == ΔS_BC * S_AB`)
+///   • Handles integrating downstream curves cleanly (`K_ramp,AC = scale * K_AB * K_ramp,BC`).
+pub fn convolve_step_curves(s_ab: &[f64], s_bc: &[f64], scale: f64) -> Vec<f64> {
+    let n = s_ab.len().min(s_bc.len());
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut ds_ab = Vec::with_capacity(n);
+    for j in 0..n {
+        let prev = if j == 0 { 0.0 } else { s_ab[j - 1] };
+        ds_ab.push(s_ab[j] - prev);
+    }
+    let mut out = vec![0.0; n];
+    for k in 0..n {
+        let mut acc = 0.0;
+        for j in 0..=k {
+            acc += ds_ab[j] * s_bc[k - j];
+        }
+        out[k] = scale * acc;
+    }
+    out
+}
+
+/// Pointwise linear combination of two step-response curves on a common grid:
+///
+///   `S_out[k] = coeff_a * S_a[k] + coeff_b * S_b[k]`
+///
+/// If `s_b` is empty, computes pure scaled `coeff_a * S_a[k]`.
+pub fn linear_combine_step_curves(
+    s_a: &[f64],
+    coeff_a: f64,
+    s_b: &[f64],
+    coeff_b: f64,
+) -> Vec<f64> {
+    let n = if s_b.is_empty() {
+        s_a.len()
+    } else {
+        s_a.len().min(s_b.len())
+    };
+    let mut out = Vec::with_capacity(n);
+    for k in 0..n {
+        let vb = if s_b.is_empty() { 0.0 } else { s_b[k] };
+        out.push(coeff_a * s_a[k] + coeff_b * vb);
+    }
+    out
+}
+
+/// Execute all enabled synthesis recipes in a **Convoluted Case**, returning standard
+/// `CaseCvBankResult` banks grouped by `target_output` (ready for step-curve inspection,
+/// optional real-plant Dataset `Predict` validation, and `Promote -> Master`).
+pub fn run_convoluted_case(
+    project: &crate::project::StudioProject,
+    case_idx: usize,
+) -> Result<Vec<CaseCvBankResult>> {
+    use crate::project::{GainConstraint, SynthesisOp};
+    use std::collections::BTreeMap;
+
+    let ctrl = project.ctrl();
+    let case = ctrl
+        .cases
+        .get(case_idx)
+        .ok_or_else(|| anyhow!("Convoluted case index {} out of range", case_idx))?;
+
+    let dt_sec = case.effective_sample_time(&ctrl.master);
+    let master_ttss_min = ctrl.master.tss_minutes().max(1.0);
+    let horizon_steps = ((master_ttss_min * 60.0) / dt_sec)
+        .round()
+        .clamp(8.0, 2000.0) as usize;
+    let ttss_min = (horizon_steps as f64) * dt_sec / 60.0;
+
+    // Group resolved synthesized curves by target_output (preserving first-seen order)
+    let mut output_order: Vec<String> = Vec::new();
+    let mut by_output: BTreeMap<String, Vec<(IdentifiedInputCurve, String)>> = BTreeMap::new();
+    let mut errors: Vec<String> = Vec::new();
+
+    for (r_idx, rec) in case.synthesis_recipes.iter().enumerate() {
+        if !rec.enabled {
+            continue;
+        }
+        let tgt_in = rec.target_input.trim();
+        let tgt_out = rec.target_output.trim();
+        if tgt_in.is_empty() || tgt_out.is_empty() {
+            errors.push(format!("Row {}: Target Input and Output names are required.", r_idx + 1));
+            continue;
+        }
+
+        let Some(src_a) = ctrl.resolve_curve_source(&rec.source_a, Some(case_idx)) else {
+            errors.push(format!(
+                "Row {} ({} -> {}): Source A '{}' not found or has no curve.",
+                r_idx + 1,
+                tgt_in,
+                tgt_out,
+                rec.source_a.short_desc()
+            ));
+            continue;
+        };
+        let curve_a = crate::model::resample_step_curve(
+            &src_a.step_curve,
+            src_a.dt_sec,
+            dt_sec,
+            horizon_steps,
+            src_a.is_integrating,
+        );
+
+        let (step_curve, is_int) = match rec.op {
+            SynthesisOp::Convolve => {
+                let Some(src_b) = ctrl.resolve_curve_source(&rec.source_b, Some(case_idx)) else {
+                    errors.push(format!(
+                        "Row {} ({} -> {}): Source B '{}' not found or has no curve.",
+                        r_idx + 1,
+                        tgt_in,
+                        tgt_out,
+                        rec.source_b.short_desc()
+                    ));
+                    continue;
+                };
+                let curve_b = crate::model::resample_step_curve(
+                    &src_b.step_curve,
+                    src_b.dt_sec,
+                    dt_sec,
+                    horizon_steps,
+                    src_b.is_integrating,
+                );
+                let conv = convolve_step_curves(&curve_a, &curve_b, rec.coeff_a);
+                (conv, src_a.is_integrating || src_b.is_integrating)
+            }
+            SynthesisOp::LinearCombine => {
+                if rec.source_b.is_valid() && rec.coeff_b.abs() > 1e-12 {
+                    let Some(src_b) = ctrl.resolve_curve_source(&rec.source_b, Some(case_idx)) else {
+                        errors.push(format!(
+                            "Row {} ({} -> {}): Source B '{}' not found or has no curve.",
+                            r_idx + 1,
+                            tgt_in,
+                            tgt_out,
+                            rec.source_b.short_desc()
+                        ));
+                        continue;
+                    };
+                    let curve_b = crate::model::resample_step_curve(
+                        &src_b.step_curve,
+                        src_b.dt_sec,
+                        dt_sec,
+                        horizon_steps,
+                        src_b.is_integrating,
+                    );
+                    let comb = linear_combine_step_curves(&curve_a, rec.coeff_a, &curve_b, rec.coeff_b);
+                    (comb, src_a.is_integrating || src_b.is_integrating)
+                } else {
+                    let comb = linear_combine_step_curves(&curve_a, rec.coeff_a, &[], 0.0);
+                    (comb, src_a.is_integrating)
+                }
+            }
+        };
+
+        let gain = if is_int {
+            crate::model::curve_tail_ramp_rate(&step_curve, dt_sec)
+        } else {
+            step_curve.last().copied().unwrap_or(0.0)
+        };
+        let fopdt_params = if is_int {
+            None
+        } else {
+            Some(fit_fopdt_to_step_curve(&step_curve, dt_sec))
+        };
+
+        if !by_output.contains_key(tgt_out) {
+            output_order.push(tgt_out.to_string());
+        }
+        let entry = by_output.entry(tgt_out.to_string()).or_default();
+        // If the same (target_input, target_output) appears twice, replace earlier row cleanly
+        if let Some(existing) = entry.iter_mut().find(|(c, _)| c.input_name == tgt_in) {
+            existing.0.step_curve = step_curve;
+            existing.0.steady_state_gain = gain;
+            existing.0.is_integrating = is_int;
+            existing.0.fopdt_params = fopdt_params;
+            existing.1 = rec.formula_summary();
+        } else {
+            let input_idx = entry.len();
+            entry.push((
+                IdentifiedInputCurve {
+                    input_idx,
+                    input_name: tgt_in.to_string(),
+                    constraint: GainConstraint::Free,
+                    steady_state_gain: gain,
+                    is_integrating: is_int,
+                    step_curve,
+                    fopdt_params,
+                },
+                rec.formula_summary(),
+            ));
+        }
+    }
+
+    if output_order.is_empty() {
+        if !errors.is_empty() {
+            return Err(anyhow!("{}", errors.join(" | ")));
+        }
+        return Err(anyhow!(
+            "No enabled synthesis recipes. Add at least one Convolve or Linear Combine recipe."
+        ));
+    }
+
+    let primary_epoch = case
+        .dataset_indices
+        .first()
+        .and_then(|&idx| project.datasets.get(idx))
+        .and_then(|ds| ds.start_epoch_sec);
+
+    let mut banks = Vec::with_capacity(output_order.len());
+    for (out_i, out_name) in output_order.into_iter().enumerate() {
+        let Some(items) = by_output.remove(&out_name) else {
+            continue;
+        };
+        let is_int = items.iter().any(|(c, _)| c.is_integrating);
+        let label = if items.len() == 1 {
+            format!("Syn: {}", items[0].1)
+        } else {
+            format!("Synthesized ({} curves, {})", items.len(), fmt_ttss(ttss_min))
+        };
+        let curves: Vec<IdentifiedInputCurve> = items.into_iter().map(|(c, _)| c).collect();
+        let in_names: Vec<&str> = curves.iter().map(|c| c.input_name.as_str()).collect();
+        let raw_step_curves: Vec<Vec<f64>> = curves.iter().map(|c| c.step_curve.clone()).collect();
+
+        // Optional real-plant Predict validation when a dataset containing these tags is linked
+        let (times, measured, predicted, segment_lengths, r2, rmse, n_samples) =
+            if !case.dataset_indices.is_empty() {
+                if let Ok(segs) = extract_miso_segments(
+                    &project.datasets,
+                    &case.dataset_indices,
+                    &out_name,
+                    &in_names,
+                    dt_sec,
+                ) {
+                    let (t, m, p, lens, r2, rmse) = if is_int {
+                        let dt_min = (dt_sec / 60.0).max(1e-6);
+                        let rate_segs = build_rate_segments(&segs, dt_sec);
+                        let rate_curves: Vec<Vec<f64>> = raw_step_curves
+                            .iter()
+                            .map(|sc| {
+                                sc.iter()
+                                    .enumerate()
+                                    .map(|(k, &v)| {
+                                        let prev = if k == 0 { 0.0 } else { sc[k - 1] };
+                                        (v - prev) / dt_min
+                                    })
+                                    .collect()
+                            })
+                            .collect();
+                        simulate_step_curves_on_segments(&rate_segs, &rate_curves)
+                    } else {
+                        simulate_step_curves_on_segments(&segs, &raw_step_curves)
+                    };
+                    let n = m.len();
+                    (t, m, p, lens, r2, rmse, n)
+                } else {
+                    (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0.0, 0.0, 0)
+                }
+            } else {
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0.0, 0.0, 0)
+            };
+
+        let cand = CandidateModelResult {
+            label,
+            family: ModelFamily::Synthesized,
+            ttss_min,
+            dt_sec,
+            is_integrating: is_int,
+            horizon_steps,
+            constrained: false,
+            state_order: None,
+            r2,
+            rmse,
+            n_samples,
+            start_epoch_sec: primary_epoch,
+            segment_lengths,
+            times,
+            measured,
+            predicted,
+            curves,
+        };
+
+        banks.push(CaseCvBankResult {
+            cv_idx: out_i,
+            cv_name: out_name,
+            candidates: vec![cand],
+            selected_candidate: 0,
+        });
+    }
+
+    Ok(banks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::StudioModel;
+    use crate::project::IdCase;
+
+    #[test]
+    fn vp_splitter_steptest_csv_loads_and_identifies_cleanly() {
+        let csv_path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../virtual_plant/datasets/VP_Splitter_steptest.csv"
+        ));
+        let ds = load_dataset_from_csv(csv_path).expect("VP_Splitter_steptest.csv must load");
+        assert_eq!(ds.timestamps_sec.len(), 28_800);
+        let dt = ds.timestamps_sec[1] - ds.timestamps_sec[0];
+        assert!((dt - 15.0).abs() < 1e-6, "Expected 15s cadence, got {}", dt);
+        assert_eq!(ds.vectors.len(), 15);
+
+        let mut master = StudioModel::default();
+        master.sample_time = 60.0;
+        master.prediction_horizon = 120;
+
+        let mut case = IdCase::new("VP_Splitter_Verify".to_string(), &master, 1);
+        case.dataset_indices = vec![0];
+        case.sample_time_sec = Some(60.0);
+        case.independents = vec![
+            "FC_REFLUX_SP".into(),
+            "FC_REBOIL_SP".into(),
+            "PC_TOP_SP".into(),
+            "FC_DIST_SP".into(),
+            "FC_FEED_SP".into(),
+            "TI_FEED_PV".into(),
+        ];
+        case.active_independents = vec![true; 6];
+        case.dependents = vec![
+            "DP_COL_PV".into(),
+            "PC_TOP_OP".into(),
+            "TI_TOP_PV".into(),
+            "AI_TOP_C4".into(),
+            "AI_BTM_C3".into(),
+            "LI_DRUM_PV".into(),
+        ];
+        case.active_dependents = vec![true; 6];
+        case.dependent_is_ramp = vec![false, false, false, false, false, true];
+        case.gain_constraints = vec![vec![String::new(); 6]; 6];
+        case.run_subspace = true;
+        case.run_fir = true;
+        case.run_unconstrained = true;
+        case.run_constrained = false;
+        case.subspace_trials = vec![SubspaceTrial {
+            enabled: true,
+            ttss_min: 120.0,
+            coeffs: 120,
+            oversample: 1,
+            max_order: 6,
+        }];
+        case.fir_trials = vec![FirTrial {
+            enabled: true,
+            ttss_min: 120.0,
+            coeffs: 120,
+            smoothing: 0.05,
+        }];
+
+        let banks = run_identification_case(&case, &master, &[ds])
+            .expect("MIMO identification on VP_Splitter_steptest.csv must succeed");
+        assert_eq!(banks.len(), 6);
+        for b in &banks {
+            let best = b
+                .candidates
+                .iter()
+                .max_by(|a, c| a.r2.partial_cmp(&c.r2).unwrap_or(std::cmp::Ordering::Equal))
+                .expect("At least one candidate");
+            println!(
+                "  VP_Splitter sysid {:12}: best={} R²={:.4} RMSE={:.4}",
+                b.cv_name, best.label, best.r2, best.rmse
+            );
+            assert!(
+                best.r2 > 0.70,
+                "Expected strong identification fit for {} (got R²={:.4})",
+                b.cv_name,
+                best.r2
+            );
+        }
+    }
+
+    #[test]
+    fn vp_heavy_oil_fractionator_steptest_csv_loads_and_identifies_cleanly() {
+        let csv_path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../virtual_plant/datasets/VP_HeavyOilFractionator_steptest.csv"
+        ));
+        let ds = load_dataset_from_csv(csv_path)
+            .expect("VP_HeavyOilFractionator_steptest.csv must load");
+        assert_eq!(ds.timestamps_sec.len(), 19_200);
+        let dt = ds.timestamps_sec[1] - ds.timestamps_sec[0];
+        assert!((dt - 30.0).abs() < 1e-6, "Expected 30s cadence, got {}", dt);
+        assert_eq!(ds.vectors.len(), 12);
+
+        let mut master = StudioModel::default();
+        master.sample_time = 60.0;
+        master.prediction_horizon = 210;
+
+        let mut case = IdCase::new("VP_HOF_Verify".to_string(), &master, 1);
+        case.dataset_indices = vec![0];
+        case.sample_time_sec = Some(60.0);
+        case.independents = vec![
+            "TOP_DRAW_SP".into(),
+            "SIDE_DRAW_SP".into(),
+            "BTM_REFLUX_SP".into(),
+            "INT_REFLUX_DV".into(),
+            "UPP_REFLUX_DV".into(),
+        ];
+        case.active_independents = vec![true; 5];
+        case.dependents = vec![
+            "TOP_EP_CV".into(),
+            "SIDE_EP_CV".into(),
+            "BTM_REFLUX_TEMP_CV".into(),
+        ];
+        case.active_dependents = vec![true; 3];
+        case.dependent_is_ramp = vec![false; 3];
+        case.gain_constraints = vec![vec![String::new(); 5]; 3];
+        case.run_subspace = true;
+        case.run_fir = true;
+        case.run_unconstrained = true;
+        case.run_constrained = false;
+        case.subspace_trials = vec![SubspaceTrial {
+            enabled: true,
+            ttss_min: 210.0,
+            coeffs: 210,
+            oversample: 1,
+            max_order: 6,
+        }];
+        case.fir_trials = vec![FirTrial {
+            enabled: true,
+            ttss_min: 210.0,
+            coeffs: 210,
+            smoothing: 0.05,
+        }];
+
+        let banks = run_identification_case(&case, &master, &[ds])
+            .expect("MIMO identification on VP_HeavyOilFractionator_steptest.csv must succeed");
+        assert_eq!(banks.len(), 3);
+        for b in &banks {
+            let best = b
+                .candidates
+                .iter()
+                .max_by(|a, c| a.r2.partial_cmp(&c.r2).unwrap_or(std::cmp::Ordering::Equal))
+                .expect("At least one candidate");
+            println!(
+                "  VP_HOF sysid {:18}: best={} R²={:.4} RMSE={:.4}",
+                b.cv_name, best.label, best.r2, best.rmse
+            );
+            assert!(
+                best.r2 > 0.90,
+                "Expected high R² (>0.90) on benchmark {} (got {:.4})",
+                b.cv_name,
+                best.r2
+            );
+        }
+    }
+}
+

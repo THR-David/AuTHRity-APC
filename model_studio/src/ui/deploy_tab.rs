@@ -1,12 +1,18 @@
 // src/ui/deploy_tab.rs
-// OPC UA IO & System Tag Contract, Pre-Deploy Readiness Checks, DCS CSV Export & Live Push
+// Single-Gateway Deployment (`controller_host` only), Live Supervisor Inspector,
+// Pre-Deploy Diff vs. Live Model, Release Bundle (.zip) Export, and DCS IO Contract.
+//
+// Manual OPC UA YAML handling is eliminated from Model Studio:
+// `controller_host` derives & non-destructively merges OPC UA nodes directly from `model.json`.
 
+use crate::bundle::build_release_bundle;
 use crate::model::{
     DeployCheckSeverity, IoCategory, IoDirection, IoRow, StudioModel,
 };
 use crate::theme::ThemeTokens;
 use authrity_apc_engine::config::UnifiedModel;
 use eframe::egui::{self, Color32, RichText, Stroke};
+use serde::Deserialize;
 use std::sync::mpsc::{self, Receiver};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,13 +33,52 @@ pub enum IoFilter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewKind {
     Json,
-    Yaml,
     Csv,
+    Manifest,
 }
 
-struct DeployHttpOutcome {
-    ok: bool,
-    message: String,
+#[derive(Debug, Clone, Deserialize)]
+pub struct RemoteControllerSummary {
+    pub id: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub active_model: Option<String>,
+    #[serde(default)]
+    pub state: serde_json::Value,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+impl RemoteControllerSummary {
+    pub fn state_label(&self) -> (String, bool) {
+        if let Some(s) = self.state.as_str() {
+            return (s.to_string(), false);
+        }
+        if let Some(pid) = self.state.get("Running").and_then(|v| v.as_u64()) {
+            return (format!("Running (PID {})", pid), true);
+        }
+        ("Stopped".to_string(), false)
+    }
+}
+
+enum DeployAsyncResult {
+    Status {
+        ok: bool,
+        message: String,
+        refresh_controllers: bool,
+    },
+    Controllers {
+        ok: bool,
+        message: String,
+        list: Vec<RemoteControllerSummary>,
+    },
+    LiveModelFetched {
+        ok: bool,
+        message: String,
+        controller_id: String,
+        live_model: Option<Box<StudioModel>>,
+    },
 }
 
 pub struct DeployTabState {
@@ -42,11 +87,12 @@ pub struct DeployTabState {
     pub io_search: String,
     pub supervisor_url: String,
     pub supervisor_api_key: String,
-    pub opc_api_url: String,
     pub status_message: String,
     pub status_is_error: bool,
     pub preview_mode: PreviewKind,
-    pending_http: Option<Receiver<DeployHttpOutcome>>,
+    pub remote_controllers: Vec<RemoteControllerSummary>,
+    pub live_diff_target: Option<(String, StudioModel)>,
+    pending_http: Option<Receiver<DeployAsyncResult>>,
     pending_label: String,
 }
 
@@ -57,11 +103,12 @@ impl Default for DeployTabState {
             io_filter: IoFilter::DcsInterfaceOnly,
             io_search: String::new(),
             supervisor_url: "http://127.0.0.1:8080".to_string(),
-            supervisor_api_key: String::new(),
-            opc_api_url: "http://127.0.0.1:9090".to_string(),
-            status_message: "Ready.".to_string(),
+            supervisor_api_key: "secret-deploy-key".to_string(),
+            status_message: "Ready — connect to Controller Host or export a .zip Release Bundle.".to_string(),
             status_is_error: false,
             preview_mode: PreviewKind::Json,
+            remote_controllers: Vec::new(),
+            live_diff_target: None,
             pending_http: None,
             pending_label: String::new(),
         }
@@ -74,25 +121,67 @@ impl DeployTabState {
     }
 
     pub fn poll_background(&mut self, ctx: &egui::Context) {
+        let mut auto_refresh = false;
         if let Some(rx) = &self.pending_http {
             match rx.try_recv() {
                 Ok(out) => {
-                    self.status_message = out.message;
-                    self.status_is_error = !out.ok;
                     self.pending_http = None;
                     self.pending_label.clear();
+                    match out {
+                        DeployAsyncResult::Status {
+                            ok,
+                            message,
+                            refresh_controllers,
+                        } => {
+                            self.status_message = message;
+                            self.status_is_error = !ok;
+                            auto_refresh = ok && refresh_controllers;
+                        }
+                        DeployAsyncResult::Controllers { ok, message, list } => {
+                            self.status_message = message;
+                            self.status_is_error = !ok;
+                            if ok {
+                                self.remote_controllers = list;
+                            }
+                        }
+                        DeployAsyncResult::LiveModelFetched {
+                            ok,
+                            message,
+                            controller_id,
+                            live_model,
+                        } => {
+                            self.status_message = message;
+                            self.status_is_error = !ok;
+                            if let Some(m) = live_model {
+                                self.live_diff_target = Some((controller_id, *m));
+                            }
+                        }
+                    }
                     ctx.request_repaint();
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(std::time::Duration::from_millis(60));
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.status_message = "Background deployment worker terminated unexpectedly.".to_string();
+                    self.status_message =
+                        "Background deployment worker terminated unexpectedly.".to_string();
                     self.status_is_error = true;
                     self.pending_http = None;
                     self.pending_label.clear();
                 }
             }
+        }
+        if auto_refresh && !self.is_busy() {
+            let sup = self.supervisor_url.clone();
+            let key = self.supervisor_api_key.clone();
+            let keep_msg = self.status_message.clone();
+            self.spawn_http("Refreshing controllers", move || {
+                let mut res = fetch_remote_controllers(&sup, &key);
+                if let DeployAsyncResult::Controllers { ok: true, ref mut message, .. } = res {
+                    *message = keep_msg;
+                }
+                res
+            });
         }
     }
 
@@ -115,32 +204,27 @@ impl DeployTabState {
         }
     }
 
-    pub fn trigger_import_legacy(&mut self, model: &mut StudioModel) {
+    pub fn trigger_save_release_bundle(&mut self, model: &StudioModel) {
+        let stamp = chrono::Local::now().format("%Y%m%d").to_string();
+        let default_name = format!("{}_Release_{}.zip", model.clean_name(), stamp);
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Legacy DMC Model", &["mdl", "txt"])
-            .pick_file()
+            .set_file_name(default_name)
+            .add_filter("AuTHRity Release Bundle (.zip)", &["zip"])
+            .save_file()
         {
-            match std::fs::read_to_string(&path) {
-                Ok(txt) => {
-                    let stem = path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Imported_DMC");
-                    match StudioModel::import_legacy_dmc_text(&txt, stem) {
-                        Ok(m) => {
-                            *model = m;
-                            self.status_message =
-                                format!("Imported legacy DMC: {}", path.display());
-                            self.status_is_error = false;
-                        }
-                        Err(e) => {
-                            self.status_message = format!("Legacy import error: {}", e);
-                            self.status_is_error = true;
-                        }
-                    }
+            match build_release_bundle(model).and_then(|(_manifest, bytes)| {
+                std::fs::write(&path, bytes)?;
+                Ok(())
+            }) {
+                Ok(()) => {
+                    self.status_message = format!(
+                        "Exported Release Bundle (.zip with model.json + DCS IO CSV + SHA-256 manifest) to {}",
+                        path.display()
+                    );
+                    self.status_is_error = false;
                 }
                 Err(e) => {
-                    self.status_message = format!("Read error: {}", e);
+                    self.status_message = format!("Bundle export error: {}", e);
                     self.status_is_error = true;
                 }
             }
@@ -159,26 +243,6 @@ impl DeployTabState {
             {
                 Ok(()) => {
                     self.status_message = format!("Saved Model JSON to {}", path.display());
-                    self.status_is_error = false;
-                }
-                Err(e) => {
-                    self.status_message = format!("Save error: {}", e);
-                    self.status_is_error = true;
-                }
-            }
-        }
-    }
-
-    pub fn trigger_save_yaml(&mut self, model: &StudioModel) {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_file_name(format!("{}.yaml", model.clean_name()))
-            .add_filter("YAML", &["yaml", "yml"])
-            .save_file()
-        {
-            let yaml = model.to_opcua_yaml();
-            match std::fs::write(&path, yaml) {
-                Ok(()) => {
-                    self.status_message = format!("Saved OPC UA YAML to {}", path.display());
                     self.status_is_error = false;
                 }
                 Err(e) => {
@@ -211,7 +275,7 @@ impl DeployTabState {
 
     fn spawn_http<F>(&mut self, label: &str, job: F)
     where
-        F: FnOnce() -> DeployHttpOutcome + Send + 'static,
+        F: FnOnce() -> DeployAsyncResult + Send + 'static,
     {
         let (tx, rx) = mpsc::channel();
         self.pending_http = Some(rx);
@@ -328,7 +392,6 @@ fn show_io_and_system_tags(
     let clean_name = model.clean_name();
     let default_ns = format!("urn:authrity:plant:{}", clean_name);
 
-    // --- 1. OPC UA Server Architecture & Naming Template ---
     tokens.card_block(ui, |ui| {
         ui.horizontal(|ui| {
             tokens.section_micro_label(
@@ -350,7 +413,7 @@ fn show_io_and_system_tags(
                 .inner_margin(egui::Margin::symmetric(6, 1))
                 .show(ui, |ui| {
                     ui.label(
-                        RichText::new("DCS = OPC UA Client  |  AuTHRity = OPC UA Server (Pure RCAS)")
+                        RichText::new("Single Source of Truth: model.json -> controller_host auto-syncs OPC UA")
                             .size(10.5)
                             .strong()
                             .color(tokens.ok),
@@ -409,7 +472,7 @@ fn show_io_and_system_tags(
                 .first()
                 .map(|m| m.name.as_str())
                 .unwrap_or("MV_TAG");
-            let preview_id = model.deploy.default_node_id(sample_mv, "SP");
+            let preview_id = model.deploy.default_node_id(sample_mv, "SP_Target");
             ui.label(
                 RichText::new(format!("Example: {}", preview_id))
                     .size(11.0)
@@ -431,7 +494,6 @@ fn show_io_and_system_tags(
 
     ui.add_space(8.0);
 
-    // Split remaining vertical space between System Diagnostics (collapsible) and Variable IO Contract
     let system_rows: Vec<&IoRow> = io_rows
         .iter()
         .filter(|r| r.category == IoCategory::System)
@@ -445,7 +507,6 @@ fn show_io_and_system_tags(
         .id_salt("deploy_io_main_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            // --- 2. Controller System & Watchdog Diagnostics ---
             tokens.card_block(ui, |ui| {
                 egui::CollapsingHeader::new(
                     RichText::new(format!(
@@ -519,7 +580,6 @@ fn show_io_and_system_tags(
 
             ui.add_space(8.0);
 
-            // --- 3. Variable IO Contract Table (MVs / DVs / CVs) ---
             tokens.card_block(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     tokens.section_micro_label(
@@ -681,284 +741,702 @@ fn show_deploy_and_export(
         .filter(|c| c.severity == DeployCheckSeverity::Ok)
         .count();
 
-    // --- 1. Pre-Deploy Readiness Checklist ---
-    tokens.card_block(ui, |ui| {
-        ui.horizontal(|ui| {
-            tokens.section_micro_label(ui, "Pre-Deploy Readiness Checklist", tokens.accent_deploy);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                tokens.kpi_pill(ui, "PASSED", &ok_count.to_string(), tokens.ok);
-                tokens.kpi_pill(
-                    ui,
-                    "WARNINGS",
-                    &warn_count.to_string(),
-                    if warn_count > 0 {
-                        tokens.warn
-                    } else {
-                        tokens.text_muted
-                    },
-                );
-                tokens.kpi_pill(
-                    ui,
-                    "ERRORS",
-                    &err_count.to_string(),
-                    if err_count > 0 {
-                        tokens.danger
-                    } else {
-                        tokens.ok
-                    },
-                );
-            });
-        });
-
-        ui.add_space(4.0);
-        egui::Grid::new("deploy_checks_grid")
-            .spacing([10.0, 3.0])
-            .show(ui, |ui| {
-                for chk in &checks {
-                    let (badge, color) = match chk.severity {
-                        DeployCheckSeverity::Ok => ("PASS", tokens.ok),
-                        DeployCheckSeverity::Warn => ("WARN", tokens.warn),
-                        DeployCheckSeverity::Error => ("FAIL", tokens.danger),
-                    };
-                    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34);
-                    egui::Frame::new()
-                        .fill(fill)
-                        .stroke(Stroke::new(1.0, color))
-                        .corner_radius(3.0)
-                        .inner_margin(egui::Margin::symmetric(5, 1))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(badge).size(10.0).strong().color(color));
-                        });
-                    ui.label(
-                        RichText::new(&chk.title)
-                            .size(11.5)
-                            .strong()
-                            .color(tokens.text_primary),
+    egui::ScrollArea::vertical()
+        .id_salt("deploy_export_main_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // --- 1. Pre-Deploy Readiness Checklist ---
+            tokens.card_block(ui, |ui| {
+                ui.horizontal(|ui| {
+                    tokens.section_micro_label(
+                        ui,
+                        "Pre-Deploy Readiness Checklist",
+                        tokens.accent_deploy,
                     );
-                    ui.label(
-                        RichText::new(&chk.detail)
-                            .size(11.5)
-                            .color(if chk.severity == DeployCheckSeverity::Error {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        tokens.kpi_pill(ui, "PASSED", &ok_count.to_string(), tokens.ok);
+                        tokens.kpi_pill(
+                            ui,
+                            "WARNINGS",
+                            &warn_count.to_string(),
+                            if warn_count > 0 {
+                                tokens.warn
+                            } else {
+                                tokens.text_muted
+                            },
+                        );
+                        tokens.kpi_pill(
+                            ui,
+                            "ERRORS",
+                            &err_count.to_string(),
+                            if err_count > 0 {
                                 tokens.danger
                             } else {
-                                tokens.text_secondary
-                            }),
-                    );
-                    ui.end_row();
-                }
+                                tokens.ok
+                            },
+                        );
+                    });
+                });
+
+                ui.add_space(4.0);
+                egui::Grid::new("deploy_checks_grid")
+                    .spacing([10.0, 3.0])
+                    .show(ui, |ui| {
+                        for chk in &checks {
+                            let (badge, color) = match chk.severity {
+                                DeployCheckSeverity::Ok => ("PASS", tokens.ok),
+                                DeployCheckSeverity::Warn => ("WARN", tokens.warn),
+                                DeployCheckSeverity::Error => ("FAIL", tokens.danger),
+                            };
+                            let fill = Color32::from_rgba_unmultiplied(
+                                color.r(),
+                                color.g(),
+                                color.b(),
+                                34,
+                            );
+                            egui::Frame::new()
+                                .fill(fill)
+                                .stroke(Stroke::new(1.0, color))
+                                .corner_radius(3.0)
+                                .inner_margin(egui::Margin::symmetric(5, 1))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(badge).size(10.0).strong().color(color));
+                                });
+                            ui.label(
+                                RichText::new(&chk.title)
+                                    .size(11.5)
+                                    .strong()
+                                    .color(tokens.text_primary),
+                            );
+                            ui.label(
+                                RichText::new(&chk.detail)
+                                    .size(11.5)
+                                    .color(if chk.severity == DeployCheckSeverity::Error {
+                                        tokens.danger
+                                    } else {
+                                        tokens.text_secondary
+                                    }),
+                            );
+                            ui.end_row();
+                        }
+                    });
             });
-    });
 
-    ui.add_space(8.0);
+            ui.add_space(8.0);
 
-    // --- 2. Direct Push to Live Services ---
-    tokens.card_block(ui, |ui| {
-        ui.horizontal(|ui| {
-            tokens.section_micro_label(ui, "Direct Push to Live Services", tokens.info);
-            if state.is_busy() {
-                ui.spinner();
-                ui.label(
-                    RichText::new(&state.pending_label)
-                        .size(11.0)
-                        .color(tokens.info),
-                );
-            }
-        });
-        ui.add_space(4.0);
-
-        let busy = state.is_busy();
-        let blocked = err_count > 0;
-
-        egui::Grid::new("deploy_grid")
-            .num_columns(4)
-            .spacing([10.0, 5.0])
-            .show(ui, |ui| {
-                ui.label(RichText::new("Controller Host URL:").color(tokens.text_secondary));
-                ui.add_enabled(
-                    !busy,
-                    egui::TextEdit::singleline(&mut state.supervisor_url).desired_width(220.0),
-                );
-                ui.label(RichText::new("API Key (optional):").color(tokens.text_secondary));
-                ui.add_enabled(
-                    !busy,
-                    egui::TextEdit::singleline(&mut state.supervisor_api_key)
-                        .password(true)
-                        .desired_width(180.0),
-                );
-                ui.end_row();
-
-                ui.label(RichText::new("OPC UA Server API:").color(tokens.text_secondary));
-                ui.add_enabled(
-                    !busy,
-                    egui::TextEdit::singleline(&mut state.opc_api_url).desired_width(220.0),
-                );
-                ui.label("");
+            // --- 2. Controller Host Gateway & Air-Gapped Release Bundle ---
+            tokens.card_block(ui, |ui| {
                 ui.horizontal(|ui| {
+                    tokens.section_micro_label(
+                        ui,
+                        "Controller Host Gateway (Single-JSON Deploy & Auto OPC UA Sync)",
+                        tokens.info,
+                    );
+                    if state.is_busy() {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(&state.pending_label)
+                                .size(11.0)
+                                .color(tokens.info),
+                        );
+                    }
+                });
+                ui.add_space(4.0);
+
+                let busy = state.is_busy();
+                let blocked = err_count > 0;
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Controller Host URL:").color(tokens.text_secondary));
+                    ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::singleline(&mut state.supervisor_url).desired_width(220.0),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("API Key:").color(tokens.text_secondary));
+                    ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::singleline(&mut state.supervisor_api_key)
+                            .password(true)
+                            .desired_width(160.0),
+                    );
+                    ui.add_space(8.0);
+
                     if ui
-                        .add_enabled(!busy, egui::Button::new("Test Connections"))
-                        .on_hover_text("Check HTTP reachability of Controller Host and OPC UA Server APIs")
+                        .add_enabled(!busy, egui::Button::new("Connect / Refresh"))
+                        .on_hover_text("Fetch running controllers & model versions from Controller Host")
                         .clicked()
                     {
                         let sup = state.supervisor_url.clone();
                         let key = state.supervisor_api_key.clone();
-                        let opc = state.opc_api_url.clone();
-                        state.spawn_http("Testing endpoints", move || {
-                            test_live_endpoints(&sup, &key, &opc)
+                        state.spawn_http("Connecting to Controller Host", move || {
+                            fetch_remote_controllers(&sup, &key)
                         });
                     }
 
-                    let push_sup_resp = ui.add_enabled_ui(!busy && !blocked, |ui| {
-                        tokens.accent_button(ui, "Push Model JSON -> Supervisor", tokens.ok)
+                    let deploy_resp = ui.add_enabled_ui(!busy && !blocked, |ui| {
+                        tokens.accent_button(ui, "Deploy / Redeploy -> Controller Host", tokens.ok)
                     });
-                    let push_sup_btn = push_sup_resp.inner.on_disabled_hover_text(if blocked {
-                        "Resolve blocking Pre-Deploy Checklist errors before pushing."
+                    let deploy_btn = deploy_resp.inner.on_disabled_hover_text(if blocked {
+                        "Resolve blocking Pre-Deploy Checklist errors before deploying."
                     } else {
                         "Deployment request already in progress."
                     });
-                    if push_sup_btn.clicked() {
+                    if deploy_btn.clicked() {
                         let json_res = model.to_json_pretty();
                         let clean = model.clean_name();
                         let sup = state.supervisor_url.clone();
                         let key = state.supervisor_api_key.clone();
-                        state.spawn_http("Pushing Model JSON to Supervisor", move || {
+                        state.spawn_http("Deploying model & syncing OPC UA", move || {
                             push_model_to_supervisor(json_res, &clean, &sup, &key)
                         });
                     }
 
-                    let push_opc_btn = ui
-                        .add_enabled(
-                            !busy && !blocked,
-                            egui::Button::new("Push Nodes YAML -> OPC Server"),
+                    if ui
+                        .add_enabled(!busy && !blocked, egui::Button::new("Export Release Bundle (.zip)"))
+                        .on_hover_text(
+                            "Export single air-gapped / MOC archive containing model.json + DCS IO CSV + SHA-256 manifest.json",
                         )
-                        .on_disabled_hover_text(if blocked {
-                            "Resolve blocking Pre-Deploy Checklist errors before pushing."
-                        } else {
-                            "Deployment request already in progress."
-                        });
-                    if push_opc_btn.clicked() {
-                        let yaml = model.to_opcua_yaml();
-                        let clean = model.clean_name();
-                        let opc = state.opc_api_url.clone();
-                        state.spawn_http("Pushing OPC UA Nodes YAML", move || {
-                            push_yaml_to_opc(yaml, &clean, &opc)
-                        });
+                        .clicked()
+                    {
+                        state.trigger_save_release_bundle(model);
                     }
                 });
-                ui.end_row();
+
+                ui.add_space(5.0);
+                let status_color = if state.status_is_error {
+                    tokens.danger
+                } else {
+                    tokens.ok
+                };
+                ui.label(
+                    RichText::new(&state.status_message)
+                        .small()
+                        .color(status_color),
+                );
+
+                // --- Live Controllers on Controller Host ---
+                if !state.remote_controllers.is_empty() {
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    tokens.section_micro_label(
+                        ui,
+                        &format!(
+                            "Controllers on Host ({})",
+                            state.remote_controllers.len()
+                        ),
+                        tokens.teal,
+                    );
+                    ui.add_space(4.0);
+
+                    let mut diff_req: Option<String> = None;
+                    let mut start_req: Option<(String, String)> = None;
+                    let mut stop_req: Option<String> = None;
+                    let active_clean = model.clean_name();
+
+                    egui::Grid::new("remote_controllers_grid")
+                        .striped(true)
+                        .spacing([14.0, 4.0])
+                        .show(ui, |ui| {
+                            for hdr in [
+                                "Controller",
+                                "State",
+                                "Active / Latest Model",
+                                "Versions",
+                                "Actions",
+                            ] {
+                                ui.label(
+                                    RichText::new(hdr)
+                                        .size(11.0)
+                                        .strong()
+                                        .color(tokens.text_secondary),
+                                );
+                            }
+                            ui.end_row();
+
+                            for rc in &state.remote_controllers {
+                                let is_match = rc.id == active_clean;
+                                let (st_lbl, is_running) = rc.state_label();
+                                let st_col = if is_running {
+                                    tokens.ok
+                                } else if st_lbl == "Failed" {
+                                    tokens.danger
+                                } else {
+                                    tokens.text_muted
+                                };
+
+                                ui.label(
+                                    RichText::new(if is_match {
+                                        format!("{}  (this)", rc.id)
+                                    } else {
+                                        rc.id.clone()
+                                    })
+                                    .size(11.5)
+                                    .strong()
+                                    .color(if is_match {
+                                        tokens.teal
+                                    } else {
+                                        tokens.text_primary
+                                    }),
+                                );
+                                let st_resp = ui.label(RichText::new(st_lbl).size(11.0).strong().color(st_col));
+                                if let Some(err) = &rc.last_error {
+                                    if !err.trim().is_empty() {
+                                        st_resp.on_hover_text(err);
+                                    }
+                                }
+
+                                let shown_model = rc
+                                    .active_model
+                                    .as_deref()
+                                    .or_else(|| rc.models.first().map(|s| s.as_str()))
+                                    .unwrap_or("—");
+                                ui.label(
+                                    RichText::new(shown_model)
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(tokens.text_secondary),
+                                );
+                                ui.label(
+                                    RichText::new(rc.models.len().to_string())
+                                        .size(11.0)
+                                        .color(tokens.text_muted),
+                                );
+
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add_enabled(!busy, egui::Button::new("Diff vs. Live").small())
+                                        .on_hover_text("Fetch live/latest model JSON and diff against current Master Model")
+                                        .clicked()
+                                    {
+                                        diff_req = Some(rc.id.clone());
+                                    }
+                                    if is_running {
+                                        if ui
+                                            .add_enabled(!busy, egui::Button::new("Stop").small())
+                                            .clicked()
+                                        {
+                                            stop_req = Some(rc.id.clone());
+                                        }
+                                    } else if let Some(latest) = rc.models.first() {
+                                        if ui
+                                            .add_enabled(!busy, egui::Button::new("Start Latest").small())
+                                            .on_hover_text(format!("Start controller with {}", latest))
+                                            .clicked()
+                                        {
+                                            start_req = Some((rc.id.clone(), latest.clone()));
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+
+                    if let Some(cid) = diff_req {
+                        let sup = state.supervisor_url.clone();
+                        let key = state.supervisor_api_key.clone();
+                        state.spawn_http(&format!("Fetching live model '{}'", cid), move || {
+                            fetch_live_model_for_diff(&sup, &key, &cid)
+                        });
+                    } else if let Some(cid) = stop_req {
+                        let sup = state.supervisor_url.clone();
+                        let key = state.supervisor_api_key.clone();
+                        state.spawn_http(&format!("Stopping '{}'", cid), move || {
+                            stop_remote_controller(&sup, &key, &cid)
+                        });
+                    } else if let Some((cid, fname)) = start_req {
+                        let sup = state.supervisor_url.clone();
+                        let key = state.supervisor_api_key.clone();
+                        state.spawn_http(&format!("Starting '{}'", cid), move || {
+                            start_remote_controller(&sup, &key, &cid, &fname)
+                        });
+                    }
+                }
             });
 
-        ui.add_space(5.0);
-        let status_color = if state.status_is_error {
-            tokens.danger
-        } else {
-            tokens.ok
-        };
-        ui.label(
-            RichText::new(&state.status_message)
-                .small()
-                .color(status_color),
-        );
-    });
+            // --- 3. Pre-Deploy Diff vs. Live Controller (when fetched) ---
+            let mut clear_diff = false;
+            if let Some((live_id, live_model)) = &state.live_diff_target {
+                ui.add_space(8.0);
+                let diff = model.diff_against(live_model);
+                let total = diff.total_changes();
+                tokens.card_block(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        tokens.section_micro_label(
+                            ui,
+                            &format!("Pre-Deploy Diff vs. Live '{}'", live_id),
+                            tokens.warn,
+                        );
+                        tokens.kpi_pill(
+                            ui,
+                            "CHANGES",
+                            &total.to_string(),
+                            if total == 0 { tokens.ok } else { tokens.warn },
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Close Diff").clicked() {
+                                clear_diff = true;
+                            }
+                        });
+                    });
 
-    ui.add_space(8.0);
+                    ui.add_space(4.0);
+                    if total == 0 {
+                        ui.label(
+                            RichText::new("Master Model matches the live/latest deployed model on Controller Host.")
+                                .size(11.5)
+                                .color(tokens.ok),
+                        );
+                    } else {
+                        for (lbl, items, col) in [
+                            ("Added CVs", &diff.added_cvs, tokens.ok),
+                            ("Removed CVs", &diff.removed_cvs, tokens.danger),
+                            ("Added MVs", &diff.added_mvs, tokens.ok),
+                            ("Removed MVs", &diff.removed_mvs, tokens.danger),
+                            ("Added DVs", &diff.added_dvs, tokens.ok),
+                            ("Removed DVs", &diff.removed_dvs, tokens.danger),
+                        ] {
+                            if !items.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("{}: {}", lbl, items.join(", ")))
+                                        .size(11.5)
+                                        .color(col),
+                                );
+                            }
+                        }
 
-    // --- 3. Live Artifact Preview Card ---
-    tokens.card_block(ui, |ui| {
-        let preview_text = match state.preview_mode {
-            PreviewKind::Json => model
-                .to_json_pretty()
-                .unwrap_or_else(|e| format!("Error: {}", e)),
-            PreviewKind::Yaml => model.to_opcua_yaml(),
-            PreviewKind::Csv => model.to_dcs_io_csv(),
-        };
-        let line_count = preview_text.lines().count();
-        let kb = (preview_text.len() as f64) / 1024.0;
+                        if !diff.gain_diffs.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!("Changed Steady-State Gains ({}):", diff.gain_diffs.len()))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(tokens.text_secondary),
+                            );
+                            egui::Grid::new("deploy_live_gain_diff")
+                                .striped(true)
+                                .spacing([12.0, 2.0])
+                                .show(ui, |ui| {
+                                    for r in diff.gain_diffs.iter().take(20) {
+                                        let kind = if r.is_dv { "DV" } else { "MV" };
+                                        ui.label(RichText::new(format!("{} ({}) -> {}", r.input_name, kind, r.cv_name)).size(11.0).monospace());
+                                        ui.label(RichText::new(format!("Live {:+.4}", r.ref_k)).size(11.0).color(tokens.text_muted));
+                                        ui.label(RichText::new(format!("New {:+.4}", r.active_k)).size(11.0).color(tokens.text_primary));
+                                        ui.label(RichText::new(format!("Δ {:+.4}", r.delta_k)).size(11.0).color(tokens.warn));
+                                        ui.end_row();
+                                    }
+                                });
+                        }
 
-        ui.horizontal(|ui| {
-            tokens.section_micro_label(ui, "Artifact Preview", tokens.accent_deploy);
-            ui.separator();
-            ui.selectable_value(&mut state.preview_mode, PreviewKind::Json, "Model JSON");
-            ui.selectable_value(
-                &mut state.preview_mode,
-                PreviewKind::Yaml,
-                "OPC UA Nodes YAML (Pure RCAS)",
-            );
-            ui.selectable_value(
-                &mut state.preview_mode,
-                PreviewKind::Csv,
-                "DCS IO List (CSV)",
-            );
+                        if !diff.tuning_diffs.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!("Changed Limits / Tuning ({}):", diff.tuning_diffs.len()))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(tokens.text_secondary),
+                            );
+                            egui::Grid::new("deploy_live_tuning_diff")
+                                .striped(true)
+                                .spacing([12.0, 2.0])
+                                .show(ui, |ui| {
+                                    for r in diff.tuning_diffs.iter().take(25) {
+                                        ui.label(RichText::new(format!("[{}] {}.{}", r.role, r.variable, r.parameter)).size(11.0).monospace());
+                                        ui.label(RichText::new(format!("Live: {}", r.ref_val)).size(11.0).color(tokens.text_muted));
+                                        ui.label(RichText::new(format!("New: {}", r.active_val)).size(11.0).color(tokens.warn));
+                                        ui.end_row();
+                                    }
+                                });
+                        }
+                    }
+                });
+            }
+            if clear_diff {
+                state.live_diff_target = None;
+            }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Copy to Clipboard").clicked() {
-                    ui.ctx().copy_text(preview_text.clone());
-                    state.status_message = format!(
-                        "Copied {} lines ({:.1} KB) to clipboard.",
-                        line_count, kb
+            ui.add_space(8.0);
+
+            // --- 4. Live Artifact Preview Card (Model JSON | DCS IO CSV | Release Manifest) ---
+            tokens.card_block(ui, |ui| {
+                let preview_text = match state.preview_mode {
+                    PreviewKind::Json => model
+                        .to_json_pretty()
+                        .unwrap_or_else(|e| format!("Error: {}", e)),
+                    PreviewKind::Csv => model.to_dcs_io_csv(),
+                    PreviewKind::Manifest => build_release_bundle(model)
+                        .map(|(m, _)| m)
+                        .unwrap_or_else(|e| format!("Error: {}", e)),
+                };
+                let line_count = preview_text.lines().count();
+                let kb = (preview_text.len() as f64) / 1024.0;
+
+                ui.horizontal(|ui| {
+                    tokens.section_micro_label(ui, "Artifact Preview", tokens.accent_deploy);
+                    ui.separator();
+                    ui.selectable_value(&mut state.preview_mode, PreviewKind::Json, "Model JSON");
+                    ui.selectable_value(
+                        &mut state.preview_mode,
+                        PreviewKind::Csv,
+                        "DCS IO List (CSV)",
                     );
-                    state.status_is_error = false;
-                }
-                ui.label(
-                    RichText::new(format!("{} lines | {:.1} KB", line_count, kb))
-                        .size(11.0)
-                        .color(tokens.text_muted),
-                );
+                    ui.selectable_value(
+                        &mut state.preview_mode,
+                        PreviewKind::Manifest,
+                        "Bundle Manifest (SHA-256)",
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Copy to Clipboard").clicked() {
+                            ui.ctx().copy_text(preview_text.clone());
+                            state.status_message = format!(
+                                "Copied {} lines ({:.1} KB) to clipboard.",
+                                line_count, kb
+                            );
+                            state.status_is_error = false;
+                        }
+                        ui.label(
+                            RichText::new(format!("{} lines | {:.1} KB", line_count, kb))
+                                .size(11.0)
+                                .color(tokens.text_muted),
+                        );
+                    });
+                });
+                ui.add_space(4.0);
+
+                egui::ScrollArea::vertical()
+                    .id_salt("deploy_artifact_preview_scroll")
+                    .max_height(340.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut preview_text.as_str())
+                                .font(egui::TextStyle::Monospace)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(18),
+                        );
+                    });
             });
         });
-        ui.add_space(4.0);
-
-        egui::ScrollArea::vertical()
-            .id_salt("deploy_artifact_preview_scroll")
-            .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut preview_text.as_str())
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(22),
-                );
-            });
-    });
 }
 
-fn test_live_endpoints(sup_url: &str, api_key: &str, opc_url: &str) -> DeployHttpOutcome {
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(3))
+fn build_http_client(secs: u64) -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(secs))
         .build()
-    {
+        .map_err(|e| format!("HTTP client error: {}", e))
+}
+
+fn fetch_remote_controllers(base_url: &str, api_key: &str) -> DeployAsyncResult {
+    let client = match build_http_client(5) {
         Ok(c) => c,
         Err(e) => {
-            return DeployHttpOutcome {
+            return DeployAsyncResult::Controllers {
                 ok: false,
-                message: format!("HTTP client error: {}", e),
+                message: e,
+                list: vec![],
             }
         }
     };
-
-    let sup_target = format!("{}/api/status", sup_url.trim_end_matches('/'));
-    let mut sup_req = client.get(&sup_target);
+    let url = format!("{}/api/controllers", base_url.trim_end_matches('/'));
+    let mut req = client.get(&url);
     if !api_key.trim().is_empty() {
-        sup_req = sup_req.header("X-API-Key", api_key.trim());
+        req = req.header("x-api-key", api_key.trim());
     }
-    let (sup_ok, sup_msg) = match sup_req.send() {
-        Ok(r) => (
-            r.status().is_success() || r.status().as_u16() == 404,
-            format!("Supervisor: reachable (HTTP {})", r.status().as_u16()),
-        ),
-        Err(e) => (false, format!("Supervisor: unreachable ({})", e)),
-    };
+    match req.send() {
+        Ok(resp) => {
+            let code = resp.status();
+            let text = resp.text().unwrap_or_default();
+            if code.is_success() {
+                match serde_json::from_str::<Vec<RemoteControllerSummary>>(&text) {
+                    Ok(mut list) => {
+                        list.sort_by(|a, b| a.id.cmp(&b.id));
+                        let running = list.iter().filter(|c| c.state_label().1).count();
+                        DeployAsyncResult::Controllers {
+                            ok: true,
+                            message: format!(
+                                "Connected to Controller Host ({} controllers, {} running).",
+                                list.len(),
+                                running
+                            ),
+                            list,
+                        }
+                    }
+                    Err(e) => DeployAsyncResult::Controllers {
+                        ok: false,
+                        message: format!("Failed to parse controller list: {}", e),
+                        list: vec![],
+                    },
+                }
+            } else {
+                DeployAsyncResult::Controllers {
+                    ok: false,
+                    message: format!("Controller Host returned HTTP {}: {}", code.as_u16(), text),
+                    list: vec![],
+                }
+            }
+        }
+        Err(e) => DeployAsyncResult::Controllers {
+            ok: false,
+            message: format!("Cannot reach Controller Host at {}: {}", url, e),
+            list: vec![],
+        },
+    }
+}
 
-    let opc_target = format!("{}/health", opc_url.trim_end_matches('/'));
-    let (opc_ok, opc_msg) = match client.get(&opc_target).send() {
-        Ok(r) => (
-            r.status().is_success() || r.status().as_u16() == 404,
-            format!("OPC UA API: reachable (HTTP {})", r.status().as_u16()),
-        ),
-        Err(e) => (false, format!("OPC UA API: unreachable ({})", e)),
+fn fetch_live_model_for_diff(
+    base_url: &str,
+    api_key: &str,
+    controller_id: &str,
+) -> DeployAsyncResult {
+    let client = match build_http_client(6) {
+        Ok(c) => c,
+        Err(e) => {
+            return DeployAsyncResult::LiveModelFetched {
+                ok: false,
+                message: e,
+                controller_id: controller_id.to_string(),
+                live_model: None,
+            }
+        }
     };
+    let url = format!(
+        "{}/api/controllers/{}/config",
+        base_url.trim_end_matches('/'),
+        controller_id
+    );
+    let mut req = client.get(&url);
+    if !api_key.trim().is_empty() {
+        req = req.header("x-api-key", api_key.trim());
+    }
+    match req.send() {
+        Ok(resp) => {
+            let code = resp.status();
+            let text = resp.text().unwrap_or_default();
+            if code.is_success() {
+                match serde_json::from_str::<UnifiedModel>(&text) {
+                    Ok(u) => DeployAsyncResult::LiveModelFetched {
+                        ok: true,
+                        message: format!("Fetched live model for '{}' for pre-deploy diff.", controller_id),
+                        controller_id: controller_id.to_string(),
+                        live_model: Some(Box::new(StudioModel::from_unified_model(u))),
+                    },
+                    Err(e) => DeployAsyncResult::LiveModelFetched {
+                        ok: false,
+                        message: format!(
+                            "Live model '{}' uses legacy/incompatible schema ({}).",
+                            controller_id, e
+                        ),
+                        controller_id: controller_id.to_string(),
+                        live_model: None,
+                    },
+                }
+            } else {
+                DeployAsyncResult::LiveModelFetched {
+                    ok: false,
+                    message: format!("Fetch live config failed (HTTP {}): {}", code.as_u16(), text),
+                    controller_id: controller_id.to_string(),
+                    live_model: None,
+                }
+            }
+        }
+        Err(e) => DeployAsyncResult::LiveModelFetched {
+            ok: false,
+            message: format!("Failed to reach {}: {}", url, e),
+            controller_id: controller_id.to_string(),
+            live_model: None,
+        },
+    }
+}
 
-    DeployHttpOutcome {
-        ok: sup_ok && opc_ok,
-        message: format!("{}  |  {}", sup_msg, opc_msg),
+fn start_remote_controller(
+    base_url: &str,
+    api_key: &str,
+    controller_id: &str,
+    model_filename: &str,
+) -> DeployAsyncResult {
+    let client = match build_http_client(8) {
+        Ok(c) => c,
+        Err(e) => {
+            return DeployAsyncResult::Status {
+                ok: false,
+                message: e,
+                refresh_controllers: false,
+            }
+        }
+    };
+    let url = format!(
+        "{}/api/controllers/{}/start",
+        base_url.trim_end_matches('/'),
+        controller_id
+    );
+    let mut req = client
+        .post(&url)
+        .json(&serde_json::json!({ "model_filename": model_filename }));
+    if !api_key.trim().is_empty() {
+        req = req.header("x-api-key", api_key.trim());
+    }
+    match req.send() {
+        Ok(resp) => {
+            let ok = resp.status().is_success();
+            let body = resp.text().unwrap_or_default();
+            DeployAsyncResult::Status {
+                ok,
+                message: if ok {
+                    format!("Started '{}' ({}): {}", controller_id, model_filename, body)
+                } else {
+                    format!("Start failed: {}", body)
+                },
+                refresh_controllers: ok,
+            }
+        }
+        Err(e) => DeployAsyncResult::Status {
+            ok: false,
+            message: format!("Failed to reach {}: {}", url, e),
+            refresh_controllers: false,
+        },
+    }
+}
+
+fn stop_remote_controller(base_url: &str, api_key: &str, controller_id: &str) -> DeployAsyncResult {
+    let client = match build_http_client(8) {
+        Ok(c) => c,
+        Err(e) => {
+            return DeployAsyncResult::Status {
+                ok: false,
+                message: e,
+                refresh_controllers: false,
+            }
+        }
+    };
+    let url = format!(
+        "{}/api/controllers/{}/stop",
+        base_url.trim_end_matches('/'),
+        controller_id
+    );
+    let mut req = client.post(&url);
+    if !api_key.trim().is_empty() {
+        req = req.header("x-api-key", api_key.trim());
+    }
+    match req.send() {
+        Ok(resp) => {
+            let ok = resp.status().is_success();
+            let body = resp.text().unwrap_or_default();
+            DeployAsyncResult::Status {
+                ok,
+                message: if ok {
+                    format!("Stopped '{}': {}", controller_id, body)
+                } else {
+                    format!("Stop failed: {}", body)
+                },
+                refresh_controllers: ok,
+            }
+        }
+        Err(e) => DeployAsyncResult::Status {
+            ok: false,
+            message: format!("Failed to reach {}: {}", url, e),
+            refresh_controllers: false,
+        },
     }
 }
 
@@ -967,13 +1445,14 @@ fn push_model_to_supervisor(
     clean_name: &str,
     base_url: &str,
     api_key: &str,
-) -> DeployHttpOutcome {
+) -> DeployAsyncResult {
     let json_str = match json_res {
         Ok(s) => s,
         Err(e) => {
-            return DeployHttpOutcome {
+            return DeployAsyncResult::Status {
                 ok: false,
                 message: format!("Serialization error: {}", e),
+                refresh_controllers: false,
             }
         }
     };
@@ -982,24 +1461,23 @@ fn push_model_to_supervisor(
         .file_name(filename)
         .mime_str("application/json");
     let form = match part {
-        Ok(p) => reqwest::blocking::multipart::Form::new().part("model_json", p),
+        Ok(p) => reqwest::blocking::multipart::Form::new().part("file", p),
         Err(e) => {
-            return DeployHttpOutcome {
+            return DeployAsyncResult::Status {
                 ok: false,
                 message: format!("Multipart error: {}", e),
+                refresh_controllers: false,
             }
         }
     };
 
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-    {
+    let client = match build_http_client(12) {
         Ok(c) => c,
         Err(e) => {
-            return DeployHttpOutcome {
+            return DeployAsyncResult::Status {
                 ok: false,
-                message: format!("HTTP client error: {}", e),
+                message: e,
+                refresh_controllers: false,
             }
         }
     };
@@ -1007,7 +1485,7 @@ fn push_model_to_supervisor(
     let url = format!("{}/api/deploy", base_url.trim_end_matches('/'));
     let mut req = client.post(&url).multipart(form);
     if !api_key.trim().is_empty() {
-        req = req.header("X-API-Key", api_key.trim());
+        req = req.header("x-api-key", api_key.trim());
     }
 
     match req.send() {
@@ -1015,72 +1493,37 @@ fn push_model_to_supervisor(
             let code = resp.status();
             let body = resp.text().unwrap_or_default();
             if code.is_success() {
-                DeployHttpOutcome {
-                    ok: true,
-                    message: format!("Deployed to Supervisor ({}): {}", code, body),
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                    let fname = v.get("filename").and_then(|x| x.as_str()).unwrap_or("model.json");
+                    let opc_ok = v.get("opc_sync_ok").and_then(|x| x.as_bool()).unwrap_or(true);
+                    let opc_msg = v
+                        .get("opc_sync_message")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("");
+                    DeployAsyncResult::Status {
+                        ok: opc_ok,
+                        message: format!("Deployed {}  |  OPC UA: {}", fname, opc_msg),
+                        refresh_controllers: true,
+                    }
+                } else {
+                    DeployAsyncResult::Status {
+                        ok: true,
+                        message: format!("Deployed to Controller Host: {}", body),
+                        refresh_controllers: true,
+                    }
                 }
             } else {
-                DeployHttpOutcome {
+                DeployAsyncResult::Status {
                     ok: false,
-                    message: format!("Supervisor rejected ({}): {}", code, body),
+                    message: format!("Controller Host rejected ({}): {}", code, body),
+                    refresh_controllers: false,
                 }
             }
         }
-        Err(e) => DeployHttpOutcome {
+        Err(e) => DeployAsyncResult::Status {
             ok: false,
-            message: format!("Failed to reach Supervisor at {}: {}", url, e),
-        },
-    }
-}
-
-fn push_yaml_to_opc(yaml: String, clean_name: &str, base_url: &str) -> DeployHttpOutcome {
-    let filename = format!("{}.yaml", clean_name);
-    let part = reqwest::blocking::multipart::Part::bytes(yaml.into_bytes())
-        .file_name(filename)
-        .mime_str("text/yaml");
-    let form = match part {
-        Ok(p) => reqwest::blocking::multipart::Form::new().part("file", p),
-        Err(e) => {
-            return DeployHttpOutcome {
-                ok: false,
-                message: format!("Multipart error: {}", e),
-            }
-        }
-    };
-
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return DeployHttpOutcome {
-                ok: false,
-                message: format!("HTTP client error: {}", e),
-            }
-        }
-    };
-
-    let url = format!("{}/api/reload", base_url.trim_end_matches('/'));
-    match client.post(&url).multipart(form).send() {
-        Ok(resp) => {
-            let code = resp.status();
-            let body = resp.text().unwrap_or_default();
-            if code.is_success() {
-                DeployHttpOutcome {
-                    ok: true,
-                    message: format!("Pushed OPC YAML ({}): {}", code, body),
-                }
-            } else {
-                DeployHttpOutcome {
-                    ok: false,
-                    message: format!("OPC server rejected ({}): {}", code, body),
-                }
-            }
-        }
-        Err(e) => DeployHttpOutcome {
-            ok: false,
-            message: format!("Failed to reach OPC server at {}: {}", url, e),
+            message: format!("Failed to reach Controller Host at {}: {}", url, e),
+            refresh_controllers: false,
         },
     }
 }

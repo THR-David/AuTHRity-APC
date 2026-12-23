@@ -37,6 +37,12 @@ pub struct SystemNodes {
     pub save_configuration: Option<String>,
     #[serde(default)]
     pub configuration_status: Option<String>,
+    #[serde(default)]
+    pub prediction_horizon: Option<String>,
+    #[serde(default)]
+    pub control_horizon: Option<String>,
+    #[serde(default)]
+    pub sample_time: Option<String>,
 }
 
 // --- ROOT STRUCTURE ---
@@ -73,7 +79,7 @@ pub struct Metadata {
 }
 
 fn default_model_type() -> String {
-    "parametric".to_string()
+    "step_response".to_string()
 }
 
 fn default_watchdog_heartbeat() -> f64 {
@@ -93,14 +99,12 @@ fn default_watchdog_min_good() -> u32 {
 pub struct WatchdogConfig {
     /// OPC UA watchdog heartbeat period (seconds). DCS drops MVs out of RCAS if heartbeat stalls.
     #[serde(default = "default_watchdog_heartbeat")]
-    #[allow(dead_code)]
     pub heartbeat_sec: f64,
     /// Consecutive QP/LP solver failures allowed before controller auto-sheds to OFF.
     #[serde(default = "default_watchdog_failures")]
     pub max_solver_failures: u32,
     /// Consecutive missed scan cycles allowed before controller auto-sheds to OFF.
     #[serde(default = "default_watchdog_failures")]
-    #[allow(dead_code)]
     pub max_missed_cycles: u32,
     /// Minimum good-quality CVs required to stay ON.
     #[serde(default = "default_watchdog_min_good")]
@@ -288,30 +292,7 @@ pub struct Variables {
 
 // --- CV DEFINITIONS ---
 
-/// Optimization mode for CVs
-#[derive(Debug, Deserialize, Clone)]
-#[serde(tag = "type")]
-pub enum OptimizationMode {
-    /// Traditional target tracking: minimize (CV - target)^2
-    Target { 
-        #[allow(dead_code)] // Used in pattern matching in DMC logic
-        value: f64 
-    },
-    /// Zone control: no cost if within [low, high], penalize violations
-    Zone,
-    /// Maximize CV within limits (linear cost pushing toward high limit)
-    Maximize,
-    /// Minimize CV within limits (linear cost pushing toward low limit)
-    Minimize,
-}
-
-impl Default for OptimizationMode {
-    fn default() -> Self {
-        OptimizationMode::Target { value: 0.0 }
-    }
-}
-
-/// Per-CV unmeasured disturbance observer model (Kalman State Observer / Yokogawa PACE & DMC3 style).
+/// Per-CV unmeasured disturbance observer model (Output Step / Kalman State Observer).
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DisturbanceModel {
     /// Classic DMC constant output-step bias (`y_free(k+j) += Kf * e(k)`). Best for fast loops & sensor offsets.
@@ -369,8 +350,6 @@ pub struct CvConfig {
     pub rank: u32, // CV High-limit priority rank (1 = highest priority, higher number = lower priority)
     #[serde(default)]
     pub rank_low: Option<u32>, // CV Low-limit priority rank (defaults to `rank`)
-    #[serde(default)]
-    pub lp_cost: f64, // Steady-state LP linear cost ($/unit: negative = maximize, positive = minimize)
     #[serde(default = "default_bias_filter")]
     pub bias_filter: f64, // Observer innovation gain in (0, 1] (1.0 = deadbeat, 0.2-0.5 = filtered)
     #[serde(default)]
@@ -381,8 +360,6 @@ pub struct CvConfig {
     pub analyzer_delay_min: f64, // Deadtime-compensated measurement transport lag in minutes (0.0 = none)
     #[serde(default)]
     pub prediction_start_min: f64, // Stage-2 coincidence start window P_start in minutes (0.0 = Auto skip initial MV deadtime)
-    #[serde(default)] // Default to Target mode with value from limits.target
-    pub optimization_mode: OptimizationMode,
     #[serde(default)] // Feature 2: Integrating variable flag
     pub is_integrating: bool, // If true, use dual-integrator disturbance observer & Stage-1 zero-slope balance
     #[serde(default)]
@@ -466,7 +443,6 @@ fn default_bias_filter() -> f64 {
 pub struct CvLimits {
     pub low_low: f64,
     pub low: f64,
-    pub target: f64,
     pub high: f64,
     pub high_high: f64,
 }
@@ -474,37 +450,27 @@ pub struct CvLimits {
 #[derive(Debug, Deserialize, Clone)]
 pub struct CvNodes {
     pub pv: String,
-    pub target: String,
     pub prediction: String,
     #[serde(default)]
     pub status: Option<String>,
-    // Included to match model.json structure
-    #[allow(dead_code)] // Reserved for future HMI/DCS integration
     pub limits: LimitNodes, 
 }
 
 // --- MV DEFINITIONS ---
-#[derive(Debug, Deserialize, Clone)]
+/// Steady-state MV optimization objective type (`MinCost` / `MinMove` / `Target`).
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(tag = "type")]
 pub enum MvOptimizationMode {
-    /// Traditional MV target tracking
-    Target {
-        #[allow(dead_code)]
-        value: f64,
-    },
-    /// Push MV toward upper operating limit
-    Maximize,
-    /// Push MV toward lower operating limit
-    Minimize,
+    /// Minimize linear steady-state economic cost (`lp_cost * u_ss`; `< 0` maximizes, `> 0` minimizes).
+    #[default]
+    MinCost,
+    /// Keep MV near current value unless needed to satisfy CV constraints (zero linear LP cost).
+    MinMove,
+    /// Track an explicit Ideal Resting Value (`target`, weighted by `target_weight`).
+    Target,
 }
 
-impl Default for MvOptimizationMode {
-    fn default() -> Self {
-        MvOptimizationMode::Target { value: 0.0 }
-    }
-}
-
-/// Directional MV Anti-Windup / Saturation Status (DMC3 / RMPCT / PACE standard).
+/// Directional MV Anti-Windup / Saturation Status.
 /// Allows clamping only the saturated direction while still permitting recovery moves in the opposite direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum MvWindupStatus {
@@ -612,15 +578,17 @@ pub struct MvLimits {
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct MvNodes {
-    pub pv: String,          // Actual process measurement (used for mv_pv_tol anti-windup check)
-    pub sp: String,          // Setpoint (where MPC writes in RCAS)
+    pub pv: String,          // Actual process measurement (DCS -> APC; used for mv_pv_tol anti-windup check)
+    pub sp: String,          // Live actual DCS setpoint feedback (DCS -> APC, e.g. PID RCAS_OUT / SP)
+    #[serde(default)]
+    pub sp_target: Option<String>, // APC requested setpoint target (APC -> DCS, e.g. PID RCAS_IN; falls back to `sp` if omitted)
     #[allow(dead_code)] // Reserved for valve saturation / windup monitoring
-    pub op: String,          // PID output to valve
-    pub mode: String,        // Actual PID mode (Generic: 0=Operator, 1=Auto, 2=Cascade, 3=RemoteCascade)
+    pub op: String,          // PID output to valve (DCS -> APC)
+    pub mode: String,        // Actual PID mode (DCS -> APC: 0=Operator, 1=Auto, 2=Cascade, 3=RemoteCascade)
     #[serde(default)]
-    pub why_off: Option<String>, // Per-MV availability diagnostic node
+    pub why_off: Option<String>, // Per-MV availability diagnostic node (APC -> DCS)
     #[serde(default)]
-    pub target: Option<String>, // Optional economic target node
+    pub target: Option<String>, // Optional economic target node (IRV)
     pub future_plan: String,
     pub limits: LimitNodes, 
 }
@@ -665,31 +633,13 @@ pub struct LimitNodes {
     pub ll: String,
 }
 
-// --- PHYSICS (MATRICES) ---
+// --- PHYSICS (NON-PARAMETRIC STEP RESPONSE MATRICES) ---
 #[derive(Debug, Deserialize, Clone)]
 pub struct Physics {
-    // Parametric model (FOPDT)
-    #[serde(default)]
-    pub gain: Vec<Vec<f64>>,
-    #[serde(default)]
-    pub tau: Vec<Vec<f64>>,
-    #[serde(default)]
-    pub dead_time: Vec<Vec<f64>>,
-    
-    // DV (Disturbance Variable) FOPDT parameters
-    #[serde(default)]
-    pub gain_dv: Vec<Vec<f64>>,
-    #[serde(default)]
-    pub tau_dv: Vec<Vec<f64>>,
-    #[serde(default)]
-    pub dead_time_dv: Vec<Vec<f64>>,
-    
-    // Non-parametric model (Step Response Coefficients)
-    // step_coefficients[cv_idx][mv_idx][time_step]
+    /// MV step-response coefficients: `step_coefficients[cv_idx][mv_idx][time_step]`
     #[serde(default)]
     pub step_coefficients: Vec<Vec<Vec<f64>>>,
-    
-    // dv_coefficients[cv_idx][dv_idx][time_step]
+    /// Optional DV step-response coefficients: `dv_coefficients[cv_idx][dv_idx][time_step]`
     #[serde(default)]
     pub dv_coefficients: Vec<Vec<Vec<f64>>>,
 }

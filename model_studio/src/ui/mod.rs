@@ -1,4 +1,5 @@
 pub mod cases_tab;
+pub mod convoluted_tab;
 pub mod datasets_tab;
 pub mod deploy_tab;
 pub mod help;

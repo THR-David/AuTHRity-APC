@@ -1,5 +1,5 @@
 // src/ui/matrix.rs
-// Master Model Matrix (SolidCraft Dark/Light Style):
+// Master Model Matrix:
 //   • Inputs (MVs + DVs) as Rows × Outputs (CVs) as Columns with inline Typical Move column
 //   • Shared symmetric ±Y scale per Output column & optional Typical Move scaling
 //   • Right-click context menu on every cell: Curve Workbench..., Lock/Unlock, Copy/Paste, Reset, Zero/Clear
@@ -7,12 +7,14 @@
 //   • Ramp badges & rate readout (EU/min) for Integrating CVs + Collapsible RGA Diagnostics
 
 use crate::icons::Icon;
-use crate::model::{apply_curve_ops, CurveOp, CurveOpStep, ModelKind, StudioModel};
+use crate::model::{apply_curve_ops, CurveOp, CurveOpStep, ModelKind, RgaPair2x2, StudioModel};
 use crate::project::{StudioController, StudioProject};
 use crate::sysid::fit_fopdt_to_step_curve;
 use crate::theme::ThemeTokens;
+use crate::ui::help::{card_help_button, HelpTopic};
 use crate::ui::{num_f64, num_usize};
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
+use egui_extras::{Column, TableBuilder};
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotBounds, PlotPoints};
 
 #[derive(Clone)]
@@ -34,6 +36,16 @@ pub struct MatrixTabState {
     // Sub-matrix RGA explorer selections (empty = all)
     pub rga_sel_cvs: Vec<bool>,
     pub rga_sel_mvs: Vec<bool>,
+    // Visual RGA Gain Matrix & Conditioning Sandbox state
+    pub rga_tolerance: f64,
+    pub rga_exclude_integrating: bool,
+    pub rga_sandbox_gains: Vec<Vec<f64>>,
+    pub rga_sandbox_ctrl_name: String,
+    pub rga_selected_pair: Option<(usize, usize, usize, usize)>, // (mv1, mv2, cv1, cv2)
+    pub rga_filter_cell: Option<(usize, usize)>,                 // (cv, mv)
+    pub rga_show_all_pairs: bool,
+    pub rga_show_nonsquare: bool,
+    pub rga_status_msg: String,
     // Controller-vs-Controller overlay & tuning diff
     pub compare_controller: Option<usize>,
     pub show_diff_drawer: bool,
@@ -52,6 +64,15 @@ impl Default for MatrixTabState {
             clipboard: None,
             rga_sel_cvs: Vec::new(),
             rga_sel_mvs: Vec::new(),
+            rga_tolerance: 7.0,
+            rga_exclude_integrating: true,
+            rga_sandbox_gains: Vec::new(),
+            rga_sandbox_ctrl_name: String::new(),
+            rga_selected_pair: None,
+            rga_filter_cell: None,
+            rga_show_all_pairs: false,
+            rga_show_nonsquare: false,
+            rga_status_msg: String::new(),
             compare_controller: None,
             show_diff_drawer: false,
         }
@@ -135,6 +156,15 @@ pub fn show(
                 ui.add_space(40.0);
             });
         });
+        return;
+    }
+
+    // Dedicated full-canvas Visual RGA & Gain-Conditioning Workbench when toggled ON
+    if state.show_diagnostics {
+        show_rga_workbench(ui, ctrl, state, tokens);
+        if state.show_properties {
+            show_properties_modal(ui.ctx(), ctrl, state, tokens);
+        }
         return;
     }
 
@@ -277,14 +307,14 @@ pub fn show(
             }
             ui.separator();
             ui.label(
-                RichText::new("Right-click any cell -> Curve Workbench")
+                RichText::new("Double-click or right-click any cell -> Curve Workbench")
                     .small()
                     .color(tokens.text_muted),
             );
         });
     });
 
-    ui.add_space(8.0);
+    ui.add_space(6.0);
 
     // Deferred context-menu actions so we never mutate `ctrl.master` mid-borrow
     enum CellAction {
@@ -299,21 +329,35 @@ pub fn show(
     }
     let mut pending_action: Option<CellAction> = None;
 
-    egui::ScrollArea::both().show(ui, |ui| {
-        let cell_w = 182.0_f32;
-        let cell_h = 92.0_f32;
+    // Dynamically size matrix cells to maximize graph real estate across the viewport
+    let vp_w = ui.available_width();
+    let vp_h = ui.available_height();
+    let grid_gap = 4.0_f32;
+    let left_overhead = 196.0 + ((n_cv + 2) as f32) * grid_gap;
+    let cell_w = if n_cv > 0 {
+        ((vp_w - left_overhead) / (n_cv as f32) - 6.0).clamp(164.0, 290.0)
+    } else {
+        200.0
+    };
+    let vert_overhead = 104.0 + (rows.len() as f32) * grid_gap;
+    let cell_h = if !rows.is_empty() {
+        ((vp_h - vert_overhead) / (rows.len() as f32) - 6.0).clamp(108.0, 185.0)
+    } else {
+        126.0
+    };
 
+    egui::ScrollArea::both().show(ui, |ui| {
         // --- 1. Master Step-Response Matrix (Inputs as Rows × Outputs as Columns) ---
         tokens.card_block(ui, |ui| {
             egui::Grid::new(("master_step_matrix_grid", state.hide_dvs, state.scale_by_typical_move))
-                .spacing([6.0, 6.0])
+                .spacing([grid_gap, grid_gap])
                 .show(ui, |ui| {
                     // Header row
                     ui.label(RichText::new("Input \\ Output").small().strong().color(tokens.text_muted));
                     ui.label(RichText::new("Typical\nMove").small().strong().color(tokens.warn));
                     for (cv_i, cv) in ctrl.master.cvs.iter().enumerate() {
                         let col_resp = ui.vertical(|ui| {
-                            ui.set_width(cell_w + 14.0);
+                            ui.set_width(cell_w + 4.0);
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(&cv.name).strong().color(tokens.text_primary));
                                 if cv.is_integrating {
@@ -409,6 +453,7 @@ pub fn show(
                             let has_base = !meta.base_curve.is_empty();
                             let has_clipboard = state.clipboard.is_some();
 
+                            let mut cell_hover_opt: Option<String> = None;
                             let cell_frame_resp = if is_empty_cell {
                                 let fill = if is_selected {
                                     tokens.active_bg
@@ -426,9 +471,9 @@ pub fn show(
                                     .fill(fill)
                                     .stroke(Stroke::new(1.0, border))
                                     .corner_radius(CornerRadius::same(tokens.radius_sm))
-                                    .inner_margin(egui::Margin::symmetric(6, 5))
+                                    .inner_margin(egui::Margin::same(2))
                                     .show(ui, |ui| {
-                                        ui.set_min_size(egui::vec2(cell_w, cell_h + 22.0));
+                                        ui.set_min_size(egui::vec2(cell_w, cell_h));
                                         ui.centered_and_justified(|ui| {
                                             let lbl = if is_locked { "— [LOCK]" } else { "—" };
                                             let btn = ui
@@ -439,7 +484,7 @@ pub fn show(
                                                     .frame(false),
                                                 )
                                                 .on_hover_text(format!(
-                                                    "No relationship ({} <- {})\nRight-click for Curve Workbench / Paste / Lock",
+                                                    "No relationship ({} <- {})\nDouble-click or right-click for Curve Workbench / Paste / Lock",
                                                     ctrl.master.cvs[cv_i].name, r.name
                                                 ));
                                             if btn.clicked() {
@@ -473,206 +518,267 @@ pub fn show(
                                     tokens.border_subtle
                                 };
 
-                                egui::Frame::new()
+                                let val_lbl = if is_int {
+                                    format!("{:+.4}/m", ramp_rate)
+                                } else if state.scale_by_typical_move {
+                                    format!("{:+.3}", ss_val)
+                                } else {
+                                    format!("K={:+.3}", ss_val)
+                                };
+                                let ops_summary = if active_ops_count > 0 {
+                                    let list: Vec<String> = meta
+                                        .ops
+                                        .iter()
+                                        .filter(|s| s.enabled)
+                                        .map(|s| s.op.short_label())
+                                        .collect();
+                                    format!("\nOps: {}", list.join(" -> "))
+                                } else {
+                                    String::new()
+                                };
+                                let ref_curve_opt = ref_model.as_ref().and_then(|rm| {
+                                    rm.lookup_resampled_curve_by_name(
+                                        &ctrl.master.cvs[cv_i].name,
+                                        &r.name,
+                                        r.is_dv,
+                                        ts,
+                                        p_horizon,
+                                    )
+                                });
+                                let ref_delta_note = ref_curve_opt.as_ref().map(|(rc, rint)| {
+                                    let rk = StudioModel::steady_or_ramp_gain(rc, ts, *rint);
+                                    let ak = StudioModel::steady_or_ramp_gain(curve, ts, is_int);
+                                    (rk, ak - rk)
+                                });
+                                let ref_hover_extra = match (&ref_model, ref_delta_note) {
+                                    (Some(rm), Some((rk, dk))) => format!(
+                                        "\nRef ({}) K = {:+.4}  (dK = {:+.4})",
+                                        rm.name, rk, dk
+                                    ),
+                                    _ => String::new(),
+                                };
+                                let cell_hover = if is_int {
+                                    format!(
+                                        "{} <- {} [RAMP]\nSource: {}\nUnit ramp rate = {:+.5} {}/min{}{}\nDouble-click or right-click for Curve Workbench",
+                                        ctrl.master.cvs[cv_i].name,
+                                        r.name,
+                                        prov,
+                                        curve_tail_ramp_rate_per_min(curve, ts),
+                                        ctrl.master.cvs[cv_i].units,
+                                        ops_summary,
+                                        ref_hover_extra
+                                    )
+                                } else {
+                                    format!(
+                                        "{} <- {}\nSource: {}\nUnit gain K = {:+.4}{}{}\nDouble-click or right-click for Curve Workbench",
+                                        ctrl.master.cvs[cv_i].name,
+                                        r.name,
+                                        prov,
+                                        curve.last().copied().unwrap_or(0.0),
+                                        ops_summary,
+                                        ref_hover_extra
+                                    )
+                                };
+
+                                let y_lim = if state.shared_column_y {
+                                    col_y_max[cv_i]
+                                } else {
+                                    (peak_abs * mult * 1.15).max(1e-4)
+                                };
+                                let pts: PlotPoints = curve
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(t, &v)| [(((t + 1) as f64) * ts) / 60.0, v * mult])
+                                    .collect();
+                                let ref_overlay_pts: Option<PlotPoints> = ref_curve_opt.map(|(rc, _)| {
+                                    rc.iter()
+                                        .enumerate()
+                                        .map(|(t, &v)| [(((t + 1) as f64) * ts) / 60.0, v * mult])
+                                        .collect()
+                                });
+
+                                let frame_resp = egui::Frame::new()
                                     .fill(tokens.card_header_bg)
                                     .stroke(Stroke::new(if is_selected { 1.5 } else { 1.0 }, border_col))
                                     .corner_radius(CornerRadius::same(tokens.radius_sm))
-                                    .inner_margin(egui::Margin::symmetric(6, 5))
+                                    .inner_margin(egui::Margin::same(2))
                                     .show(ui, |ui| {
-                                        ui.set_width(cell_w);
-                                        ui.vertical(|ui| {
-                                            ui.horizontal(|ui| {
-                                                let val_lbl = if is_int {
-                                                    format!("{:+.4}/m", ramp_rate)
-                                                } else if state.scale_by_typical_move {
-                                                    format!("{:+.3}", ss_val)
-                                                } else {
-                                                    format!("K={:+.3}", ss_val)
-                                                };
-                                                let ops_summary = if active_ops_count > 0 {
-                                                    let list: Vec<String> = meta
-                                                        .ops
-                                                        .iter()
-                                                        .filter(|s| s.enabled)
-                                                        .map(|s| s.op.short_label())
-                                                        .collect();
-                                                    format!("\nOps: {}", list.join(" -> "))
-                                                } else {
-                                                    String::new()
-                                                };
-                                                let ref_curve_opt = ref_model.as_ref().and_then(|rm| {
-                                                    rm.lookup_resampled_curve_by_name(
-                                                        &ctrl.master.cvs[cv_i].name,
-                                                        &r.name,
-                                                        r.is_dv,
-                                                        ts,
-                                                        p_horizon,
-                                                    )
-                                                });
-                                                let ref_delta_note = ref_curve_opt.as_ref().map(|(rc, rint)| {
-                                                    let rk = StudioModel::steady_or_ramp_gain(rc, ts, *rint);
-                                                    let ak = StudioModel::steady_or_ramp_gain(curve, ts, is_int);
-                                                    (rk, ak - rk)
-                                                });
-                                                let ref_hover_extra = match (&ref_model, ref_delta_note) {
-                                                    (Some(rm), Some((rk, dk))) => format!(
-                                                        "\nRef ({}) K = {:+.4}  (dK = {:+.4})",
-                                                        rm.name, rk, dk
-                                                    ),
-                                                    _ => String::new(),
-                                                };
-                                                let hover = if is_int {
-                                                    format!(
-                                                        "{} <- {} [RAMP]\nSource: {}\nUnit ramp rate = {:+.5} {}/min{}{}\nRight-click for Curve Workbench",
-                                                        ctrl.master.cvs[cv_i].name,
-                                                        r.name,
-                                                        prov,
-                                                        curve_tail_ramp_rate_per_min(curve, ts),
-                                                        ctrl.master.cvs[cv_i].units,
-                                                        ops_summary,
-                                                        ref_hover_extra
-                                                    )
-                                                } else {
-                                                    format!(
-                                                        "{} <- {}\nSource: {}\nUnit gain K = {:+.4}{}{}\nRight-click for Curve Workbench",
-                                                        ctrl.master.cvs[cv_i].name,
-                                                        r.name,
-                                                        prov,
-                                                        curve.last().copied().unwrap_or(0.0),
-                                                        ops_summary,
-                                                        ref_hover_extra
-                                                    )
-                                                };
-                                                ui.label(RichText::new(val_lbl).small().strong().color(line_col))
-                                                    .on_hover_text(hover);
-                                                if let Some((_, dk)) = ref_delta_note {
-                                                    if dk.abs() > 1e-4 {
-                                                        ui.label(
-                                                            RichText::new(format!("d{:+.2}", dk * mult))
-                                                                .size(9.5)
-                                                                .strong()
-                                                                .color(tokens.warn),
-                                                        );
-                                                    }
-                                                }
-
-                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    if ui
-                                                        .small_button("Ops")
-                                                        .on_hover_text("Open non-destructive Curve Workbench")
-                                                        .clicked()
-                                                    {
-                                                        pending_action = Some(CellAction::OpenWorkbench(cv_i, r.idx, r.is_dv));
-                                                    }
-                                                    if active_ops_count > 0 {
-                                                        ui.label(
-                                                            RichText::new(format!("fx{}", active_ops_count))
-                                                                .size(9.5)
-                                                                .strong()
-                                                                .color(tokens.teal),
-                                                        );
-                                                    }
-                                                    if is_locked {
-                                                        ui.label(
-                                                            RichText::new("LOCK")
-                                                                .size(9.0)
-                                                                .strong()
-                                                                .color(tokens.warn),
-                                                        );
-                                                    }
-                                                });
-                                            });
-
-                                            let y_lim = if state.shared_column_y {
-                                                col_y_max[cv_i]
-                                            } else {
-                                                (peak_abs * mult * 1.15).max(1e-4)
-                                            };
-                                            let pts: PlotPoints = curve
-                                                .iter()
-                                                .enumerate()
-                                                .map(|(t, &v)| [(((t + 1) as f64) * ts) / 60.0, v * mult])
-                                                .collect();
-
-                                            let ref_overlay_pts: Option<PlotPoints> =
-                                                ref_model.as_ref().and_then(|rm| {
-                                                    rm.lookup_resampled_curve_by_name(
-                                                        &ctrl.master.cvs[cv_i].name,
-                                                        &r.name,
-                                                        r.is_dv,
-                                                        ts,
-                                                        p_horizon,
-                                                    )
-                                                    .map(|(rc, _)| {
-                                                        rc.iter()
-                                                            .enumerate()
-                                                            .map(|(t, &v)| {
-                                                                [(((t + 1) as f64) * ts) / 60.0, v * mult]
-                                                            })
-                                                            .collect()
-                                                    })
-                                                });
-
-                                            let plot_resp = crate::ui::configure_plot(
-                                                Plot::new(("cell_plot", r.is_dv, cv_i, r.idx))
-                                                    .height(cell_h)
-                                                    .width(cell_w - 4.0)
-                                                    .set_margin_fraction(egui::vec2(0.0, 0.0))
-                                                    .show_axes([false, true]),
-                                                false,
-                                            )
-                                            .show(ui, |plot_ui| {
-                                                plot_ui.hline(
-                                                    HLine::new(0.0)
-                                                        .color(tokens.border_strong.gamma_multiply(0.6))
-                                                        .style(LineStyle::dotted_dense())
-                                                        .width(1.0),
+                                        let plot_resp = crate::ui::configure_plot(
+                                            Plot::new(("cell_plot", r.is_dv, cv_i, r.idx))
+                                                .height(cell_h)
+                                                .width(cell_w)
+                                                .set_margin_fraction(egui::vec2(0.0, 0.0))
+                                                .show_grid(false)
+                                                .show_axes([false, false]),
+                                            false,
+                                        )
+                                        .show(ui, |plot_ui| {
+                                            let t_span = t_max_min.max(1.0);
+                                            let grid_col = tokens.border_subtle.gamma_multiply(0.55);
+                                            for frac in [0.25_f64, 0.50, 0.75] {
+                                                plot_ui.vline(
+                                                    egui_plot::VLine::new(t_span * frac)
+                                                        .color(grid_col)
+                                                        .width(0.8),
                                                 );
-                                                if let Some(rpts) = ref_overlay_pts {
-                                                    plot_ui.line(
-                                                        Line::new(rpts)
-                                                            .color(tokens.warn.gamma_multiply(0.85))
-                                                            .style(LineStyle::dashed_dense())
-                                                            .width(1.5)
-                                                            .name("Reference"),
-                                                    );
-                                                }
-                                                plot_ui.line(
-                                                    Line::new(pts)
-                                                        .color(line_col)
-                                                        .width(2.0)
-                                                        .name(format!("{}<-{}", ctrl.master.cvs[cv_i].name, r.name)),
-                                                );
-                                                plot_ui.set_plot_bounds(PlotBounds::from_min_max(
-                                                    [0.0, -y_lim],
-                                                    [t_max_min.max(1.0), y_lim],
-                                                ));
-                                            });
-
-                                            // Draw a crisp ramp corner triangle in bottom-right of integrating cells (DMC3-style cue)
-                                            if is_int {
-                                                let rect = plot_resp.response.rect;
-                                                let tri = vec![
-                                                    egui::pos2(rect.right() - 12.0, rect.bottom() - 2.0),
-                                                    egui::pos2(rect.right() - 2.0, rect.bottom() - 2.0),
-                                                    egui::pos2(rect.right() - 2.0, rect.bottom() - 12.0),
-                                                ];
-                                                ui.painter().add(egui::Shape::convex_polygon(
-                                                    tri,
-                                                    tokens.warn.gamma_multiply(0.85),
-                                                    Stroke::NONE,
-                                                ));
                                             }
+                                            for y_frac in [-0.5_f64, 0.5] {
+                                                plot_ui.hline(
+                                                    HLine::new(y_lim * y_frac)
+                                                        .color(grid_col)
+                                                        .width(0.8),
+                                                );
+                                            }
+                                            plot_ui.hline(
+                                                HLine::new(0.0)
+                                                    .color(tokens.border_strong.gamma_multiply(0.65))
+                                                    .style(LineStyle::dotted_dense())
+                                                    .width(1.0),
+                                            );
+                                            if let Some(rpts) = ref_overlay_pts {
+                                                plot_ui.line(
+                                                    Line::new(rpts)
+                                                        .color(tokens.warn.gamma_multiply(0.85))
+                                                        .style(LineStyle::dashed_dense())
+                                                        .width(1.5)
+                                                        .name("Reference"),
+                                                );
+                                            }
+                                            plot_ui.line(
+                                                Line::new(pts)
+                                                    .color(line_col)
+                                                    .width(2.0)
+                                                    .name(format!("{}<-{}", ctrl.master.cvs[cv_i].name, r.name)),
+                                            );
+                                            plot_ui.set_plot_bounds(PlotBounds::from_min_max(
+                                                [0.0, -y_lim],
+                                                [t_span, y_lim],
+                                            ));
                                         });
-                                    })
+
+                                        // Paint in-plot Y-axis bounds (left edge) and gain + status badges (top-right)
+                                        let pf = *plot_resp.transform.frame();
+                                        let painter = ui.painter().with_clip_rect(pf);
+                                        let pill_bg = Color32::from_rgba_unmultiplied(
+                                            tokens.card_bg.r(),
+                                            tokens.card_bg.g(),
+                                            tokens.card_bg.b(),
+                                            210,
+                                        );
+                                        let axis_bg = Color32::from_rgba_unmultiplied(
+                                            tokens.card_bg.r(),
+                                            tokens.card_bg.g(),
+                                            tokens.card_bg.b(),
+                                            165,
+                                        );
+
+                                        let fmt_y_bound = |v: f64| -> String {
+                                            let av = v.abs();
+                                            let s = if av >= 100.0 {
+                                                format!("{:.0}", v)
+                                            } else if av >= 10.0 {
+                                                format!("{:.1}", v)
+                                            } else if av >= 0.1 {
+                                                format!("{:.2}", v)
+                                            } else {
+                                                format!("{:.3}", v)
+                                            };
+                                            if s.contains('.') {
+                                                s.trim_end_matches('0').trim_end_matches('.').to_string()
+                                            } else {
+                                                s
+                                            }
+                                        };
+                                        let axis_font = egui::FontId::monospace(9.0);
+                                        let axis_col = tokens.text_muted;
+
+                                        // +Y bound (top-left)
+                                        let top_y_g = painter.layout_no_wrap(fmt_y_bound(y_lim), axis_font.clone(), axis_col);
+                                        let top_y_pos = egui::pos2(pf.left() + 4.0, pf.top() + 2.0);
+                                        painter.rect_filled(
+                                            egui::Rect::from_min_size(top_y_pos - egui::vec2(2.0, 0.5), top_y_g.size() + egui::vec2(4.0, 1.0)),
+                                            CornerRadius::same(2),
+                                            axis_bg,
+                                        );
+                                        painter.galley(top_y_pos, top_y_g, axis_col);
+
+                                        // 0 reference (mid-left, tucked neatly above zero line)
+                                        let zero_g = painter.layout_no_wrap("0".to_string(), axis_font.clone(), axis_col.gamma_multiply(0.8));
+                                        let zero_pos = egui::pos2(pf.left() + 4.0, pf.center().y - zero_g.size().y - 1.0);
+                                        painter.galley(zero_pos, zero_g, axis_col.gamma_multiply(0.8));
+
+                                        // -Y bound (bottom-left)
+                                        let bot_y_g = painter.layout_no_wrap(fmt_y_bound(-y_lim), axis_font, axis_col);
+                                        let bot_y_pos = egui::pos2(pf.left() + 4.0, pf.bottom() - bot_y_g.size().y - 2.0);
+                                        painter.rect_filled(
+                                            egui::Rect::from_min_size(bot_y_pos - egui::vec2(2.0, 0.5), bot_y_g.size() + egui::vec2(4.0, 1.0)),
+                                            CornerRadius::same(2),
+                                            axis_bg,
+                                        );
+                                        painter.galley(bot_y_pos, bot_y_g, axis_col);
+
+                                        // Gain readout (top-right) + optional compact status badges (LOCK / fxN / ref dK)
+                                        let mut right_cursor = pf.right() - 5.0;
+                                        let gain_galley = painter.layout_no_wrap(val_lbl, crate::theme::bold_font(10.5), line_col);
+                                        let gain_pos = egui::pos2(right_cursor - gain_galley.size().x, pf.top() + 3.0);
+                                        let gain_bg = egui::Rect::from_min_size(
+                                            gain_pos - egui::vec2(3.0, 1.0),
+                                            gain_galley.size() + egui::vec2(6.0, 2.0),
+                                        );
+                                        painter.rect_filled(gain_bg, CornerRadius::same(3), pill_bg);
+                                        painter.galley(gain_pos, gain_galley, line_col);
+                                        right_cursor = gain_bg.left() - 3.0;
+
+                                        let mut draw_right_badge = |txt: String, col: Color32| {
+                                            let g = painter.layout_no_wrap(txt, crate::theme::bold_font(9.5), col);
+                                            let pos = egui::pos2(right_cursor - g.size().x, pf.top() + 3.5);
+                                            let bg = egui::Rect::from_min_size(
+                                                pos - egui::vec2(3.0, 1.0),
+                                                g.size() + egui::vec2(6.0, 2.0),
+                                            );
+                                            painter.rect_filled(bg, CornerRadius::same(3), pill_bg);
+                                            painter.galley(pos, g, col);
+                                            right_cursor = bg.left() - 3.0;
+                                        };
+                                        if is_locked {
+                                            draw_right_badge("LOCK".to_string(), tokens.warn);
+                                        }
+                                        if active_ops_count > 0 {
+                                            draw_right_badge(format!("fx{}", active_ops_count), tokens.teal);
+                                        }
+                                        if let Some((_, dk)) = ref_delta_note {
+                                            if dk.abs() > 1e-4 {
+                                                draw_right_badge(format!("d{:+.2}", dk * mult), tokens.warn);
+                                            }
+                                        }
+
+                                        // Draw a crisp ramp corner triangle in bottom-right of integrating cells
+                                        if is_int {
+                                            let tri = vec![
+                                                egui::pos2(pf.right() - 12.0, pf.bottom() - 2.0),
+                                                egui::pos2(pf.right() - 2.0, pf.bottom() - 2.0),
+                                                egui::pos2(pf.right() - 2.0, pf.bottom() - 12.0),
+                                            ];
+                                            painter.add(egui::Shape::convex_polygon(
+                                                tri,
+                                                tokens.warn.gamma_multiply(0.85),
+                                                Stroke::NONE,
+                                            ));
+                                        }
+                                    });
+                                cell_hover_opt = Some(cell_hover);
+                                frame_resp
                             };
 
-                            // Attach right-click context menu to the entire cell rect!
-                            let cell_interact = ui.interact(
+                            // Attach right-click context menu & hover tooltip to the entire cell rect!
+                            let mut cell_interact = ui.interact(
                                 cell_frame_resp.response.rect,
                                 ui.id().with(("master_cell_ctx", r.is_dv, cv_i, r.idx)),
                                 egui::Sense::click(),
                             );
+                            if let Some(hover) = cell_hover_opt {
+                                cell_interact = cell_interact.on_hover_text(hover);
+                            }
                             if cell_interact.clicked() {
                                 state.selected_cell = Some((cv_i, r.idx, r.is_dv));
                             }
@@ -724,276 +830,52 @@ pub fn show(
                 });
         });
 
-        // --- 2. Collapsible Build Diagnostics: Scaled Non-Square RGA & Sub-Matrix Collinearity Explorer ---
-        ui.add_space(10.0);
+        // --- 2. Compact 1-Line RGA Health Bar (opens full Visual RGA & Gain-Conditioning Workbench) ---
+        ui.add_space(6.0);
+        let live_gains = ctrl.master.current_mv_gain_matrix();
+        let sweep = ctrl
+            .master
+            .sweep_all_2x2_rga(&live_gains, state.rga_tolerance, state.rga_exclude_integrating);
         let full_rga = ctrl.master.analyze_full_rga();
-        tokens.card_block(ui, |ui| {
+        tokens.subcard_block(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                let arrow = if state.show_diagnostics { "v" } else { ">" };
-                if ui
-                    .button(
-                        RichText::new(format!(
-                            "{} Build Diagnostics: Scaled Non-Square RGA & Collinearity Explorer",
-                            arrow
-                        ))
-                        .strong()
-                        .color(tokens.warn),
-                    )
-                    .clicked()
-                {
-                    state.show_diagnostics = !state.show_diagnostics;
-                }
+                tokens.section_micro_label(ui, "RGA Health", tokens.warn);
+                let v_col = if sweep.violation_count == 0 { tokens.ok } else { tokens.danger };
+                tokens.kpi_pill(
+                    ui,
+                    &format!("2×2 > {:.0}", state.rga_tolerance),
+                    &sweep.violation_count.to_string(),
+                    v_col,
+                );
+                let rga_col = if sweep.max_abs_rga <= 3.0 {
+                    tokens.ok
+                } else if sweep.max_abs_rga <= state.rga_tolerance {
+                    tokens.warn
+                } else {
+                    tokens.danger
+                };
+                tokens.kpi_pill(ui, "MAX |RGA|", &format!("{:.2}", sweep.max_abs_rga), rga_col);
                 if let Some(full) = &full_rga {
-                    let cond_color = if full.cond_scaled < 10.0 {
+                    let cond_col = if full.cond_scaled < 10.0 {
                         tokens.ok
                     } else if full.cond_scaled < 25.0 {
                         tokens.warn
                     } else {
                         tokens.danger
                     };
-                    let rga_color = if full.max_abs_rga < 3.0 {
-                        tokens.ok
-                    } else if full.max_abs_rga < 8.0 {
-                        tokens.warn
-                    } else {
-                        tokens.danger
-                    };
                     let cond_lbl = if full.cond_scaled.is_finite() {
-                        format!("{:.2}", full.cond_scaled)
+                        format!("{:.1}", full.cond_scaled)
                     } else {
                         "INF".to_string()
                     };
-                    tokens.kpi_pill(ui, "SCALED κ(Gs)", &cond_lbl, cond_color);
-                    tokens.kpi_pill(ui, "MAX |RGA|", &format!("{:.2}", full.max_abs_rga), rga_color);
+                    tokens.kpi_pill(ui, "SCALED κ(Gs)", &cond_lbl, cond_col);
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if tokens.accent_button(ui, "Open RGA Gain Matrix ->", tokens.warn).clicked() {
+                        state.show_diagnostics = true;
+                    }
+                });
             });
-
-            if state.show_diagnostics {
-                ui.add_space(6.0);
-                // Auto-detected hot 2×2 collinearity blocks
-                let hot_blocks = ctrl.master.worst_collinear_2x2_blocks(6);
-                if !hot_blocks.is_empty() {
-                    ui.label(
-                        RichText::new("HIGH-COLLINEARITY 2×2 SUB-MATRICES (CLICK TO INSPECT)")
-                            .size(10.5)
-                            .strong()
-                            .color(tokens.warn),
-                    );
-                    ui.add_space(3.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for &(c1, c2, m1, m2, cond, max_rga) in &hot_blocks {
-                            let badge_col = if max_rga >= 5.0 || cond >= 20.0 {
-                                tokens.danger
-                            } else {
-                                tokens.warn
-                            };
-                            let lbl = format!(
-                                "{{{}, {}}} × {{{}, {}}}  |  |RGA|={:.2}  κ={:.1}",
-                                ctrl.master.cvs[c1].name,
-                                ctrl.master.cvs[c2].name,
-                                ctrl.master.mvs[m1].name,
-                                ctrl.master.mvs[m2].name,
-                                max_rga,
-                                cond
-                            );
-                            if ui
-                                .button(RichText::new(lbl).size(11.0).color(badge_col))
-                                .on_hover_text("Select this 2×2 block in the Sub-Matrix RGA Explorer below")
-                                .clicked()
-                            {
-                                state.rga_sel_cvs.fill(false);
-                                state.rga_sel_mvs.fill(false);
-                                state.rga_sel_cvs[c1] = true;
-                                state.rga_sel_cvs[c2] = true;
-                                state.rga_sel_mvs[m1] = true;
-                                state.rga_sel_mvs[m2] = true;
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
-                }
-
-                // Sub-matrix selector checkboxes
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Sub-Matrix Selection:").small().strong().color(tokens.text_secondary));
-                    if ui.small_button("All").clicked() {
-                        state.rga_sel_cvs.fill(true);
-                        state.rga_sel_mvs.fill(true);
-                    }
-                    if ui
-                        .small_button("Active Ranked CVs")
-                        .on_hover_text("Select all CVs that have at least one active High/Low priority rank")
-                        .clicked()
-                    {
-                        for (i, cv) in ctrl.master.cvs.iter().enumerate() {
-                            state.rga_sel_cvs[i] =
-                                authrity_apc_engine::steady_state::is_limit_active(cv.rank, cv.ece_high)
-                                    || authrity_apc_engine::steady_state::is_limit_active(cv.rank_low, cv.ece_low);
-                        }
-                        state.rga_sel_mvs.fill(true);
-                    }
-                    if ui.small_button("Clear").clicked() {
-                        state.rga_sel_cvs.fill(false);
-                        state.rga_sel_mvs.fill(false);
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("CVs:").small().strong().color(tokens.ok));
-                    for (i, cv) in ctrl.master.cvs.iter().enumerate() {
-                        ui.checkbox(&mut state.rga_sel_cvs[i], &cv.name);
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("MVs:").small().strong().color(tokens.info));
-                    for (j, mv) in ctrl.master.mvs.iter().enumerate() {
-                        ui.checkbox(&mut state.rga_sel_mvs[j], &mv.name);
-                    }
-                });
-
-                let sel_cvs: Vec<usize> = state
-                    .rga_sel_cvs
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, &on)| on.then_some(i))
-                    .collect();
-                let sel_mvs: Vec<usize> = state
-                    .rga_sel_mvs
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(j, &on)| on.then_some(j))
-                    .collect();
-
-                ui.add_space(6.0);
-                if let Some(sub) = ctrl.master.analyze_rga_submatrix(&sel_cvs, &sel_mvs) {
-                    let mode_tag = if sub.is_square {
-                        format!("Square {}×{} RGA = Gs ∘ (Gs⁻¹)ᵀ", sub.cv_indices.len(), sub.mv_indices.len())
-                    } else {
-                        format!(
-                            "Non-Square {}×{} RGA = Gs ∘ (Gs⁺)ᵀ (Scaled by MV TypicalMove / CV Span)",
-                            sub.cv_indices.len(),
-                            sub.mv_indices.len()
-                        )
-                    };
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(mode_tag).small().strong().color(tokens.text_secondary));
-                        let sv_str: Vec<String> = sub
-                            .singular_values
-                            .iter()
-                            .map(|s| format!("{:.3}", s))
-                            .collect();
-                        ui.label(
-                            RichText::new(format!(
-                                "  |  Scaled κ={:.2}  (Raw κ={:.1})  |  RGA#={:.2}  |  σ = [{}]",
-                                sub.cond_scaled.min(9999.0),
-                                sub.cond_raw.min(9999.0),
-                                sub.rga_number,
-                                sv_str.join(", ")
-                            ))
-                            .small()
-                            .monospace()
-                            .color(tokens.text_muted),
-                        );
-                    });
-
-                    // Engineering verdict
-                    let (verdict, v_col) = if !sub.cond_scaled.is_finite() || sub.max_abs_rga > 10.0 || sub.cond_scaled > 30.0 {
-                        (
-                            "SEVERE COLLINEARITY / ILL-CONDITIONED — high sensitivity to small gain errors; inspect gain ratios or decouple via Curve Workbench.",
-                            tokens.danger,
-                        )
-                    } else if sub.max_abs_rga > 4.0 || sub.cond_scaled > 12.0 {
-                        (
-                            "MODERATE INTERACTION — check gain signs & relative magnitudes before tightening CV ranks.",
-                            tokens.warn,
-                        )
-                    } else {
-                        (
-                            "WELL-CONDITIONED — healthy multivariable decoupling across selected CVs and MVs.",
-                            tokens.ok,
-                        )
-                    };
-                    ui.label(RichText::new(verdict).small().strong().color(v_col));
-                    ui.add_space(4.0);
-
-                    egui::Grid::new("rga_grid")
-                        .striped(true)
-                        .spacing([14.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.label("");
-                            for &mj in &sub.mv_indices {
-                                ui.label(RichText::new(&ctrl.master.mvs[mj].name).strong().color(tokens.info));
-                            }
-                            ui.label(RichText::new("Row Sum").small().strong().color(tokens.text_muted));
-                            ui.end_row();
-
-                            for (ri, &ci) in sub.cv_indices.iter().enumerate() {
-                                let cv = &ctrl.master.cvs[ci];
-                                let lbl = if cv.is_integrating {
-                                    format!("{} [RAMP]", cv.name)
-                                } else {
-                                    cv.name.clone()
-                                };
-                                ui.label(RichText::new(lbl).strong().color(tokens.text_primary));
-                                let mut row_sum = 0.0;
-                                for cj in 0..sub.mv_indices.len() {
-                                    let v = sub.rga[(ri, cj)];
-                                    row_sum += v;
-                                    let col = if v < -0.05 || v.abs() > 5.0 {
-                                        tokens.danger
-                                    } else if (v - 1.0).abs() < 0.3 {
-                                        tokens.ok
-                                    } else {
-                                        tokens.text_secondary
-                                    };
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{:+.3}  (Gs={:+.2})",
-                                            v,
-                                            sub.g_scaled[(ri, cj)]
-                                        ))
-                                        .monospace()
-                                        .size(11.5)
-                                        .color(col),
-                                    )
-                                    .on_hover_text(format!(
-                                        "Raw Gain G = {:+.4}\nScaled Gain Gs = {:+.4}\nRGA λ = {:+.4}",
-                                        sub.g_raw[(ri, cj)],
-                                        sub.g_scaled[(ri, cj)],
-                                        v
-                                    ));
-                                }
-                                ui.label(
-                                    RichText::new(format!("{:.3}", row_sum))
-                                        .small()
-                                        .monospace()
-                                        .color(tokens.text_muted),
-                                );
-                                ui.end_row();
-                            }
-
-                            ui.label(RichText::new("Col Sum").small().strong().color(tokens.text_muted));
-                            for cj in 0..sub.mv_indices.len() {
-                                let col_sum: f64 = (0..sub.cv_indices.len())
-                                    .map(|ri| sub.rga[(ri, cj)])
-                                    .sum();
-                                ui.label(
-                                    RichText::new(format!("{:.3}", col_sum))
-                                        .small()
-                                        .monospace()
-                                        .color(tokens.text_muted),
-                                );
-                            }
-                            ui.label("");
-                            ui.end_row();
-                        });
-                } else {
-                    ui.label(
-                        RichText::new("Select at least 1 CV and 1 MV above to compute Scaled RGA.")
-                            .small()
-                            .color(tokens.text_muted),
-                    );
-                }
-            }
         });
 
         // --- 3. Controller-vs-Controller Diff Drawer (when a reference sibling is selected) ---
@@ -1872,4 +1754,809 @@ fn show_curve_workbench_modal(
         ctrl.master.recompute_cell_curve(cv_i, in_j, is_dv);
     }
     state.workbench_open = open;
+}
+
+// =========================================================================
+// VISUAL RGA GAIN MATRIX & CONDITIONING WORKBENCH
+// =========================================================================
+fn show_rga_workbench(
+    ui: &mut egui::Ui,
+    ctrl: &mut StudioController,
+    state: &mut MatrixTabState,
+    tokens: &ThemeTokens,
+) {
+    let n_cv = ctrl.master.cvs.len();
+    let n_mv = ctrl.master.mvs.len();
+    let master_gains = ctrl.master.current_mv_gain_matrix();
+
+    // Auto-sync sandbox gains when switching controllers or dimensions change
+    let dims_match = state.rga_sandbox_gains.len() == n_cv
+        && state.rga_sandbox_gains.iter().all(|r| r.len() == n_mv);
+    if !dims_match || state.rga_sandbox_ctrl_name != ctrl.master.name {
+        state.rga_sandbox_gains = master_gains.clone();
+        state.rga_sandbox_ctrl_name = ctrl.master.name.clone();
+        state.rga_selected_pair = None;
+        state.rga_filter_cell = None;
+        state.rga_status_msg.clear();
+    }
+
+    // Count tweaked cells vs Master Model
+    let mut tweaked_count = 0usize;
+    for ci in 0..n_cv {
+        for mj in 0..n_mv {
+            let orig = master_gains[ci][mj];
+            let sb = state.rga_sandbox_gains[ci][mj];
+            if (sb - orig).abs() > 1e-6 * orig.abs().max(1.0) {
+                tweaked_count += 1;
+            }
+        }
+    }
+
+    let sweep = ctrl.master.sweep_all_2x2_rga(
+        &state.rga_sandbox_gains,
+        state.rga_tolerance,
+        state.rga_exclude_integrating,
+    );
+    let full_rga = ctrl.master.analyze_full_rga();
+
+    // Auto-pick worst pair if current selection is invalid or unset
+    if let Some((m1, m2, c1, c2)) = state.rga_selected_pair {
+        if m1 >= n_mv || m2 >= n_mv || c1 >= n_cv || c2 >= n_cv {
+            state.rga_selected_pair = None;
+        }
+    }
+    if state.rga_selected_pair.is_none() {
+        if let Some(first) = sweep.pairs.first() {
+            state.rga_selected_pair = Some((first.mv1, first.mv2, first.cv1, first.cv2));
+        }
+    }
+
+    // --- 1. Top Control & KPI Bar ---
+    tokens.subcard_block(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("<- Step Matrix").clicked() {
+                state.show_diagnostics = false;
+            }
+            ui.separator();
+            tokens.section_micro_label(ui, "RGA Gain Matrix & Conditioning", tokens.warn);
+
+            ui.label(RichText::new("RGA Tolerance:").small().strong().color(tokens.text_secondary));
+            num_f64(ui, &mut state.rga_tolerance)
+                .width(52.0)
+                .range(1.0..=1000.0)
+                .decimals(1)
+                .show()
+                .on_hover_text("Highlight every 2×2 sub-matrix with |RGA| > Tolerance");
+
+            ui.checkbox(&mut state.rga_exclude_integrating, "Exclude Ramp CVs")
+                .on_hover_text("Exclude integrating level CVs from steady-state 2×2 quality RGA sweep");
+
+            ui.separator();
+            let v_col = if sweep.violation_count == 0 { tokens.ok } else { tokens.danger };
+            tokens.kpi_pill(
+                ui,
+                &format!("VIOLATIONS (>{:.0})", state.rga_tolerance),
+                &sweep.violation_count.to_string(),
+                v_col,
+            );
+            let max_col = if sweep.max_abs_rga <= 3.0 {
+                tokens.ok
+            } else if sweep.max_abs_rga <= state.rga_tolerance {
+                tokens.warn
+            } else {
+                tokens.danger
+            };
+            tokens.kpi_pill(ui, "MAX |RGA|", &format!("{:.2}", sweep.max_abs_rga), max_col);
+            if let Some(full) = &full_rga {
+                let cond_lbl = if full.cond_scaled.is_finite() {
+                    format!("{:.1}", full.cond_scaled)
+                } else {
+                    "INF".to_string()
+                };
+                let cond_col = if full.cond_scaled < 10.0 {
+                    tokens.ok
+                } else if full.cond_scaled < 25.0 {
+                    tokens.warn
+                } else {
+                    tokens.danger
+                };
+                tokens.kpi_pill(ui, "SCALED κ(Gs)", &cond_lbl, cond_col);
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                card_help_button(ui, HelpTopic::MasterRga, tokens, tokens.warn);
+                ui.add_space(4.0);
+                if ui
+                    .add_enabled(tweaked_count > 0, egui::Button::new("Reset Tweaks"))
+                    .on_hover_text("Discard sandbox gain adjustments and reload live Master Model gains")
+                    .clicked()
+                {
+                    state.rga_sandbox_gains = master_gains.clone();
+                    state.rga_status_msg.clear();
+                }
+                let apply_lbl = if tweaked_count > 0 {
+                    format!("Apply Tweaks to Master ({})", tweaked_count)
+                } else {
+                    "Apply Tweaks to Master".to_string()
+                };
+                let apply_resp = ui.add_enabled_ui(tweaked_count > 0, |ui| {
+                    tokens.accent_button(ui, &apply_lbl, tokens.ok)
+                });
+                if apply_resp
+                    .inner
+                    .on_hover_text(
+                        "Apply sandbox gain tweaks to Master Model as non-destructive Curve Workbench GainScale ops",
+                    )
+                    .clicked()
+                {
+                    let (upd, locked) = ctrl.master.apply_rga_gain_tweaks(&state.rga_sandbox_gains);
+                    state.rga_sandbox_gains = ctrl.master.current_mv_gain_matrix();
+                    state.rga_status_msg = if locked > 0 {
+                        format!(
+                            "Applied {} non-destructive GainScale op(s) to Master ({} locked cell(s) skipped).",
+                            upd, locked
+                        )
+                    } else {
+                        format!("Applied {} non-destructive GainScale op(s) to Master Model.", upd)
+                    };
+                }
+            });
+        });
+
+        if !state.rga_status_msg.is_empty() {
+            ui.add_space(4.0);
+            ui.label(RichText::new(&state.rga_status_msg).small().strong().color(tokens.ok));
+        }
+    });
+
+    ui.add_space(8.0);
+
+    egui::ScrollArea::vertical().id_salt("rga_wb_vscroll").show(ui, |ui| {
+        // --- 2. Visual Gain Matrix & Problem Heat-Map (MVs × CVs) ---
+        tokens.card_block(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                tokens.section_micro_label(
+                    ui,
+                    "Visual Gain Matrix & 2×2 Problem Heat-Map (Edit any Gain to Test Conditioning Live)",
+                    tokens.accent_master,
+                );
+                ui.label(
+                    RichText::new("Amber = 1–2 violations · Red = 3+ violations · Click 'N prob' badge to filter pairs below")
+                        .small()
+                        .color(tokens.text_muted),
+                );
+            });
+            ui.add_space(6.0);
+
+            let vp_w = ui.available_width();
+            let cell_w = if n_cv > 0 {
+                ((vp_w - 155.0) / (n_cv as f32) - 8.0).clamp(108.0, 172.0)
+            } else {
+                120.0
+            };
+
+            egui::ScrollArea::horizontal().id_salt("rga_gain_hscroll").show(ui, |ui| {
+                egui::Grid::new("rga_visual_gain_matrix")
+                    .spacing([5.0, 5.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("MV \\ CV").small().strong().color(tokens.text_muted));
+                        for (ci, cv) in ctrl.master.cvs.iter().enumerate() {
+                            ui.vertical(|ui| {
+                                ui.set_width(cell_w);
+                                ui.horizontal(|ui| {
+                                    let excluded = state.rga_exclude_integrating && cv.is_integrating;
+                                    let col = if excluded { tokens.text_muted } else { tokens.text_primary };
+                                    ui.label(RichText::new(&cv.name).small().strong().color(col));
+                                    if cv.is_integrating {
+                                        ui.label(RichText::new("RAMP").size(9.0).strong().color(tokens.warn));
+                                    }
+                                });
+                                let col_probs: usize = sweep
+                                    .problem_counts
+                                    .get(ci)
+                                    .map(|row| row.iter().sum())
+                                    .unwrap_or(0);
+                                let sub = if state.rga_exclude_integrating && cv.is_integrating {
+                                    "Excluded".to_string()
+                                } else if col_probs > 0 {
+                                    format!("{} hit(s)", col_probs)
+                                } else {
+                                    "Clean".to_string()
+                                };
+                                let sub_col = if col_probs > 0 { tokens.danger } else { tokens.text_muted };
+                                ui.label(RichText::new(sub).size(9.5).color(sub_col));
+                            });
+                        }
+                        ui.end_row();
+
+                        for (mj, mv) in ctrl.master.mvs.iter().enumerate() {
+                            ui.vertical(|ui| {
+                                ui.set_min_width(120.0);
+                                ui.label(RichText::new(&mv.name).strong().color(tokens.info));
+                                let row_probs: usize = (0..n_cv)
+                                    .map(|ci| sweep.problem_counts[ci][mj])
+                                    .sum();
+                                let sub = if row_probs > 0 {
+                                    format!("{} · {} hit(s)", mv.units, row_probs)
+                                } else {
+                                    mv.units.clone()
+                                };
+                                let sub_col = if row_probs > 0 { tokens.warn } else { tokens.text_muted };
+                                ui.label(RichText::new(sub).size(9.5).color(sub_col));
+                            });
+
+                            for ci in 0..n_cv {
+                                let excluded = state.rga_exclude_integrating && ctrl.master.cvs[ci].is_integrating;
+                                let orig_k = master_gains[ci][mj];
+                                let sb_k = state.rga_sandbox_gains[ci][mj];
+                                let prob = sweep.problem_counts[ci][mj];
+                                let is_locked = ctrl.master.mv_cell_meta[ci][mj].locked;
+                                let is_empty = orig_k.abs() < 1e-9 && sb_k.abs() < 1e-9;
+
+                                let in_selected_pair = state.rga_selected_pair.is_some_and(|(m1, m2, c1, c2)| {
+                                    (mj == m1 || mj == m2) && (ci == c1 || ci == c2)
+                                });
+                                let is_filtered_cell = state.rga_filter_cell == Some((ci, mj));
+
+                                let fill = if excluded || is_empty {
+                                    tokens.input_bg.gamma_multiply(0.45)
+                                } else if prob >= 3 {
+                                    Color32::from_rgba_unmultiplied(239, 68, 68, 48)
+                                } else if prob >= 1 {
+                                    Color32::from_rgba_unmultiplied(245, 158, 11, 36)
+                                } else {
+                                    tokens.card_header_bg
+                                };
+
+                                let (stroke_w, border_col) = if is_filtered_cell {
+                                    (2.0, tokens.teal)
+                                } else if in_selected_pair {
+                                    (2.0, tokens.info)
+                                } else if prob >= 3 {
+                                    (1.2, tokens.danger.gamma_multiply(0.8))
+                                } else if prob >= 1 {
+                                    (1.0, tokens.warn.gamma_multiply(0.75))
+                                } else {
+                                    (1.0, tokens.border_subtle)
+                                };
+
+                                egui::Frame::new()
+                                    .fill(fill)
+                                    .stroke(Stroke::new(stroke_w, border_col))
+                                    .corner_radius(CornerRadius::same(tokens.radius_sm))
+                                    .inner_margin(egui::Margin::symmetric(5, 4))
+                                    .show(ui, |ui| {
+                                        ui.set_width(cell_w - 10.0);
+                                        if is_empty {
+                                            ui.vertical_centered(|ui| {
+                                                ui.add_space(10.0);
+                                                ui.label(RichText::new("—").small().color(tokens.text_muted));
+                                                ui.add_space(10.0);
+                                            });
+                                        } else {
+                                            ui.vertical(|ui| {
+                                                // Editable gain box
+                                                let k_val = &mut state.rga_sandbox_gains[ci][mj];
+                                                num_f64(ui, k_val)
+                                                    .width(cell_w - 18.0)
+                                                    .decimals(4)
+                                                    .enabled(!excluded && !is_locked)
+                                                    .show()
+                                                    .on_hover_text(format!(
+                                                        "{} <- {}\nMaster Gain K = {:+.5}\nSandbox Gain K = {:+.5}{}",
+                                                        ctrl.master.cvs[ci].name,
+                                                        mv.name,
+                                                        orig_k,
+                                                        sb_k,
+                                                        if is_locked { "\n(Locked in Master Model)" } else { "" }
+                                                    ));
+
+                                                ui.add_space(2.0);
+                                                ui.horizontal(|ui| {
+                                                    if prob > 0 {
+                                                        let p_col = if prob >= 3 { tokens.danger } else { tokens.warn };
+                                                        let lbl = format!("{} prob", prob);
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    RichText::new(lbl).size(9.5).strong().color(p_col),
+                                                                )
+                                                                .frame(false),
+                                                            )
+                                                            .on_hover_text("Click to filter 2×2 violations involving this cell")
+                                                            .clicked()
+                                                        {
+                                                            state.rga_filter_cell = if is_filtered_cell {
+                                                                None
+                                                            } else {
+                                                                Some((ci, mj))
+                                                            };
+                                                        }
+                                                    } else if !excluded {
+                                                        ui.label(RichText::new("ok").size(9.0).color(tokens.ok.gamma_multiply(0.75)));
+                                                    }
+
+                                                    // Show %Delta Gain whenever tweaked vs Master
+                                                    if orig_k.abs() > 1e-12 {
+                                                        let pct = ((sb_k - orig_k) / orig_k) * 100.0;
+                                                        if pct.abs() > 0.05 {
+                                                            let pct_col = if pct.abs() > 15.0 {
+                                                                tokens.warn
+                                                            } else {
+                                                                tokens.teal
+                                                            };
+                                                            ui.label(
+                                                                RichText::new(format!("{:+.1}%", pct))
+                                                                    .size(9.5)
+                                                                    .strong()
+                                                                    .color(pct_col),
+                                                            )
+                                                            .on_hover_text(format!(
+                                                                "Change vs Master Gain ({:+.4} -> {:+.4})",
+                                                                orig_k, sb_k
+                                                            ));
+                                                        }
+                                                    }
+
+                                                    if is_locked {
+                                                        ui.label(RichText::new("LOCK").size(8.5).strong().color(tokens.warn));
+                                                    }
+                                                });
+                                            });
+                                        }
+                                    });
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+        });
+
+        ui.add_space(10.0);
+
+        // --- 3. Bottom Two-Column Split: 2×2 Violations List | Selected 2×2 Inspector & Move Check ---
+        ui.columns(2, |cols| {
+            // LEFT: 2×2 Violations Table
+            tokens.card_block(&mut cols[0], |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let title = if state.rga_show_all_pairs {
+                        format!("All Connected 2×2 Pairs ({})", sweep.pairs.len())
+                    } else {
+                        format!("2×2 RGA Violations > {:.1} ({})", state.rga_tolerance, sweep.violation_count)
+                    };
+                    tokens.section_micro_label(ui, &title, tokens.warn);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.checkbox(&mut state.rga_show_all_pairs, "Show All Pairs");
+                    });
+                });
+
+                if let Some((fc, fm)) = state.rga_filter_cell {
+                    if fc < n_cv && fm < n_mv {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Filtered to cell: {} × {}",
+                                    ctrl.master.mvs[fm].name, ctrl.master.cvs[fc].name
+                                ))
+                                .small()
+                                .strong()
+                                .color(tokens.teal),
+                            );
+                            if ui.small_button("Clear Filter").clicked() {
+                                state.rga_filter_cell = None;
+                            }
+                        });
+                    }
+                }
+                ui.add_space(4.0);
+
+                let visible_pairs: Vec<&RgaPair2x2> = sweep
+                    .pairs
+                    .iter()
+                    .filter(|p| {
+                        if !state.rga_show_all_pairs && p.max_abs_rga <= state.rga_tolerance {
+                            return false;
+                        }
+                        if let Some((fc, fm)) = state.rga_filter_cell {
+                            (p.cv1 == fc || p.cv2 == fc) && (p.mv1 == fm || p.mv2 == fm)
+                        } else {
+                            true
+                        }
+                    })
+                    .collect();
+
+                if visible_pairs.is_empty() {
+                    ui.add_space(16.0);
+                    ui.vertical_centered(|ui| {
+                        let msg = if sweep.violation_count == 0 {
+                            format!("Zero 2×2 RGA violations above {:.1} — matrix is cleanly conditioned!", state.rga_tolerance)
+                        } else {
+                            "No violations match the active cell filter.".to_string()
+                        };
+                        ui.label(RichText::new(msg).strong().color(tokens.ok));
+                    });
+                    ui.add_space(16.0);
+                } else {
+                    TableBuilder::new(ui)
+                        .id_salt("rga_2x2_violations_tbl")
+                        .striped(true)
+                        .resizable(true)
+                        .max_scroll_height(260.0)
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .column(Column::initial(96.0))
+                        .column(Column::initial(96.0))
+                        .column(Column::initial(96.0))
+                        .column(Column::initial(96.0))
+                        .column(Column::initial(64.0))
+                        .column(Column::initial(60.0))
+                        .column(Column::remainder().at_least(52.0))
+                        .header(20.0, |mut h| {
+                            for t in ["MV 1", "MV 2", "CV 1", "CV 2", "RGA λ11", "|RGA|", "κ"] {
+                                h.col(|ui| {
+                                    ui.label(RichText::new(t).small().strong().color(tokens.text_muted));
+                                });
+                            }
+                        })
+                        .body(|mut body| {
+                            for p in &visible_pairs {
+                                let is_sel = state.rga_selected_pair == Some((p.mv1, p.mv2, p.cv1, p.cv2));
+                                body.row(22.0, |mut row| {
+                                    row.set_selected(is_sel);
+                                    let mut clicked = false;
+                                    let mv1_n = &ctrl.master.mvs[p.mv1].name;
+                                    let mv2_n = &ctrl.master.mvs[p.mv2].name;
+                                    let cv1_n = &ctrl.master.cvs[p.cv1].name;
+                                    let cv2_n = &ctrl.master.cvs[p.cv2].name;
+                                    let rga_col = if p.max_abs_rga > state.rga_tolerance {
+                                        tokens.danger
+                                    } else if p.max_abs_rga > 3.0 {
+                                        tokens.warn
+                                    } else {
+                                        tokens.ok
+                                    };
+
+                                    row.col(|ui| {
+                                        if ui.selectable_label(is_sel, RichText::new(mv1_n).small().color(tokens.info)).clicked() {
+                                            clicked = true;
+                                        }
+                                    });
+                                    row.col(|ui| {
+                                        if ui.selectable_label(is_sel, RichText::new(mv2_n).small().color(tokens.info)).clicked() {
+                                            clicked = true;
+                                        }
+                                    });
+                                    row.col(|ui| {
+                                        if ui.selectable_label(is_sel, RichText::new(cv1_n).small()).clicked() {
+                                            clicked = true;
+                                        }
+                                    });
+                                    row.col(|ui| {
+                                        if ui.selectable_label(is_sel, RichText::new(cv2_n).small()).clicked() {
+                                            clicked = true;
+                                        }
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(RichText::new(format!("{:+.2}", p.rga11)).small().monospace().color(rga_col));
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(RichText::new(format!("{:.2}", p.max_abs_rga)).small().monospace().strong().color(rga_col));
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(RichText::new(format!("{:.1}", p.cond_scaled)).small().monospace().color(tokens.text_secondary));
+                                    });
+                                    if clicked {
+                                        state.rga_selected_pair = Some((p.mv1, p.mv2, p.cv1, p.cv2));
+                                    }
+                                });
+                            }
+                        });
+                }
+            });
+
+            // RIGHT: Selected 2×2 Block Inspector & Physical Move Sanity Check
+            tokens.card_block(&mut cols[1], |ui| {
+                let sel_pair = state.rga_selected_pair.and_then(|(m1, m2, c1, c2)| {
+                    sweep
+                        .pairs
+                        .iter()
+                        .find(|p| p.mv1 == m1 && p.mv2 == m2 && p.cv1 == c1 && p.cv2 == c2)
+                });
+                draw_2x2_inspector(ui, &ctrl.master, sel_pair, state.rga_tolerance, tokens);
+            });
+        });
+
+        ui.add_space(10.0);
+
+        // --- 4. Collapsible Advanced: Full Non-Square SVD & Custom Sub-Matrix RGA ---
+        tokens.card_block(ui, |ui| {
+            let arrow = if state.rga_show_nonsquare { "v" } else { ">" };
+            if ui
+                .button(
+                    RichText::new(format!(
+                        "{} Advanced: Full Non-Square SVD & Custom Sub-Matrix RGA (3×3, 4×4, Full Matrix)",
+                        arrow
+                    ))
+                    .strong()
+                    .color(tokens.text_secondary),
+                )
+                .clicked()
+            {
+                state.rga_show_nonsquare = !state.rga_show_nonsquare;
+            }
+
+            if state.rga_show_nonsquare {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Selection:").small().strong().color(tokens.text_secondary));
+                    if ui.small_button("All").clicked() {
+                        state.rga_sel_cvs.fill(true);
+                        state.rga_sel_mvs.fill(true);
+                    }
+                    if ui.small_button("Active Ranked CVs").clicked() {
+                        for (i, cv) in ctrl.master.cvs.iter().enumerate() {
+                            state.rga_sel_cvs[i] =
+                                authrity_apc_engine::steady_state::is_limit_active(cv.rank, cv.ece_high)
+                                    || authrity_apc_engine::steady_state::is_limit_active(cv.rank_low, cv.ece_low);
+                        }
+                        state.rga_sel_mvs.fill(true);
+                    }
+                    if ui.small_button("Clear").clicked() {
+                        state.rga_sel_cvs.fill(false);
+                        state.rga_sel_mvs.fill(false);
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("CVs:").small().strong().color(tokens.ok));
+                    for (i, cv) in ctrl.master.cvs.iter().enumerate() {
+                        ui.checkbox(&mut state.rga_sel_cvs[i], &cv.name);
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("MVs:").small().strong().color(tokens.info));
+                    for (j, mv) in ctrl.master.mvs.iter().enumerate() {
+                        ui.checkbox(&mut state.rga_sel_mvs[j], &mv.name);
+                    }
+                });
+
+                let sel_cvs: Vec<usize> = state
+                    .rga_sel_cvs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &on)| on.then_some(i))
+                    .collect();
+                let sel_mvs: Vec<usize> = state
+                    .rga_sel_mvs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(j, &on)| on.then_some(j))
+                    .collect();
+
+                ui.add_space(6.0);
+                if let Some(sub) = ctrl.master.analyze_rga_submatrix(&sel_cvs, &sel_mvs) {
+                    let sv_str: Vec<String> = sub.singular_values.iter().map(|s| format!("{:.3}", s)).collect();
+                    ui.label(
+                        RichText::new(format!(
+                            "{}×{} {}  |  Max |RGA|={:.2}  |  Scaled κ={:.2}  (Raw κ={:.1})  |  RGA#={:.2}  |  σ = [{}]",
+                            sub.cv_indices.len(),
+                            sub.mv_indices.len(),
+                            if sub.is_square { "Square RGA" } else { "Non-Square Pseudoinverse RGA" },
+                            sub.max_abs_rga,
+                            sub.cond_scaled.min(9999.0),
+                            sub.cond_raw.min(9999.0),
+                            sub.rga_number,
+                            sv_str.join(", ")
+                        ))
+                        .small()
+                        .monospace()
+                        .color(tokens.text_muted),
+                    );
+                    ui.add_space(4.0);
+                    egui::Grid::new("rga_nonsquare_grid")
+                        .striped(true)
+                        .spacing([12.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label("");
+                            for &mj in &sub.mv_indices {
+                                ui.label(RichText::new(&ctrl.master.mvs[mj].name).small().strong().color(tokens.info));
+                            }
+                            ui.label(RichText::new("Row Sum").small().strong().color(tokens.text_muted));
+                            ui.end_row();
+                            for (ri, &ci) in sub.cv_indices.iter().enumerate() {
+                                ui.label(RichText::new(&ctrl.master.cvs[ci].name).small().strong());
+                                let mut rsum = 0.0;
+                                for cj in 0..sub.mv_indices.len() {
+                                    let v = sub.rga[(ri, cj)];
+                                    rsum += v;
+                                    let col = if v < -0.05 || v.abs() > state.rga_tolerance {
+                                        tokens.danger
+                                    } else if (v - 1.0).abs() < 0.3 {
+                                        tokens.ok
+                                    } else {
+                                        tokens.text_secondary
+                                    };
+                                    ui.label(RichText::new(format!("{:+.3}", v)).small().monospace().color(col))
+                                        .on_hover_text(format!(
+                                            "Raw G = {:+.4} | Scaled Gs = {:+.4} | RGA λ = {:+.4}",
+                                            sub.g_raw[(ri, cj)],
+                                            sub.g_scaled[(ri, cj)],
+                                            v
+                                        ));
+                                }
+                                ui.label(RichText::new(format!("{:.3}", rsum)).small().monospace().color(tokens.text_muted));
+                                ui.end_row();
+                            }
+                        });
+                }
+            }
+        });
+    });
+}
+
+fn draw_2x2_inspector(
+    ui: &mut egui::Ui,
+    model: &StudioModel,
+    pair_opt: Option<&RgaPair2x2>,
+    tolerance: f64,
+    tokens: &ThemeTokens,
+) {
+    tokens.section_micro_label(ui, "Selected 2×2 Block — RGA & Physical Move Sanity Check", tokens.info);
+    ui.add_space(4.0);
+
+    let Some(p) = pair_opt else {
+        ui.label(
+            RichText::new("Click any 2×2 row on the left to inspect its gain ratios, RGA matrix, and physical move test.")
+                .small()
+                .color(tokens.text_muted),
+        );
+        return;
+    };
+
+    let mv1 = &model.mvs[p.mv1];
+    let mv2 = &model.mvs[p.mv2];
+    let cv1 = &model.cvs[p.cv1];
+    let cv2 = &model.cvs[p.cv2];
+    let rga12 = 1.0 - p.rga11;
+
+    let rga_col = if p.max_abs_rga > tolerance {
+        tokens.danger
+    } else if p.max_abs_rga > 3.0 {
+        tokens.warn
+    } else {
+        tokens.ok
+    };
+
+    ui.horizontal_wrapped(|ui| {
+        tokens.kpi_pill(ui, "RGA λ11", &format!("{:+.2}", p.rga11), rga_col);
+        tokens.kpi_pill(ui, "1 − λ11", &format!("{:+.2}", rga12), rga_col);
+        tokens.kpi_pill(ui, "SCALED κ", &format!("{:.1}", p.cond_scaled), tokens.info);
+        tokens.kpi_pill(ui, "det(G)", &format!("{:+.4}", p.det), tokens.text_secondary);
+    });
+
+    ui.add_space(6.0);
+
+    // Side-by-side 2×2 Gains & 2×2 RGA tables
+    ui.columns(2, |cols| {
+        cols[0].label(RichText::new("2×2 STEADY-STATE GAINS").size(10.0).strong().color(tokens.text_muted));
+        egui::Grid::new("insp_2x2_gains")
+            .striped(true)
+            .spacing([10.0, 4.0])
+            .show(&mut cols[0], |ui| {
+                ui.label("");
+                ui.label(RichText::new(&cv1.name).small().strong());
+                ui.label(RichText::new(&cv2.name).small().strong());
+                ui.end_row();
+                ui.label(RichText::new(&mv1.name).small().strong().color(tokens.info));
+                ui.label(RichText::new(format!("{:+.4}", p.k11)).small().monospace());
+                ui.label(RichText::new(format!("{:+.4}", p.k21)).small().monospace());
+                ui.end_row();
+                ui.label(RichText::new(&mv2.name).small().strong().color(tokens.info));
+                ui.label(RichText::new(format!("{:+.4}", p.k12)).small().monospace());
+                ui.label(RichText::new(format!("{:+.4}", p.k22)).small().monospace());
+                ui.end_row();
+            });
+
+        cols[1].label(RichText::new("2×2 RGA MATRIX (Λ)").size(10.0).strong().color(tokens.text_muted));
+        egui::Grid::new("insp_2x2_rga")
+            .striped(true)
+            .spacing([10.0, 4.0])
+            .show(&mut cols[1], |ui| {
+                ui.label("");
+                ui.label(RichText::new(&cv1.name).small().strong());
+                ui.label(RichText::new(&cv2.name).small().strong());
+                ui.end_row();
+                ui.label(RichText::new(&mv1.name).small().strong().color(tokens.info));
+                ui.label(RichText::new(format!("{:+.2}", p.rga11)).small().monospace().strong().color(rga_col));
+                ui.label(RichText::new(format!("{:+.2}", rga12)).small().monospace().strong().color(rga_col));
+                ui.end_row();
+                ui.label(RichText::new(&mv2.name).small().strong().color(tokens.info));
+                ui.label(RichText::new(format!("{:+.2}", rga12)).small().monospace().strong().color(rga_col));
+                ui.label(RichText::new(format!("{:+.2}", p.rga11)).small().monospace().strong().color(rga_col));
+                ui.end_row();
+            });
+    });
+
+    ui.add_space(6.0);
+
+    // Gain-ratio diagnostic (plain-English explanation of WHY RGA is high!)
+    if p.k12.abs() > 1e-9 && p.k22.abs() > 1e-9 {
+        let r1 = p.k11 / p.k12;
+        let r2 = p.k21 / p.k22;
+        ui.label(
+            RichText::new(format!(
+                "Gain Ratios (MV1/MV2):  {} = {:+.3}   vs.   {} = {:+.3}",
+                cv1.name, r1, cv2.name, r2
+            ))
+            .small()
+            .monospace()
+            .color(tokens.text_secondary),
+        );
+    }
+
+    ui.add_space(6.0);
+
+    // Physical Move Sanity Check: exact 2×2 inverse Δu = G^-1 · [+10% span of CV1, 0]
+    let span1 = (cv1.high - cv1.low).abs();
+    let dy1 = if span1 > 1e-6 {
+        0.10 * span1
+    } else {
+        let hh_span = (cv1.high_high - cv1.low_low).abs();
+        if hh_span > 1e-6 { 0.10 * hh_span } else { 1.0 }
+    };
+
+    tokens.subcard_frame().show(ui, |ui| {
+        ui.label(
+            RichText::new(format!(
+                "PHYSICAL MOVE TEST: Move {} by {:+.3} {} while holding {} fixed (Δ=0)",
+                cv1.name, dy1, cv1.units, cv2.name
+            ))
+            .size(10.0)
+            .strong()
+            .color(tokens.teal),
+        );
+        ui.add_space(3.0);
+        if p.det.abs() < 1e-12 {
+            ui.label(
+                RichText::new("SINGULAR (det ≈ 0) — impossible to move CV1 independently of CV2!")
+                    .small()
+                    .strong()
+                    .color(tokens.danger),
+            );
+        } else {
+            // [k11 k12; k21 k22] * [du1; du2] = [dy1; 0]  =>  du1 = k22*dy1/det, du2 = -k21*dy1/det
+            let du1 = (p.k22 * dy1) / p.det;
+            let du2 = (-p.k21 * dy1) / p.det;
+            let t1 = mv1.typical_move.abs().max(1e-6);
+            let t2 = mv2.typical_move.abs().max(1e-6);
+            let mult1 = du1.abs() / t1;
+            let mult2 = du2.abs() / t2;
+            let max_mult = mult1.max(mult2);
+
+            let mv_col = if max_mult > 5.0 || p.max_abs_rga > tolerance {
+                tokens.danger
+            } else if max_mult > 2.5 {
+                tokens.warn
+            } else {
+                tokens.ok
+            };
+
+            ui.label(
+                RichText::new(format!(
+                    "  Δ{} = {:+.3} {}  ({:.1}× TypMove)    |    Δ{} = {:+.3} {}  ({:.1}× TypMove)",
+                    mv1.name, du1, mv1.units, mult1, mv2.name, du2, mv2.units, mult2
+                ))
+                .small()
+                .monospace()
+                .strong()
+                .color(mv_col),
+            );
+            let note = if p.rga11 < -0.1 {
+                "Negative RGA (λ11 < 0): sign inversion — check gain ratios & physical direction!"
+            } else if p.max_abs_rga > tolerance {
+                "Large opposing MV moves required — high sensitivity to small gain errors."
+            } else {
+                "Sensible MV move sizes — decoupling looks physically healthy."
+            };
+            ui.label(RichText::new(note).small().color(mv_col));
+        }
+    });
 }

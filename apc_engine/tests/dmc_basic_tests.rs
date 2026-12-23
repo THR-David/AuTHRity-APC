@@ -1,6 +1,6 @@
 // Basic DMC Controller Tests
 use authrity_apc_engine::dmc::DmcController;
-use authrity_apc_engine::config::{MvOptimizationMode, OptimizationMode};
+use authrity_apc_engine::config::MvOptimizationMode;
 use clarabel::solver::SolverStatus;
 
 mod test_helpers;
@@ -24,18 +24,17 @@ fn test_basic_control_move() {
     
     let mut controller = DmcController::new_from_coefficients(step_coeffs, dv_coeffs, &model);
     
-    // CV below target → MV should increase
+    // CV below setpoint 50.0 (cv_min == cv_max) -> MV should increase
     let result = controller.next_move(
         &[40.0],      // current_pvs
-        &[50.0],      // targets
         &[50.0],      // current_mvs
         &[],          // current_dvs
         &[],          // mv_targets
         &[10.0],      // dynamic_min
         &[90.0],      // dynamic_max
-        &[20.0],      // cv_min
-        &[80.0],      // cv_max
-        &[1.0],        &[0.1],       // mv_weights
+        &[50.0],      // cv_min (setpoint)
+        &[50.0],      // cv_max (setpoint)
+        &[0.1],       // mv_weights
         true,         // commit
     );
     
@@ -54,18 +53,17 @@ fn test_2x2_mimo_control() {
     
     let mut controller = DmcController::new_from_coefficients(step_coeffs, dv_coeffs, &model);
     
-    // Both CVs below target
+    // Both CVs below setpoints (50.0, 45.0)
     let result = controller.next_move(
         &[40.0, 38.0],    // current_pvs - both low
-        &[50.0, 45.0],    // targets
         &[50.0, 50.0],    // current_mvs
         &[],              // No DVs
         &[],              // No MV targets
         &[10.0, 10.0],    // dynamic_min
         &[90.0, 90.0],    // dynamic_max
-        &[20.0, 20.0],    // cv_min
-        &[80.0, 80.0],    // cv_max
-        &[1.0, 1.0],        &[0.1, 0.1],      // mv_weights
+        &[50.0, 45.0],    // cv_min (setpoints)
+        &[50.0, 45.0],    // cv_max (setpoints)
+        &[0.1, 0.1],      // mv_weights
         true,
     );
     
@@ -90,16 +88,15 @@ fn test_dv_feedforward() {
     
     // First cycle: Establish baseline with DV=50
     controller.next_move(
-        &[50.0],       // CV at target
-        &[50.0],       // Target
+        &[50.0],       // CV at setpoint
         &[50.0],       // MV
         &[50.0],       // DV = 50 (baseline)
         &[],           // No MV targets
         &[10.0],       // MV low
         &[90.0],       // MV high
-        &[20.0],       // CV min
-        &[80.0],       // CV max
-        &[1.0],        &[0.1],        // MV weight
+        &[50.0],       // CV min (setpoint)
+        &[50.0],       // CV max (setpoint)
+        &[0.1],        // MV weight
         true,          // Commit to store DV state
     );
     
@@ -107,16 +104,15 @@ fn test_dv_feedforward() {
     // With negative gain (-0.3), this pushes CV down by 10*(-0.3) = -3
     // Controller should increase MV to compensate
     let result = controller.next_move(
-        &[50.0],       // CV at target
-        &[50.0],       // Target
+        &[50.0],       // CV at setpoint
         &[50.0],       // MV
         &[60.0],       // DV = 60 (disturbance injected!)
         &[],           // No MV targets
         &[10.0],       // MV low
         &[90.0],       // MV high
-        &[20.0],       // CV min
-        &[80.0],       // CV max
-        &[1.0],        &[0.1],        // MV weight
+        &[50.0],       // CV min (setpoint)
+        &[50.0],       // CV max (setpoint)
+        &[0.1],        // MV weight
         false,         // Don't commit
     );
     
@@ -140,19 +136,18 @@ fn test_infeasible_problem() {
     
     let mut controller = DmcController::new_from_coefficients(step_coeffs, dv_coeffs, &model);
     
-    // CV far below target, but MV already at high limit with no headroom
+    // CV far below setpoint 80.0, but MV already at high limit with no headroom
     // Impossible to satisfy both constraints
     let result = controller.next_move(
         &[30.0],       // CV very low
-        &[80.0],       // Target very high
         &[89.9],       // MV at high limit
         &[],           // No DVs
         &[],           // No MV targets
         &[89.0],       // MV low limit very close to current
         &[90.0],       // MV high limit (only 0.1% headroom)
-        &[20.0],       // CV min
-        &[80.0],       // CV max
-        &[1.0],        &[0.1],        // MV weight
+        &[80.0],       // CV min (setpoint 80)
+        &[80.0],       // CV max (setpoint 80)
+        &[0.1],        // MV weight
         true,
     );
     
@@ -172,63 +167,39 @@ fn test_infeasible_problem() {
 }
 
 #[test]
-fn test_cv_maximize_mode_raises_mv() {
+fn test_mv_min_move_mode_holds_mv_inside_cv_zone() {
     let mut model = test_helpers::create_simple_1x1_model();
-    model.variables.cvs[0].optimization_mode = OptimizationMode::Maximize;
+    model.variables.mvs[0].optimization_mode = MvOptimizationMode::MinMove;
+    model.variables.mvs[0].lp_cost = -10.0; // Ignored in MinMove mode
 
     let step_coeffs = model.physics.step_coefficients.clone();
     let dv_coeffs = model.physics.dv_coefficients.clone();
     let mut controller = DmcController::new_from_coefficients(step_coeffs, dv_coeffs, &model);
 
     let result = controller.next_move(
+        &[50.0],
+        &[50.0],
+        &[],
+        &[],
+        &[10.0],
+        &[90.0],
         &[40.0],
-        &[50.0],
-        &[50.0],
-        &[],
-        &[],
-        &[10.0],
-        &[90.0],
-        &[20.0],
-        &[80.0],
-        &[1.0],        &[0.1],
-        true,
-    );
-
-    assert_eq!(result.status, SolverStatus::Solved);
-    assert!(result.next_move[0] > 0.0, "MV should increase in CV maximize mode");
-}
-
-#[test]
-fn test_cv_minimize_mode_lowers_mv() {
-    let mut model = test_helpers::create_simple_1x1_model();
-    model.variables.cvs[0].optimization_mode = OptimizationMode::Minimize;
-
-    let step_coeffs = model.physics.step_coefficients.clone();
-    let dv_coeffs = model.physics.dv_coefficients.clone();
-    let mut controller = DmcController::new_from_coefficients(step_coeffs, dv_coeffs, &model);
-
-    let result = controller.next_move(
         &[60.0],
-        &[50.0],
-        &[50.0],
-        &[],
-        &[],
-        &[10.0],
-        &[90.0],
-        &[20.0],
-        &[80.0],
-        &[1.0],        &[0.1],
+        &[0.1],
         true,
     );
 
     assert_eq!(result.status, SolverStatus::Solved);
-    assert!(result.next_move[0] < 0.0, "MV should decrease in CV minimize mode");
+    assert!(
+        result.next_move[0].abs() < 1e-6,
+        "MinMove mode must ignore lp_cost and hold MV when CV is inside zone, got {:.6}",
+        result.next_move[0]
+    );
 }
 
 #[test]
 fn test_cv_zone_mode_inside_zone_holds_mv() {
-    let mut model = test_helpers::create_simple_1x1_model();
-    model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
+    let model = test_helpers::create_simple_1x1_model();
 
     let step_coeffs = model.physics.step_coefficients.clone();
     let dv_coeffs = model.physics.dv_coefficients.clone();
@@ -237,14 +208,13 @@ fn test_cv_zone_mode_inside_zone_holds_mv() {
     let result = controller.next_move(
         &[50.0],
         &[50.0],
-        &[50.0],
         &[],
         &[],
         &[10.0],
         &[90.0],
         &[40.0],
         &[60.0],
-        &[1.0],        &[0.1],
+        &[0.1],
         true,
     );
 
@@ -254,8 +224,7 @@ fn test_cv_zone_mode_inside_zone_holds_mv() {
 
 #[test]
 fn test_cv_zone_mode_above_zone_lowers_mv() {
-    let mut model = test_helpers::create_simple_1x1_model();
-    model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
+    let model = test_helpers::create_simple_1x1_model();
 
     let step_coeffs = model.physics.step_coefficients.clone();
     let dv_coeffs = model.physics.dv_coefficients.clone();
@@ -264,14 +233,13 @@ fn test_cv_zone_mode_above_zone_lowers_mv() {
     let result = controller.next_move(
         &[75.0],
         &[50.0],
-        &[50.0],
         &[],
         &[],
         &[10.0],
         &[90.0],
         &[40.0],
         &[60.0],
-        &[1.0],        &[0.1],
+        &[0.1],
         true,
     );
 
@@ -282,7 +250,8 @@ fn test_cv_zone_mode_above_zone_lowers_mv() {
 #[test]
 fn test_mv_maximize_mode_raises_mv() {
     let mut model = test_helpers::create_simple_1x1_model();
-    model.variables.mvs[0].optimization_mode = MvOptimizationMode::Maximize;
+    model.variables.mvs[0].optimization_mode = MvOptimizationMode::MinCost;
+    model.variables.mvs[0].lp_cost = -1.0; // Negative LP cost => maximize MV
 
     let step_coeffs = model.physics.step_coefficients.clone();
     let dv_coeffs = model.physics.dv_coefficients.clone();
@@ -291,25 +260,25 @@ fn test_mv_maximize_mode_raises_mv() {
     let result = controller.next_move(
         &[50.0],
         &[50.0],
-        &[50.0],
         &[],
         &[50.0],
         &[10.0],
         &[90.0],
         &[20.0],
         &[80.0],
-        &[0.0],        &[0.1],
+        &[0.1],
         true,
     );
 
     assert_eq!(result.status, SolverStatus::Solved);
-    assert!(result.next_move[0] > 0.0, "MV should increase in maximize mode");
+    assert!(result.next_move[0] > 0.0, "MV should increase with negative LP cost");
 }
 
 #[test]
 fn test_mv_minimize_mode_lowers_mv() {
     let mut model = test_helpers::create_simple_1x1_model();
-    model.variables.mvs[0].optimization_mode = MvOptimizationMode::Minimize;
+    model.variables.mvs[0].optimization_mode = MvOptimizationMode::MinCost;
+    model.variables.mvs[0].lp_cost = 1.0; // Positive LP cost => minimize MV
 
     let step_coeffs = model.physics.step_coefficients.clone();
     let dv_coeffs = model.physics.dv_coefficients.clone();
@@ -318,25 +287,25 @@ fn test_mv_minimize_mode_lowers_mv() {
     let result = controller.next_move(
         &[50.0],
         &[50.0],
-        &[50.0],
         &[],
         &[50.0],
         &[10.0],
         &[90.0],
         &[20.0],
         &[80.0],
-        &[0.0],        &[0.1],
+        &[0.1],
         true,
     );
 
     assert_eq!(result.status, SolverStatus::Solved);
-    assert!(result.next_move[0] < 0.0, "MV should decrease in minimize mode");
+    assert!(result.next_move[0] < 0.0, "MV should decrease with positive LP cost");
 }
 
 #[test]
-fn test_mv_target_mode_keeps_legacy_target_weight_behavior() {
+fn test_mv_target_mode_tracks_ideal_resting_value() {
     let mut model = test_helpers::create_simple_1x1_model();
-    model.variables.mvs[0].optimization_mode = MvOptimizationMode::Target { value: 70.0 };
+    model.variables.mvs[0].optimization_mode = MvOptimizationMode::Target;
+    model.variables.mvs[0].target = Some(70.0);
     model.variables.mvs[0].target_weight = 2.0;
 
     let step_coeffs = model.physics.step_coefficients.clone();
@@ -346,19 +315,18 @@ fn test_mv_target_mode_keeps_legacy_target_weight_behavior() {
     let result = controller.next_move(
         &[50.0],
         &[50.0],
-        &[50.0],
         &[],
         &[70.0],
         &[10.0],
         &[90.0],
         &[20.0],
         &[80.0],
-        &[0.0],        &[0.1],
+        &[0.1],
         true,
     );
 
     assert_eq!(result.status, SolverStatus::Solved);
-    assert!(result.next_move[0] > 0.0, "MV should increase toward explicit target in target mode");
+    assert!(result.next_move[0] > 0.0, "MV should increase toward explicit target in Target mode");
 }
 
 #[test]
@@ -366,11 +334,10 @@ fn test_cv_constraint_overrides_mv_maximize_strategy() {
     let mut model = test_helpers::create_simple_1x1_model();
 
     // Competing objectives:
-    // - MV strategy wants to maximize MV
-    // - CV is above allowed zone, so controller must push it down
-    model.variables.mvs[0].optimization_mode = MvOptimizationMode::Maximize;
-    model.variables.mvs[0].target_weight = 1.0;
-    model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
+    // - MV economics wants to maximize MV (lp_cost = -1.0)
+    // - CV is above allowed zone [40, 60], so controller must push it down
+    model.variables.mvs[0].optimization_mode = MvOptimizationMode::MinCost;
+    model.variables.mvs[0].lp_cost = -1.0;
 
     let step_coeffs = model.physics.step_coefficients.clone();
     let dv_coeffs = model.physics.dv_coefficients.clone();
@@ -379,28 +346,28 @@ fn test_cv_constraint_overrides_mv_maximize_strategy() {
     let result = controller.next_move(
         &[75.0],      // CV well above zone
         &[50.0],
-        &[50.0],
         &[],
         &[50.0],
         &[10.0],
         &[90.0],
         &[40.0],      // CV low zone
         &[60.0],      // CV high zone
-        &[10.0],        &[0.1],
+        &[0.1],
         true,
     );
 
     assert_eq!(result.status, SolverStatus::Solved);
     assert!(
         result.next_move[0] < 0.0,
-        "CV constraint pressure should dominate MV maximize strategy when CV is above zone"
+        "CV constraint pressure should dominate MV maximize economics when CV is above zone"
     );
 }
 
 #[test]
 fn test_dynamic_mv_weight_changes_move_aggressiveness() {
     let mut model = test_helpers::create_simple_1x1_model();
-    model.variables.mvs[0].optimization_mode = MvOptimizationMode::Target { value: 70.0 };
+    model.variables.mvs[0].optimization_mode = MvOptimizationMode::Target;
+    model.variables.mvs[0].target = Some(70.0);
     model.variables.mvs[0].target_weight = 1.0;
 
     let step_coeffs = model.physics.step_coefficients.clone();
@@ -410,28 +377,26 @@ fn test_dynamic_mv_weight_changes_move_aggressiveness() {
     let low_weight_result = controller.next_move(
         &[50.0],
         &[50.0],
-        &[50.0],
         &[],
         &[70.0],
         &[10.0],
         &[90.0],
         &[20.0],
         &[80.0],
-        &[0.0],        &[0.01],      // very low move suppression
+        &[0.01],      // very low move suppression
         true,
     );
 
     let high_weight_result = controller.next_move(
         &[50.0],
         &[50.0],
-        &[50.0],
         &[],
         &[70.0],
         &[10.0],
         &[90.0],
         &[20.0],
         &[80.0],
-        &[0.0],        &[10.0],      // very high move suppression
+        &[10.0],      // very high move suppression
         true,
     );
 
@@ -458,18 +423,17 @@ fn test_ece_factor_does_not_shift_target_or_overshoot() {
         let dv_coeffs = model.physics.dv_coefficients.clone();
         let mut controller = DmcController::new_from_coefficients(step_coeffs, dv_coeffs, &model);
 
-        // Steady-state gain is 0.5, target is 50, PV is 40 -> required total MV move is +20.0
+        // Steady-state gain is 0.5, setpoint is 50 (cv_min == cv_max), PV is 40 -> required total MV move is +20.0
         let result = controller.next_move(
             &[40.0],
             &[50.0],
+            &[],
+            &[],
+            &[0.0],
+            &[100.0],
             &[50.0],
-            &[],
-            &[],
-            &[0.0],
-            &[100.0],
-            &[0.0],
-            &[100.0],
-            &[100.0],            &[1e-6],
+            &[50.0],
+            &[1e-6],
             true,
         );
 
@@ -485,27 +449,27 @@ fn test_ece_factor_does_not_shift_target_or_overshoot() {
 }
 
 #[test]
-fn test_dynamic_cv_weight_updates_both_hessian_and_gradient() {
-    // Regression test: increasing live CV weight must not overshoot the setpoint.
+fn test_tight_dyn_ece_updates_both_hessian_and_gradient() {
+    // Regression test: tightening Dyn ECE must scale both Hessian & gradient without overshooting setpoint.
     let mut model = test_helpers::create_simple_1x1_model();
+    model.variables.cvs[0].dyn_ece_high = Some(0.1);
+    model.variables.cvs[0].dyn_ece_low = Some(0.1);
     model.variables.mvs[0].weight_r = 1e-5;
     model.variables.mvs[0].max_move = 50.0;
 
     let step_coeffs = model.physics.step_coefficients.clone();
     let mut controller = DmcController::new_from_coefficients(step_coeffs, vec![], &model);
 
-    // Pass 10x larger live CV weight than JSON baseline
     let result = controller.next_move(
         &[40.0],
         &[50.0],
+        &[],
+        &[],
+        &[0.0],
+        &[100.0],
         &[50.0],
-        &[],
-        &[],
-        &[0.0],
-        &[100.0],
-        &[0.0],
-        &[100.0],
-        &[10.0],        &[1e-5],
+        &[50.0],
+        &[1e-5],
         true,
     );
 
@@ -514,7 +478,7 @@ fn test_dynamic_cv_weight_updates_both_hessian_and_gradient() {
     // With gain 0.5 and error +10, exact steady-state MV move is +20 (not +200!)
     assert!(
         (total_mv_change - 20.0).abs() < 0.5,
-        "Live CV weight mismatched Hessian/gradient! Expected total MV move ~20.0, got {:.3}",
+        "Tight Dyn ECE mismatched Hessian/gradient! Expected total MV move ~20.0, got {:.3}",
         total_mv_change
     );
 }
@@ -545,15 +509,14 @@ fn test_receding_horizon_exact_plant_tracks_with_zero_bias() {
     for cycle in 0..30 {
         let result = controller.next_move(
             &[cv],
-            &[target],
             &[mv],
             &[],
             &[],
             &[10.0],
             &[90.0],
-            &[20.0],
-            &[80.0],
-            &[1.0],            &[0.05],
+            &[target],
+            &[target],
+            &[0.05],
             true,
         );
         assert_eq!(result.status, SolverStatus::Solved);
@@ -605,15 +568,14 @@ fn test_non_rcas_mv_is_frozen_and_active_mv_compensates() {
     // Freeze MV0 (not in RCAS), keep MV1 active
     let result = controller.next_move_with_availability(
         &[40.0, 38.0],
-        &[50.0, 45.0],
         &[50.0, 50.0],
         &[],
         &[],
         &[10.0, 10.0],
         &[90.0, 90.0],
-        &[20.0, 20.0],
-        &[80.0, 80.0],
-        &[1.0, 1.0],        &[0.1, 0.1],
+        &[50.0, 45.0],
+        &[50.0, 45.0],
+        &[0.1, 0.1],
         &[false, true],
         true,
     );
@@ -647,15 +609,14 @@ fn test_violated_mv_limit_ramps_back_without_infeasibility() {
     // MV is at 95.0, operator tightened high limit to 88.0 (7 units above limit > max_move 2.0)
     let result = controller.next_move(
         &[50.0],
-        &[50.0],
         &[95.0],
         &[],
         &[],
         &[10.0],
         &[88.0],
-        &[20.0],
-        &[80.0],
-        &[1.0],        &[0.1],
+        &[50.0],
+        &[50.0],
+        &[0.1],
         true,
     );
 
@@ -673,12 +634,11 @@ fn test_violated_mv_limit_ramps_back_without_infeasibility() {
 
 #[test]
 fn test_true_zone_control_allows_mv_maximize_until_cv_high_limit() {
-    // In Zone mode, CV inside [40, 60] must NOT be pinned at current PV (50);
-    // MV Maximize should be free to push MV up until CV reaches 60.
+    // In Zone mode (cv_min < cv_max), CV inside [40, 60] must NOT be pinned at current PV (50);
+    // MV MinCost with negative lp_cost should be free to push MV up until CV reaches 60.
     let mut model = test_helpers::create_simple_1x1_model();
-    model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
-    model.variables.mvs[0].optimization_mode = MvOptimizationMode::Maximize;
-    model.variables.mvs[0].target_weight = 1.0;
+    model.variables.mvs[0].optimization_mode = MvOptimizationMode::MinCost;
+    model.variables.mvs[0].lp_cost = -1.0;
     model.variables.mvs[0].max_move = 25.0;
 
     let mut controller = DmcController::new_from_coefficients(
@@ -690,14 +650,13 @@ fn test_true_zone_control_allows_mv_maximize_until_cv_high_limit() {
     let result = controller.next_move(
         &[50.0],
         &[50.0],
-        &[50.0],
         &[],
         &[50.0],
         &[10.0],
         &[90.0],
         &[40.0],
         &[60.0],
-        &[10.0],        &[0.1],
+        &[0.1],
         true,
     );
 
@@ -743,15 +702,14 @@ fn test_integrating_cv_rejects_unmeasured_ramp_disturbance() {
     for _cycle in 0..40 {
         let result = controller.next_move(
             &[level],
-            &[target],
             &[mv],
             &[],
             &[],
             &[0.0],
             &[100.0],
-            &[10.0],
-            &[90.0],
-            &[5.0],            &[0.5],
+            &[target],
+            &[target],
+            &[0.5],
             true,
         );
         assert_eq!(result.status, SolverStatus::Solved);
@@ -785,12 +743,10 @@ fn test_cv_rank_strictly_protects_rank_1_over_rank_2_on_conflict() {
     model.variables.mvs[0].limits.low = 0.0;
     model.variables.mvs[0].limits.high = 100.0;
 
-    model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
     model.variables.cvs[0].rank = 1; // Safety / highest priority
     model.variables.cvs[0].ece_high = Some(1.0);
     model.variables.cvs[0].ece_low = Some(1.0);
 
-    model.variables.cvs[1].optimization_mode = OptimizationMode::Zone;
     model.variables.cvs[1].rank = 2; // Lower priority
     model.variables.cvs[1].ece_high = Some(1.0);
     model.variables.cvs[1].ece_low = Some(1.0);
@@ -808,7 +764,6 @@ fn test_cv_rank_strictly_protects_rank_1_over_rank_2_on_conflict() {
 
     let result = controller.next_move(
         &[50.0, 50.0],
-        &[40.0, 60.0],
         &[50.0],
         &[],
         &[],
@@ -816,7 +771,7 @@ fn test_cv_rank_strictly_protects_rank_1_over_rank_2_on_conflict() {
         &[100.0],
         &[0.0, 55.0],  // CV1 wants >= 55
         &[45.0, 100.0], // CV0 MUST stay <= 45
-        &[1.0, 1.0],        &[0.05],
+        &[0.05],
         true,
     );
 
@@ -851,12 +806,10 @@ fn test_asymmetric_ece_high_low_governs_same_rank_conflict() {
     model.variables.mvs.truncate(1);
     model.variables.mvs[0].max_move = 20.0;
 
-    model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
     model.variables.cvs[0].rank = 1;
     model.variables.cvs[0].ece_high = Some(0.5);
     model.variables.cvs[0].ece_low = Some(5.0);
 
-    model.variables.cvs[1].optimization_mode = OptimizationMode::Zone;
     model.variables.cvs[1].rank = 1;
     model.variables.cvs[1].ece_high = Some(5.0);
     model.variables.cvs[1].ece_low = Some(2.0);
@@ -874,7 +827,6 @@ fn test_asymmetric_ece_high_low_governs_same_rank_conflict() {
 
     let result = controller.next_move(
         &[50.0, 50.0],
-        &[45.0, 55.0],
         &[50.0],
         &[],
         &[],
@@ -882,7 +834,7 @@ fn test_asymmetric_ece_high_low_governs_same_rank_conflict() {
         &[100.0],
         &[0.0, 55.0],
         &[45.0, 100.0],
-        &[1.0, 1.0],        &[0.05],
+        &[0.05],
         true,
     );
 
@@ -910,7 +862,6 @@ fn test_lp_cost_economic_optimization_finds_optimal_constraint_vertex() {
     // At MV1 high = 90 (Δu1_max = +50): 50 + Δu0 - 0.5*50 <= 60 => Δu0 <= 35 => MV0 = 85, MV1 = 90, CV = 60!
     let mut model = test_helpers::create_2x2_model();
     model.variables.cvs.truncate(1);
-    model.variables.cvs[0].optimization_mode = OptimizationMode::Zone;
     model.variables.cvs[0].rank = 1;
     model.variables.cvs[0].ece_high = Some(1.0);
     model.variables.cvs[0].ece_low = Some(1.0);
@@ -933,7 +884,6 @@ fn test_lp_cost_economic_optimization_finds_optimal_constraint_vertex() {
 
     let result = controller.next_move(
         &[50.0],
-        &[50.0],
         &[50.0, 40.0],
         &[],
         &[],
@@ -941,7 +891,7 @@ fn test_lp_cost_economic_optimization_finds_optimal_constraint_vertex() {
         &[90.0, 90.0],
         &[0.0],
         &[60.0],
-        &[1.0],        &[0.1, 0.1],
+        &[0.1, 0.1],
         true,
     );
 
@@ -968,11 +918,10 @@ fn test_lp_cost_economic_optimization_finds_optimal_constraint_vertex() {
 
 #[test]
 fn test_bias_filter_stabilizes_severe_gain_mismatch() {
-    // Earlier simulation showed 2.5x gain mismatch with aggressive tuning (alpha=0, R=0.01)
+    // Earlier simulation showed 2.5x gain mismatch with aggressive tuning (R=0.01)
     // caused bang-bang oscillation when bias_filter = 1.0.
     // With bias_filter = 0.25, the observer damps mismatch cleanly with zero bang-bang flips!
     let mut model = test_helpers::create_simple_1x1_model();
-    model.metadata.model_type = "parametric".to_string();
     model.tuning.prediction_horizon = 20;
     model.tuning.control_horizon = 10;
     model.tuning.sample_time = 10.0;
@@ -981,14 +930,18 @@ fn test_bias_filter_stabilizes_severe_gain_mismatch() {
     model.variables.mvs[0].max_move = 1.0;
     model.variables.mvs[0].limits.low = -15.0;
     model.variables.mvs[0].limits.high = 15.0;
-    model.variables.cvs[0].limits.low = -10.0;
-    model.variables.cvs[0].limits.high = 10.0;
-    model.physics.gain = vec![vec![-1.2]];
-    model.physics.tau = vec![vec![80.0]];
-    model.physics.dead_time = vec![vec![20.0]];
+    model.variables.cvs[0].limits.low = 0.0;
+    model.variables.cvs[0].limits.high = 0.0;
 
-    let coeffs = authrity_apc_engine::modelloader::load_parametric_model(&model).unwrap();
-    let mut controller = DmcController::new_from_coefficients(coeffs, vec![], &model);
+    // Step response curve matching gain=-1.2, tau=80s, dead_time=20s, sample_time=10s
+    let curve: Vec<f64> = (0..20)
+        .map(|i| {
+            let t = i as f64 * 10.0;
+            if t < 20.0 { 0.0 } else { -1.2 * (1.0 - (-(t - 20.0) / 80.0).exp()) }
+        })
+        .collect();
+    model.physics.step_coefficients = vec![vec![curve.clone()]];
+    let mut controller = DmcController::new_from_coefficients(vec![vec![curve]], vec![], &model);
 
     // Plant has 2.5x larger gain (-3.0 vs model -1.2)
     let mut state = 0.0f64;
@@ -1001,9 +954,9 @@ fn test_bias_filter_stabilizes_severe_gain_mismatch() {
     for k in 0..300 {
         let dist = 2.0 * (2.0 * std::f64::consts::PI * (k as f64) / 120.0).sin();
         let res = controller.next_move(
-            &[cv], &[0.0], &[mv], &[], &[],
-            &[-15.0], &[15.0], &[-10.0], &[10.0],
-            &[1.0], &[0.01], true,
+            &[cv], &[mv], &[], &[],
+            &[-15.0], &[15.0], &[0.0], &[0.0],
+            &[0.01], true,
         );
         assert_eq!(res.status, SolverStatus::Solved);
         let du = res.next_move[0];

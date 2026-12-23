@@ -6,7 +6,7 @@
 
 ## 1. APC Domain Philosophy & Hard Invariants (Do Not Break)
 
-These design decisions come directly from real-world Aspen DMCplus / APC engineering practice and must be preserved across future changes:
+These design decisions come directly from real-world industrial APC engineering practice and must be preserved across future changes:
 
 1. **Raw Step-Test Data Is Sacred**:
    - Never mutate or overwrite `.clc` / `.csv` files on disk.
@@ -33,9 +33,11 @@ These design decisions come directly from real-world Aspen DMCplus / APC enginee
      - `"+"` / `"-"` → optional sign-constraint shorthand (`GainConstraint::Positive` / `Negative`)
 
 5. **Controller / Engine Contracts**:
-   - Pure native DCS **RCAS** only — never emit `ModeTarget` in OPC UA YAML or JSON exports.
-   - Dynamic CV weighting is owned exclusively by `Dyn ECE`; `move_blocking` defaults to `true` (`M` increasing-spacing blocks across ~75% of $P$).
-   - Legacy `Alpha`, `CV:Weight`, `ece_factor`, `slack_weight`, and `terminal_weight_factor` are completely removed.
+   - Pure native DCS **RCAS** only — never emit `ModeTarget` in OPC UA YAML or JSON exports; use split unidirectional `SP` (`DCS -> APC`) and `SP_Target` (`APC -> DCS`).
+   - Pure `step_response` models only (`apc_engine` rejects `parametric` FOPDT).
+   - Dynamic CV weighting is owned exclusively by `Dyn ECE`; CV Setpoint vs. Zone is owned purely by `[Low, High]` (`Low == High` = Setpoint, `Low < High` = Zone); `move_blocking` defaults to `true` (`M` increasing-spacing blocks across ~75% of $P$).
+   - MV `MvOptimizationMode` is strictly `MinCost` / `MinMove` / `Target`.
+   - Legacy `Alpha`, `CV:Weight`, `CV:Target`, CV `OptimizationMode`, CV `lp_cost`, `ece_factor`, `slack_weight`, and `terminal_weight_factor` are completely removed.
 
 ---
 
@@ -43,25 +45,32 @@ These design decisions come directly from real-world Aspen DMCplus / APC enginee
 
 | File | Primary Responsibility & Key Symbols |
 |---|---|
-| `src/main.rs` | Top-level `eframe::App` (`ModelStudioApp`), SolidCraft CAD shell: Desktop Menu Bar (`File`/`Edit`/`View`/`Tools`/`Help`), global shortcuts (`Ctrl+N/O/S/Shift+S/B`), Recent Projects & Theme persistence, Contextual Command Ribbon (with Case sub-view switcher), Left Project Browser with **`Datasets` \| `Controller` mode switcher** (Datasets: expandable `All Vectors`, custom & `Calculated` folders, right-click `Edit / Properties...` on calculated vectors; Controller: `Master Model` → `Cases` with **Case Folders** → `Configuration` → `Simulation` → `Deployment`), Main Viewport router, Bottom Status Bar, and integration tests. |
-| `src/theme.rs` | Token-driven SolidCraft design system (`ThemeTokens`) with 4 presets (`SolidDark`, `SolidLight`, `NordSlate`, `AmberPhosphor`), crisp system font loader (`install_crisp_fonts` with math-glyph fallback), `card_frame`/`card_block`, `subcard_frame`/`subcard_block`, `accent_button`/`icon_accent_button`, `toggle_button`/`icon_toggle_button`, `icon_tab_button`, `icon_small_button`, `icon_tree_item`/`vector_tree_row`, `section_micro_label`, `kpi_pill`, `plot_palette`. |
-| `src/icons.rs` | SolidCraft CAD vector icon set (`Icon` enum + `icons::paint`): 26 pixel-aligned geometric vector icons drawn directly via `egui::Painter` in a 16×16 coordinate system (100% theme-reactive, HiDPI-sharp, zero external image assets). |
-| `src/project.rs` | Persistent workspace schema (`schema_version = 2`): `StudioProject`, `StudioDataset`, `DataVector` (`raw_values` + derived `values`), `InterpolationEdit`, `DataSlice` (`ExcludeBad`/`IncludeOnly`), `VectorList`, `IdCase` (`dependents`, `independents`, `gain_constraints`), `GainConstraint`, `CandidateModelResult`, `CaseCvBankResult`, `promote_curve_to_master_by_name`, atomic `.amsp` save (`*.amsp.tmp` → `rename`) & load, `AppPreferences` (`~/.config/authrity_model_studio/settings.json`). |
+| `src/main.rs` | Top-level `eframe::App` (`ModelStudioApp`), CAD shell: Desktop Menu Bar (`File`/`Edit`/`View`/`Tools`/`Help`), global shortcuts (`Ctrl+N/O/S/Shift+S/B`), Recent Projects & Theme persistence, dirty-state close confirmation modal, Main Viewport router, Bottom Status Bar, and integration tests. |
+| `src/ui/ribbon.rs` | Contextual top command ribbon aligned to the content viewport (sub-view tabs, Master `RGA & Conditioning` / `Properties` / `Ref Diff` toggles, Case sub-views, Optimization sub-views, Deployment sub-views). |
+| `src/ui/sidebar.rs` | Left Project Browser with **`Datasets` \| `Controller`** mode switcher (Datasets: expandable `All Vectors`, custom & `fx Calculated` folders; Controller: Multi-controller switcher, `Master Model`, `Cases` with **Case Folders**, `Configuration`, `Optimization`, `Simulation`, `Deployment`). |
+| `src/theme.rs` | Token-driven CAD design system (`ThemeTokens`) with 4 presets (`SolidDark`, `SolidLight`, `NordSlate`, `AmberPhosphor`), crisp system font loader (`install_crisp_fonts` with math-glyph fallback), `card_frame`/`card_block`, `subcard_frame`/`subcard_block`, `accent_button`, `toggle_button`, `icon_tab_button`, `icon_tree_item`/`vector_tree_row`, `section_micro_label`, `kpi_pill`, `plot_palette`. |
+| `src/icons.rs` | Pixel-aligned geometric CAD vector icon set (`Icon` enum + `icons::paint`) drawn directly via `egui::Painter` in a 16×16 coordinate system (100% theme-reactive, HiDPI-sharp, zero external image assets). |
+| `src/project.rs` | Persistent gzip `.amsp` workspace schema (`schema_version = 3`): `StudioProject`, `StudioController`, `StudioDataset`, `DataVector` (`raw_values` + derived `values`), `InterpolationEdit`, `DataSlice`, `VectorList`, `IdCase`, `LpCostCalculatorConfig`, `PricedCvItem`, `SteadyStateOperatingPoint`, `structural_fingerprint`, rolling `.amsp.bak` backup + atomic save (`*.amsp.tmp` → `rename`), and `AppPreferences`. |
 | `src/sysid.rs` | Data loaders (`load_dataset_from_clc`, `load_dataset_from_file`, `load_dataset_from_csv`, `load_dataset_from_questdb`, `list_questdb_tags`, `generate_coupled_mimo_dataset`) and Multi-TTSS Identification Engine (`run_identification_case`, `build_differenced_normal_equations`, `identify_subspace_candidate`, `identify_fir_candidate`, `solve_dense_qp_triplets`, `simulate_step_curves_on_segments`, `fit_fopdt_to_step_curve`). |
-| `src/vector_ops.rs` | Extensible formula parser & evaluator (`evaluate_formula`, `REGISTERED_FUNCTIONS`, `compute_stats`) plus modal variable helpers (`extract_formula_variables`, `substitute_formula_bindings`). Supports `[Tag:Name]`, arithmetic, `ln`, `log10`, `exp`, `abs`, `sqrt`, `clamp`, `min`, `max`, `ema`, `ma`, `despike`, `delay`, `lead`, `diff`, `norm`. |
-| `src/model.rs` | `StudioModel`, `StudioCv`, `StudioMv`, `StudioDv`, `ModelKind` (`Parametric` / `StepResponse`), `fopdt_curve`, `materialize_fopdt_to_step_coefficients`, Gain/RGA/Condition-Number math, `to_json_pretty` (`UnifiedModel`), `to_opcua_yaml`. |
-| `src/simulator.rs` | In-process closed-loop DMC simulator wrapping `authrity_apc_engine::dmc::DmcController` (`run_closed_loop_sim`, `SimConfig`, `SimResult`). |
-| `src/ui/mod.rs` | Shared UI helpers — notably `configure_plot(plot, unlocked)` which locks step plots permanently and keeps time-series plots from hijacking page scroll. |
-| `src/ui/datasets_tab.rs` | Hero Vector Trends & Slice Editor with **`Distributed` \| `Overlay` \| `Common`** plot modes (stacked synchronized subplots, 0–100% normalized overlay, or shared physical Y), tight `[START, END]` framing with bottom labels & 1.5% clickable gutters, real Date/Time X-axis, X-only zoom, draggable resize splitter, viewport-aware `decimate_window_min_max`, `Mark Timeframe` actions, vectors-only legend, collapsible `Data Modifications & Slices` card, and `Create / Edit Calculated Vector` modal (`a + b` variable binder). |
-| `src/ui/cases_tab.rs` | Sub-tabbed Identification Case workbench (**`Variables` \| `Constraints` \| `Models` \| `Predict`**): compact top Case strip with Folder picker & per-Case Sample Time (`dt`), DMC3-inspired Source Datasets + Independents & Dependents tables (with live `Min/Avg/Max/Std/Avg Move` excitation stats & `Stable`/`Ramp` stability toggles), dedicated `Constraints` steady-state gain matrix, `Models` Candidate Comparison Table + overlaid step-response grid (`→ MV` / `→ DV` / `Promote`), and full-canvas `Predict` validation fit + residuals. |
-| `src/ui/variables.rs` | Controller **Configuration** workspace: CV, MV, and DV limits, Ranks, ECE, LP Costs, and tuning tables. |
-| `src/ui/matrix.rs` | Upgraded **Master Model** matrix: Inputs (MVs + DVs) as rows × Outputs (CVs) as columns with inline `Typical Move` column, optional `Scale by Typical Move` vs Unit Step, shared symmetric ±Y scale per Output column, sparse blank cells for zero pairs, `RAMP` badges, click-to-edit Cell Inspector (`Zero`, `Smooth with FOPDT`, `Scale`), and collapsible Gain Matrix / $\kappa(G)$ / RGA diagnostics. |
-| `src/ui/sim_tab.rs` | Closed-Loop DMC Simulator controls, MV/CV trend plots, and stability/solver KPIs. |
-| `src/ui/deploy_tab.rs` | JSON / YAML preview, file export, and HTTP deployment to `controller_host` / `opcua_server`. |
+| `src/vector_ops.rs` | Extensible formula parser & evaluator (`evaluate_formula`, `REGISTERED_FUNCTIONS`, `compute_stats`) plus modal variable helpers (`extract_formula_variables`, `substitute_formula_bindings`). |
+| `src/model.rs` | `StudioModel`, `StudioCv`, `StudioMv`, `StudioDv`, `CurveOp`, `MvOptType`, Gain/Scaled Non-Square RGA/2×2 Collinearity Sweep/Controller Diff math, `to_unified_model`/`from_unified_model`, `to_json_pretty` (`UnifiedModel`), `to_opcua_yaml`, `build_io_rows`, `to_dcs_io_csv`. |
+| `src/simulator.rs` | Interactive in-process Dynamic DMC Simulator wrapping `authrity_apc_engine::dmc::DmcController` (`DynamicSimState`, `refresh_preview`, `step_one`, `reset`, open-loop vs. closed-loop horizon predictions, per-MV windup/RCAS & DV step injection). |
+| `src/ui/mod.rs` | Shared UI helpers — notably `configure_plot(plot, unlocked)` and clean numeric text inputs (`edit_f64` / `edit_opt_f64` without accidental click-drag mutation). |
+| `src/ui/datasets_tab.rs` | Hero Vector Trends & Slice Editor (`Distributed` \| `Overlay` \| `Common`, real Date/Time X-axis, `[START, END]` gutters, X-only zoom, decimation, `Mark Timeframe` actions, `Data Modifications & Slices`, `Create / Edit Calculated Vector` modal). |
+| `src/ui/cases_tab.rs` | Sub-tabbed Identification Case workbench (**`Variables` \| `Constraints` \| `Parameter Trials` \| `Models` \| `Predict`**): Case Folders, per-Case Sample Time (`dt`), Independents/Dependents excitation stats & `Stable`/`Ramp` toggles, `Inputs × Outputs` Gain Constraints grid, Multi-TTSS candidate comparison + step-response overlays, and full-canvas `Predict` validation. |
+| `src/ui/convoluted_tab.rs` | **Convoluted Case** workbench (**`Synthesis` \| `Predict`**): Quick Cascade Chain Builder (`All A_i -> B * B -> C`), editable `Convolve` / `Linear Combine` recipe table pulling curves from Master or any other Case, `Inputs × Outputs` synthesized step-response matrix with Master & source curve overlays, Dataset `Predict` validation, and `Promote -> Master`. |
+| `src/ui/matrix.rs` | Full-bleed **Master Model** matrix (Inputs × Outputs, internal Y-axis ticks & top-right gain pills, `Typical Move` scaling, shared column scale, `RAMP` badges, Ref Controller ghost overlay), **Visual RGA Gain Matrix & Conditioning Workbench** (2×2 violation heat-map, live gain sandbox + `Apply Tweaks to Master`, Scaled Non-Square SVD RGA), **Properties** variable reorder modal, and **Controller Tuning Diff** drawer. |
+| `src/ui/curve_workbench.rs` | Non-destructive **Curve Workbench** modal (`Time Shift`, `Gain Scale / Target K`, `Fit FOPDT`, `Smooth`, `Flatten Tail`, `Pure Ramp`, `Lock`) with live Original vs. Modified step-response comparison. |
+| `src/ui/variables.rs` | Controller **Configuration** workspace: Metadata & Watchdog, Horizons & Solver (`Move Blocking`, `Robustness`), MV, DV, and CV (Limits/Split Ranks/SS & Dyn ECE + Observer/Ramps/Analyzers/PWL Transforms) tables with inline duplicate-name guards. |
+| `src/ui/opt_tab.rs` | **Optimization** workspace (**`Objectives` \| `Priority Ladder` \| `Steady-State Simulator`**): MV `Min Cost`/`Min Move`/`Target` table, **LP Cost Calculator** modal (direct MV + priced CV gain projection), Rank-sorted Constraint Priority Ladder, and live Stage-1 Clarabel Steady-State Simulator with exact dual shadow prices. |
+| `src/ui/sim_tab.rs` | Interactive **Dynamic Simulator** workspace (`Solve`, `Reset`, `Step 1`, `Step +N`, `Play/Pause`, live `M` & `Block` & `Robustness` tuning, Open-Loop vs. Closed-Loop Trend Wall, and native multi-monitor **Pop-Out Trend Wall** via `show_viewport_deferred`). |
+| `src/bundle.rs` | Pure-Rust PKZIP Release Bundle (`.zip`) & SHA-256 `manifest.json` builder (`model.json` + `<Ctrl>_DCS_IO.csv` + `manifest.json` with zero external zip crates). |
+| `src/ui/deploy_tab.rs` | Single-gateway **Deployment** workspace (**`IO & System Tags` \| `Deploy & Export`**): pre-deploy checks, pure-RCAS `SP`/`SP_Target` IO contract, Live `controller_host` inspector (`Start`/`Stop`/`Diff vs. Live`), one-click single-JSON Deploy/Redeploy (with server-side OPC UA sync), and `.zip` Release Bundle / JSON / DCS IO CSV export. |
+| `src/ui/help.rs` | Context-sensitive scrollable `?` **Parameter Guide** modals covering Configuration, Optimization, LP Cost Calculator, Visual RGA Workbench, and Dynamic Simulator. |
 
 ---
 
-## 3. Aspen DMC Collect (`.clc`) Format Reference
+## 3. Step-Test `.clc` Format Reference
 
 Verified against real plant test file `resources/DC4 2011 Response Test.clc` (6.1 MB, 64,613 lines, CRLF):
 
@@ -141,7 +150,6 @@ Single source of truth for the parameters exported by `model_studio`, executed b
 | `rank` / `rank_low` | `1..9999` (`9999` = off) | — | Split High / Low lexicographic priority ranks (`1` = highest) |
 | `ece_high` / `ece_low` | EU (`>=1e6` = off) | — | Steady-State Equal Concern Error (Stage-1 LP/QP) |
 | `dyn_ece_high` / `dyn_ece_low` | EU (`>=1e6` = off) | — | Dynamic Equal Concern Error (Stage-2 QP — sole owner of dynamic CV weighting) |
-| `lp_cost` | `$/EU` (`0.0`) | — | Optional CV economic linear cost (`<0` maximize, `>0` minimize) |
 | `disturbance_model` / `disturbance_tau_min` | `OutputStep` / `InputDisturbance` / `OutputRamp`, `0m = Auto` | — | Per-CV Kalman disturbance observer + lag/drift time constant |
 | `bias_filter` | `0.01..1.0` (`0.5`) | — | Observer innovation gain $K_f$ |
 | `analyzer_delay_min` | `0.0` min | — | Deadtime-compensated analyzer bias delay (leave `0` if deadtime is already in step curves) |
@@ -150,7 +158,7 @@ Single source of truth for the parameters exported by `model_studio`, executed b
 | `is_intermittent`, `intermittent_timeout_min` | `false`, `60m` | — | Lab/GC hold bias between fresh PV updates |
 | `validity_low` / `validity_high` | `Option<f64>` | — | Instrument bad-quality clamp bounds |
 | `transform` | `None` / `PiecewiseLinear` / `Log` | — | Monotonic nonlinear EU ↔ Xf transform |
-| *(Runtime Outputs)* | — | `PV`, `Target`, `Prediction`, `Bias`, `SteadyState`, `Status` | Live measurements, horizon predictions & constraint status |
+| *(Runtime Outputs)* | — | `PV`, `Prediction`, `Bias`, `SteadyState`, `Status` | Live measurements, horizon predictions & constraint status (`Low == High` = Setpoint; `Low < High` = Zone) |
 
 ### Manipulated Variables (`variables.mvs[]`)
 | JSON Field | Units / Default | OPC UA Tag (`<MV>:<Suffix>`) | Purpose |
@@ -162,7 +170,7 @@ Single source of truth for the parameters exported by `model_studio`, executed b
 | `mv_pv_tol` | EU (`0` = off) | — | Directional PV–SP anti-windup guard (combined with `OP >= 99.5%` / `<= 0.5%`) |
 | `optimization_mode`, `lp_cost`, `lp_quad_cost`, `target`, `target_weight` | `MinCost` / `MinMove` / `Target` | `Target` (when IRV active) | Stage-1 economic objective or Ideal Resting Value (IRV) |
 | `validity_low` / `validity_high` | `Option<f64>` | — | MV instrument validity range |
-| *(Runtime IO — Pure RCAS)* | — | `PV`, `SP`, `OP`, `Mode` (`3 = RCAS`), `WhyOff`, `FuturePlan`, `SteadyState`, `LastMove` | Native DCS RCAS handshake (zero `ModeTarget`) |
+| *(Runtime IO — Pure Unidirectional RCAS)* | — | `PV` (DCS→APC), `SP` (DCS→APC live SP / `RCAS_OUT`), `SP_Target` (APC→DCS target / `RCAS_IN`, echoes `SP` when not in RCAS), `OP` (DCS→APC), `Mode` (DCS→APC, `3 = RCAS`), `WhyOff`, `FuturePlan`, `SteadyState`, `LastMove` | Native unidirectional DCS RCAS handshake (zero `ModeTarget`) |
 
 ### Disturbance Variables (`variables.dvs[]`)
 | JSON Field | Units / Default | OPC UA Tag (`<DV>:<Suffix>`) | Purpose |
@@ -180,5 +188,5 @@ cargo test --offline --release --manifest-path model_studio/Cargo.toml
 cargo test --offline --manifest-path apc_engine/Cargo.toml
 ```
 
-- **`model_studio`**: **13/13 release tests passed (0 warnings)** — covering formula ops, real `DC4 2011 Response Test.clc` identification (`AI_RVP_PV`, `DP_DEBUT_PV`, `LI_ACCUM_PV` integrating ramp), vector-scoped vs. global slices, Curve Workbench ops & lock, PWL/Log transforms, multi-controller gzip `.amsp` round-trip, dirty fingerprint + `.amsp.bak` + scaled non-square RGA + Controller Diff, steady-state shadow prices, and Deployment YAML/CSV/pre-deploy contract.
-- **`apc_engine`**: **55/55 tests passed (0 warnings in lib/bin)** — covering sequential lexicographic Stage-1 LP/QP, rank-strict 6-tier Stage-2 QP, increasing-spacing Move Blocking (`M` exact blocks), `Robustness` dial, Directional Anti-Windup + Asymmetric `MaxUp/MaxDn`, 2-state DARE Kalman `InputDisturbance` / `OutputRamp` observers + deadtime-compensated analyzer bias, `P_start` inverse-response skip, integrating zero-slope balance, intermittent analyzer hold, and PWL/Log transforms.
+- **`model_studio`**: **16/16 release tests passed (0 warnings)** — covering formula ops, real `DC4 2011 Response Test.clc` identification (`AI_RVP_PV`, `DP_DEBUT_PV`, `LI_ACCUM_PV` integrating ramp), vector-scoped vs. global slices, Curve Workbench ops & lock, PWL/Log transforms, multi-controller gzip `.amsp` round-trip, dirty fingerprint + `.amsp.bak` + scaled non-square RGA + Controller Diff, LP Cost Calculator + 2×2 RGA sweep & conditioning, Convoluted Case cascade/linear synthesis + `Predict` validation + `.amsp` round-trip, zero-raw-copy Undo/Redo (including Dataset Delete recovery), steady-state shadow prices, and Deployment YAML/CSV/pre-deploy contract.
+- **`apc_engine`**: **46/46 tests passed (0 warnings)** — covering pure `step_response` validation, sequential lexicographic Stage-1 LP/QP, rank-strict 6-tier Stage-2 QP, increasing-spacing Move Blocking (`M` exact blocks), `Robustness` dial (with smooth Stage-2 Setpoint `Low == High` tracking), Directional Anti-Windup + Asymmetric `MaxUp/MaxDn`, 2-state DARE Kalman `InputDisturbance` / `OutputRamp` observers + deadtime-compensated analyzer bias, `P_start` inverse-response skip, integrating zero-slope balance, intermittent analyzer hold, and PWL/Log transforms.

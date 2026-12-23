@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Play, Square, RefreshCw, Server, AlertCircle, Folder } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Play, Square, RefreshCw, Server, AlertCircle, Folder, Upload, CheckCircle2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 
 interface ControllerInfo {
@@ -23,13 +23,18 @@ interface DeploymentPanelProps {
   filterId?: string;
   onSaveConfig?: () => void;
   isSaving?: boolean;
+  canManage?: boolean;
+  onDeployed?: () => void;
 }
 
-export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSaveConfig, isSaving }) => {
+export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSaveConfig, isSaving, canManage = true, onDeployed }) => {
     const [controllers, setControllers] = useState<ControllerInfo[]>([]);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [actionId, setActionId] = useState<string | null>(null);
+    const [deploying, setDeploying] = useState(false);
+    const [deployStatus, setDeployStatus] = useState<{ ok: boolean; text: string } | null>(null);
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
     
     // Map of ControllerID -> Selected Model Filename
     const [selections, setSelections] = useState<Record<string, string>>({});
@@ -109,6 +114,44 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
         }
     };
 
+    const handleUploadDeploy = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        setDeploying(true);
+        setDeployStatus(null);
+        try {
+            const form = new FormData();
+            form.append('file', file, file.name);
+            const res = await apiFetch('/api/deploy', {
+                method: 'POST',
+                body: form,
+            }, true);
+            const text = await res.text();
+            if (!res.ok) {
+                setDeployStatus({ ok: false, text: text || `Deploy failed (${res.status})` });
+            } else {
+                let summary = text || 'Deployed successfully';
+                try {
+                    const parsed = JSON.parse(text);
+                    const modelLabel = parsed.saved_filename || parsed.controller_id || file.name;
+                    const opcNote = parsed.opc_sync_message ? ` • ${parsed.opc_sync_message}` : '';
+                    summary = `Deployed ${modelLabel}${opcNote}`;
+                } catch {
+                }
+                setDeployStatus({ ok: true, text: summary });
+                await fetchControllers();
+                onDeployed?.();
+            }
+        } catch (err: any) {
+            setDeployStatus({ ok: false, text: err?.message || 'Upload failed' });
+        } finally {
+            setDeploying(false);
+            if (fileInputRef.current) {
+                fileInputRef.current.value = '';
+            }
+        }
+    };
+
     const anyRunning = controllers.some(c => parseState(c.state).status === 'Running');
 
     return (
@@ -119,6 +162,22 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                     APC Engine Manager
                 </h3>
                 <div className="flex items-center gap-3">
+                    <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".json,.zip"
+                        onChange={handleUploadDeploy}
+                        className="hidden"
+                    />
+                    <button
+                        onClick={() => canManage && fileInputRef.current?.click()}
+                        disabled={deploying || !canManage}
+                        className="px-3 py-1 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-700 disabled:text-slate-400 rounded text-xs font-bold text-white transition flex items-center gap-1.5 disabled:cursor-not-allowed"
+                        title={canManage ? "Upload a model.json or .zip Release Bundle exported from Model Studio (auto-syncs OPC UA nodes)" : "Engineer or Admin role required to deploy models"}
+                    >
+                        <Upload size={13} />
+                        {deploying ? 'Deploying...' : 'Deploy .json / .zip'}
+                    </button>
                     {onSaveConfig && (
                         <button 
                             onClick={onSaveConfig}
@@ -136,6 +195,16 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
             </div>
 
             <div className="p-4 grid gap-4">
+                {deployStatus && (
+                    <div className={`p-3 rounded text-xs flex items-center gap-2 border ${
+                        deployStatus.ok
+                            ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300'
+                            : 'bg-red-900/20 border-red-500/30 text-red-400'
+                    }`}>
+                        {deployStatus.ok ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
+                        <span className="font-mono break-all">{deployStatus.text}</span>
+                    </div>
+                )}
                 {error && (
                     <div className="bg-red-900/20 border border-red-500/30 text-red-400 p-3 rounded text-xs flex items-center gap-2">
                         <AlertCircle size={14} />
@@ -178,8 +247,8 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                                     <select 
                                         value={selections[c.id] || ""}
                                         onChange={(e) => setSelections(prev => ({...prev, [c.id]: e.target.value}))}
-                                        disabled={isRunning || c.models.length === 0}
-                                        className={`w-full text-xs font-mono rounded px-3 py-2 border bg-slate-900 focus:outline-none focus:ring-1 ${isRunning ? 'border-slate-700 text-slate-500 cursor-not-allowed' : 'border-slate-600 text-slate-300 focus:border-blue-500'}`}
+                                        disabled={!canManage || isRunning || c.models.length === 0}
+                                        className={`w-full text-xs font-mono rounded px-3 py-2 border bg-slate-900 focus:outline-none focus:ring-1 ${!canManage || isRunning ? 'border-slate-700 text-slate-500 cursor-not-allowed' : 'border-slate-600 text-slate-300 focus:border-blue-500'}`}
                                     >
                                         {c.models.length === 0 && <option>No models found</option>}
                                         {c.models.map(m => (
@@ -188,8 +257,9 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                                     </select>
                                 </div>
                                 <button
-                                    onClick={() => isRunning ? handleStop(c.id) : handleStart(c.id)}
-                                    disabled={actionId === c.id || (!isRunning && !selections[c.id])}
+                                    onClick={() => canManage && (isRunning ? handleStop(c.id) : handleStart(c.id))}
+                                    disabled={!canManage || actionId === c.id || (!isRunning && !selections[c.id])}
+                                    title={canManage ? (isRunning ? 'Stop controller worker' : 'Start controller worker') : 'Engineer or Admin role required'}
                                     className={`px-4 rounded text-xs font-bold transition-all flex items-center gap-2 min-w-[100px] justify-center ${
                                         isRunning 
                                         ? 'bg-rose-900/30 text-rose-400 border border-rose-800 hover:bg-rose-900/50' 

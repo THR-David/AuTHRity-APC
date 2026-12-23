@@ -132,6 +132,8 @@ impl InfrastructureConfig {
             client.username = username;
             client.password = None;
         }
+        // Never leak plaintext credential vault over GET /api/infrastructure
+        redacted.username_secrets.clear();
         redacted
     }
 
@@ -491,4 +493,21 @@ fn secret_ref_for_supervisor(supervisor_id: &str) -> String {
         .map(|ch| if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' { ch } else { '_' })
         .collect();
     format!("controller_host_{}", sanitized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacted_for_api_never_exposes_passwords_or_secret_vault() {
+        let cfg = InfrastructureConfig::default();
+        assert!(!cfg.username_secrets.is_empty());
+        let redacted = cfg.redacted_for_api();
+        assert!(redacted.username_secrets.is_empty(), "username_secrets must be stripped");
+        assert!(redacted.hmi_client.password.is_none());
+        assert!(redacted.controller_host_clients.iter().all(|c| c.password.is_none()));
+        let serialized = serde_json::to_string(&redacted).unwrap();
+        assert!(!serialized.contains("\"password\""), "No password field may appear in API payload: {}", serialized);
+    }
 }

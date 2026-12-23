@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { ValueEditorModal } from './ValueEditorModal';
 import { useTagStore } from '../store/tagStore';
 import { useWriteNode } from '../hooks/useWriteNode';
@@ -56,25 +56,7 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
     }
   );
 
-  // ✅ DEBUGGING: Monitor Data Flow
-  useEffect(() => {
-    // Only run this check if we have rows and tags
-    if (rowHeaders.length > 0 && Object.keys(tags).length > 0) {
-        const firstRow = rowHeaders[0];
-        const firstCol = columns.find(c => c.suffix === "PV") || columns[0];
-        
-        const testKey = `${firstRow}:${firstCol.suffix}`;
-        const foundData = tags[testKey];
-
-        console.log(`🔍 [ProcessTable Debug] ${title}`);
-        console.log(`   👉 Row: "${firstRow}" | Suffix: "${firstCol.suffix}"`);
-        console.log(`   👉 Generated Key: "${testKey}"`);
-        console.log(`   👉 Data in 'tags' for this key:`, foundData);
-        console.log(`   👉 Available Keys in 'tags' (first 3):`, Object.keys(tags).slice(0, 3));
-    }
-  }, [tags, rowHeaders, title, columns]);
-
-  const EDITABLE_SUFFIXES = ["Target", "SP", "LowLimit", "HighLimit", "LowLowLimit", "HighHighLimit"];
+  const EDITABLE_SUFFIXES = ["LowLimit", "HighLimit", "LowLowLimit", "HighHighLimit"];
 
   const handleFieldClick = (row: string, colSuffix: string, currentVal: any) => {
       if (EDITABLE_SUFFIXES.includes(colSuffix)) {
@@ -104,7 +86,7 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
         <table className="w-full text-left text-xs table-fixed">
           <thead>
             <tr className="border-b-2 border-slate-700 bg-slate-900/60 text-slate-300">
-              <th className="px-3 py-2 font-extrabold uppercase tracking-wider text-[13px] w-24">Tag</th>
+              <th className="px-3 py-2 font-extrabold uppercase tracking-wider text-[13px] w-36">Tag</th>
               {columns.map(c => (
                   <th key={c.header} className="px-2 py-2 font-extrabold uppercase tracking-wider text-right text-[13px]">{c.header}</th>
               ))}
@@ -124,6 +106,7 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
                     // Special handling for non-OPC columns
                     let val: any;
                     let displayText: string;
+                    let statusTitle: string | undefined = undefined;
                     
                     if (col.suffix === "Description") {
                         // Description comes from YAML config
@@ -133,15 +116,18 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
                         // Status logic depends on variable type
                         const pv = tags[`${rowTag}:PV`]?.value as number;
                         const mode = tags[`${rowTag}:Mode`]?.value as number;
+                        const whyOff = tags[`${rowTag}:WhyOff`]?.value;
+                        const liveCvStatus = tags[`${rowTag}:Status`]?.value;
                         
-                        // Check if this is an MV (has Mode node)
+                        // Check if this is an MV (has Mode node) — Pure Native DCS RCAS
                         if (mode !== undefined) {
-                            // MV Status based on control mode
-                            // 0 = Operator Control, 1 = Local Auto, 2 = Cascade, 3 = Remote Cascade
+                            if (typeof whyOff === 'string' && whyOff.trim() !== '' && whyOff !== 'OK') {
+                                statusTitle = whyOff;
+                            }
                             switch (mode) {
                                 case 3:
-                                    val = "MPC Control";
-                                    displayText = "MPC Control";
+                                    val = "RCAS (APC)";
+                                    displayText = "RCAS (APC)";
                                     break;
                                 case 2:
                                     val = "DCS Cascade";
@@ -152,50 +138,91 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
                                     displayText = "Local Auto";
                                     break;
                                 case 0:
-                                    val = "Operator";
-                                    displayText = "Operator";
+                                    val = "Manual";
+                                    displayText = "Manual";
                                     break;
                                 default:
                                     val = "Unknown Mode";
                                     displayText = "Unknown Mode";
                             }
                         } else {
-                            // CV Status based on alarm limits
-                            const target = tags[`${rowTag}:Target`]?.value as number;
+                            // CV Status: clearly separate current instantaneous PV violations from
+                            // steady-state LP active constraints (`SS HIGH` / `SS LOW` / `SS VIOL`).
                             const low = tags[`${rowTag}:LowLimit`]?.value as number;
                             const high = tags[`${rowTag}:HighLimit`]?.value as number;
                             const lowlow = tags[`${rowTag}:LowLowLimit`]?.value as number;
                             const highhigh = tags[`${rowTag}:HighHighLimit`]?.value as number;
-                            
-                            if (pv !== undefined && low !== undefined && high !== undefined) {
-                                if (lowlow !== undefined && pv <= lowlow) {
-                                    val = "Low Alarm";
-                                    displayText = "Low Alarm";
-                                } else if (highhigh !== undefined && pv >= highhigh) {
-                                    val = "High Alarm";
-                                    displayText = "High Alarm";
-                                } else if (pv <= low) {
-                                    val = "Low Warning";
-                                    displayText = "Low Warning";
-                                } else if (pv >= high) {
-                                    val = "High Warning";
-                                    displayText = "High Warning";
-                                } else if (target !== undefined && Math.abs(pv - target) < 0.5) {
-                                    val = "On Target";
-                                    displayText = "On Target";
+                            const ssVal = tags[`${rowTag}:SteadyState`]?.value as number;
+                            const hasLimits = typeof low === 'number' && typeof high === 'number';
+                            const span = hasLimits ? Math.abs(high - low) : 0;
+                            const isSetpoint = hasLimits && span < 1e-6;
+                            const pvTol = Math.max(span * 1e-3, 1e-4);
+
+                            const ssSuffix =
+                                typeof ssVal === 'number' ? ` · Steady: ${ssVal.toFixed(2)}` : '';
+
+                            if (typeof pv === 'number' && typeof lowlow === 'number' && pv <= lowlow) {
+                                val = "Low Alarm";
+                                displayText = "LO ALARM";
+                                statusTitle = `Current PV (${pv.toFixed(2)}) at/below LowLow alarm (${lowlow.toFixed(2)})${ssSuffix}`;
+                            } else if (typeof pv === 'number' && typeof highhigh === 'number' && pv >= highhigh) {
+                                val = "High Alarm";
+                                displayText = "HI ALARM";
+                                statusTitle = `Current PV (${pv.toFixed(2)}) at/above HighHigh alarm (${highhigh.toFixed(2)})${ssSuffix}`;
+                            } else if (!isSetpoint && hasLimits && typeof pv === 'number' && pv > high + pvTol) {
+                                val = "PV High";
+                                displayText = "PV HIGH";
+                                statusTitle = `Current PV (${pv.toFixed(2)}) is above High Limit (${high.toFixed(2)})${ssSuffix}`;
+                            } else if (!isSetpoint && hasLimits && typeof pv === 'number' && pv < low - pvTol) {
+                                val = "PV Low";
+                                displayText = "PV LOW";
+                                statusTitle = `Current PV (${pv.toFixed(2)}) is below Low Limit (${low.toFixed(2)})${ssSuffix}`;
+                            } else if (typeof liveCvStatus === 'string' && liveCvStatus.trim() !== '') {
+                                val = liveCvStatus;
+                                if (liveCvStatus === 'HighViolation') {
+                                    displayText = 'SS HI VIOL';
+                                    statusTitle = `Current PV is in zone, but Steady State exceeds High Limit (${hasLimits ? high.toFixed(2) : '?'})${ssSuffix}`;
+                                } else if (liveCvStatus === 'LowViolation') {
+                                    displayText = 'SS LO VIOL';
+                                    statusTitle = `Current PV is in zone, but Steady State is below Low Limit (${hasLimits ? low.toFixed(2) : '?'})${ssSuffix}`;
+                                } else if (liveCvStatus === 'HighLimit') {
+                                    displayText = isSetpoint ? 'SETPOINT' : 'SS HIGH';
+                                    statusTitle = isSetpoint
+                                        ? `Setpoint CV (Target ${low.toFixed(2)})${ssSuffix}`
+                                        : `Current PV is in zone; LP optimizer is driving Steady State to High Limit (${hasLimits ? high.toFixed(2) : '?'})${ssSuffix}`;
+                                } else if (liveCvStatus === 'LowLimit') {
+                                    displayText = isSetpoint ? 'SETPOINT' : 'SS LOW';
+                                    statusTitle = isSetpoint
+                                        ? `Setpoint CV (Target ${low.toFixed(2)})${ssSuffix}`
+                                        : `Current PV is in zone; LP optimizer is driving Steady State to Low Limit (${hasLimits ? low.toFixed(2) : '?'})${ssSuffix}`;
                                 } else {
-                                    val = "Normal";
-                                    displayText = "Normal";
+                                    displayText = isSetpoint ? 'SETPOINT' : 'ZONE OK';
+                                    statusTitle = isSetpoint
+                                        ? `Setpoint CV (Low == High == ${low.toFixed(2)})${ssSuffix}`
+                                        : hasLimits
+                                            ? `Zone CV [${low.toFixed(2)}, ${high.toFixed(2)}] — PV & Steady State inside limits${ssSuffix}`
+                                            : undefined;
                                 }
+                            } else if (hasLimits && typeof pv === 'number') {
+                                val = isSetpoint ? "Setpoint" : "Zone OK";
+                                displayText = isSetpoint ? "SETPOINT" : "ZONE OK";
                             } else {
                                 val = "No Data";
-                                displayText = "No Data";
+                                displayText = "NO DATA";
                             }
                         }
                     } else {
                         // Regular OPC UA node
                         val = tagData ? tagData.value : "-";
                         displayText = typeof val === 'number' ? val.toFixed(2) : String(val);
+                        if (col.suffix === "SP") {
+                            const spTarget = tags[`${rowTag}:SP_Target`]?.value;
+                            if (typeof spTarget === 'number') {
+                                statusTitle = `Live DCS SP (read-only) · APC SP_Target: ${spTarget.toFixed(2)}`;
+                            } else {
+                                statusTitle = 'Live DCS SP (read-only)';
+                            }
+                        }
                     }
                     
                     const isEditableCol = EDITABLE_SUFFIXES.includes(col.suffix);
@@ -206,16 +233,31 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
                     const lowLimTag = tags[`${rowTag}:LowLimit`];
                     const highLim = highLimTag && typeof highLimTag.value === 'number' ? highLimTag.value : undefined;
                     const lowLim = lowLimTag && typeof lowLimTag.value === 'number' ? lowLimTag.value : undefined;
+                    const hasLimPair = highLim !== undefined && lowLim !== undefined;
+                    const limSpan = hasLimPair ? Math.abs(highLim - lowLim) : 0;
+                    const isSetpointRow = hasLimPair && limSpan < 1e-6;
+                    const limTol = Math.max(limSpan * 2.5e-3, 1e-3);
 
                     let constraintStyle = "";
-                    let valNum = typeof val === 'number' ? val : parseFloat(String(val));
+                    const valNum = typeof val === 'number' ? val : parseFloat(String(val));
                     
-                    // Highlighting for PV and OP
-                    if ((col.suffix === "PV" || col.suffix === "OP") && !isNaN(valNum)) {
-                        if (highLim !== undefined && valNum >= highLim) {
-                             constraintStyle = "bg-amber-900/40 text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.2)] font-black border border-amber-500/30 rounded px-1";
-                        } else if (lowLim !== undefined && valNum <= lowLim) {
-                             constraintStyle = "bg-amber-900/40 text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.2)] font-black border border-amber-500/30 rounded px-1";
+                    // Highlighting for current PV/OP exceeding zone limits
+                    if ((col.suffix === "PV" || col.suffix === "OP") && !isNaN(valNum) && !isSetpointRow) {
+                        if (highLim !== undefined && valNum > highLim + limTol) {
+                             constraintStyle = "bg-red-950/60 text-red-200 shadow-[0_0_10px_rgba(239,68,68,0.2)] font-black border border-red-500/40 rounded px-1";
+                        } else if (lowLim !== undefined && valNum < lowLim - limTol) {
+                             constraintStyle = "bg-red-950/60 text-red-200 shadow-[0_0_10px_rgba(239,68,68,0.2)] font-black border border-red-500/40 rounded px-1";
+                        }
+                    }
+
+                    // Highlighting for Steady State riding or violating active LP limits
+                    if (col.suffix === "SteadyState" && !isNaN(valNum) && !isSetpointRow && hasLimPair) {
+                        if (valNum > highLim + limTol || valNum < lowLim - limTol) {
+                            constraintStyle = "text-red-300 font-bold bg-red-950/50 border border-red-500/40 rounded px-1";
+                            statusTitle = `Steady State violates ${valNum > highLim ? 'High' : 'Low'} Limit`;
+                        } else if (Math.abs(valNum - highLim) <= limTol || Math.abs(valNum - lowLim) <= limTol) {
+                            constraintStyle = "text-amber-300 font-semibold bg-amber-950/40 border border-amber-500/30 rounded px-1";
+                            statusTitle = `Active LP constraint: Steady State at ${Math.abs(valNum - highLim) <= limTol ? 'High' : 'Low'} Limit`;
                         }
                     }
 
@@ -223,25 +265,34 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
                         <td key={col.header} className="px-2 py-1 text-right text-xs">
                             <span 
                                 onClick={() => isEditableCol && handleFieldClick(rowTag, col.suffix, val)}
+                                title={statusTitle}
                                 className={`
                                     inline-block cursor-default transition-all duration-150 px-1 rounded-sm
                                     ${constraintStyle}
                                     ${isEditableCol ? 'hover:text-emerald-400 cursor-pointer hover:scale-105' : ''}
                                     ${!constraintStyle && (col.suffix === "PV" || col.suffix === "OP") ? 'text-cyan-300 font-bold text-[13px]' : ''}
-                                    ${!constraintStyle && col.suffix !== "PV" && col.suffix !== "OP" ? 'font-mono text-slate-300' : ''}
+                                    ${!constraintStyle && col.suffix === "SP_Target" ? 'font-mono text-emerald-300 font-semibold' : ''}
+                                    ${!constraintStyle && col.suffix !== "PV" && col.suffix !== "OP" && col.suffix !== "SP_Target" ? 'font-mono text-slate-300' : ''}
                                     ${col.suffix === "Status" ? (() => {
                                         // MV Status Colors
-                                        if (displayText === "MPC Control") return 'text-emerald-400 font-bold text-[11px] uppercase tracking-wide';
+                                        if (displayText === "RCAS (APC)") return 'text-emerald-400 font-bold text-[11px] uppercase tracking-wide';
                                         if (displayText === "DCS Cascade") return 'text-blue-400 font-semibold text-[11px] uppercase tracking-wide';
                                         if (displayText === "Local Auto") return 'text-yellow-400 font-semibold text-[11px] uppercase tracking-wide';
-                                        if (displayText === "Operator") return 'text-orange-400 font-semibold text-[11px] uppercase tracking-wide';
+                                        if (displayText === "Manual") return 'text-orange-400 font-semibold text-[11px] uppercase tracking-wide';
                                         if (displayText === "Unknown Mode") return 'text-red-400 font-semibold text-[11px] uppercase tracking-wide';
                                         
-                                        // CV Status Colors
-                                        if (displayText === "Low Alarm" || displayText === "High Alarm") return 'text-red-400 font-bold text-[11px] uppercase tracking-wide';
-                                        if (displayText === "Low Warning" || displayText === "High Warning") return 'text-yellow-400 font-semibold text-[11px] uppercase tracking-wide';
-                                        if (displayText === "On Target") return 'text-emerald-400 font-semibold text-[11px] uppercase tracking-wide';
-                                        if (displayText === "Normal") return 'text-slate-400 font-normal text-[11px] uppercase';
+                                        // CV Status Colors (Current PV alarms/violations vs Steady-State LP constraints)
+                                        if (displayText === "LO ALARM" || displayText === "HI ALARM" || displayText === "SS HI VIOL" || displayText === "SS LO VIOL") {
+                                            return 'text-red-400 font-bold text-[11px] uppercase tracking-wide';
+                                        }
+                                        if (displayText === "PV HIGH" || displayText === "PV LOW") {
+                                            return 'text-orange-400 font-bold text-[11px] uppercase tracking-wide';
+                                        }
+                                        if (displayText === "SS HIGH" || displayText === "SS LOW") {
+                                            return 'text-amber-300 font-semibold text-[11px] uppercase tracking-wide';
+                                        }
+                                        if (displayText === "SETPOINT") return 'text-emerald-400 font-semibold text-[11px] uppercase tracking-wide';
+                                        if (displayText === "ZONE OK") return 'text-sky-400 font-medium text-[11px] uppercase';
                                         return 'text-slate-500 font-normal text-[11px] uppercase';
                                     })() : ''}
                                     ${col.suffix === "Description" ? 'text-slate-400 text-[11px] font-normal' : ''}

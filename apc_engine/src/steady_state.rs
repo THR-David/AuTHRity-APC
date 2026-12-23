@@ -19,7 +19,7 @@ const SLACK_LOCK_TOL: f64 = 1e-5;
 const FEASIBILITY_ZERO_TOL: f64 = 1e-4;
 
 /// Sentinel CV priority rank indicating a disabled / monitoring-only limit side
-/// (matches the classic DMCplus/DMC3 convention where Rank 9999 is ignored).
+/// (Rank 9999 or higher marks a constraint side as disabled / indication-only).
 pub const RANK_DISABLED: u32 = 9999;
 
 /// Sentinel Equal Concern Error (ECE) indicating a disabled / zero-concern limit side
@@ -85,8 +85,6 @@ pub struct SteadyStateInput<'a> {
     pub cv_ece_high: &'a [f64],
     /// Equal Concern Error Lower per CV (engineering units, > 0)
     pub cv_ece_low: &'a [f64],
-    /// Linear economic LP cost per CV ($/unit: <0 maximize, >0 minimize)
-    pub cv_lp_costs: &'a [f64],
     /// Solver tolerance
     pub solver_tolerance: f64,
     /// Solver max iterations
@@ -368,16 +366,6 @@ pub fn solve_steady_state(input: &SteadyStateInput) -> SteadyStateResult {
 
             p_diag[j] = p_jj;
             q[j] = q_j;
-        }
-
-        // CV linear LP cost: c_cv^T * (y_ss_free + G * Δu_ss) => (G^T * c_cv)^T * Δu_ss
-        for i in 0..num_cv {
-            let c_cv = input.cv_lp_costs.get(i).copied().unwrap_or(0.0);
-            if c_cv.abs() > 1e-12 {
-                for j in 0..num_mv {
-                    q[j] += c_cv * input.gain_matrix[(i, j)];
-                }
-            }
         }
 
         // Keep tiny positive slack penalty so active slacks stay tightly at minimum inside lock tolerance,

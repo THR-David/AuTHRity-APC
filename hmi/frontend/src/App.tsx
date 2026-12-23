@@ -53,8 +53,10 @@ function App() {
 
   const [wsConnected, setWsConnected] = useState(false); 
   // DON'T subscribe to tags here - it causes re-render on every update!
-  // Only import the update function
   const updateTag = useTagStore(state => state.updateTag);
+  const updateTags = useTagStore(state => state.updateTags);
+  const resetTags = useTagStore(state => state.resetTags);
+  const [modelsVersion, setModelsVersion] = useState(0);
   
   const [descriptions, setDescriptions] = useState<Record<string, string>>({});
   
@@ -75,6 +77,7 @@ function App() {
   const [dataStale, setDataStale] = useState(false);
     const [controllerRunning, setControllerRunning] = useState<boolean | null>(null);
     const [controllerSummary, setControllerSummary] = useState<any | null>(null);
+    const [modelSampleTime, setModelSampleTime] = useState<number>(10);
 
   const ws = useRef<WebSocket | null>(null);
 
@@ -275,58 +278,94 @@ function App() {
         };
         }, [activeModel, authenticated]);
 
-  // 2. WEBSOCKET
+  // 2. WEBSOCKET (with rAF batching + exponential-backoff auto-reconnect)
   useEffect(() => {
-        if (!authenticated) return;
-    // Persistent WebSocket connection - Initialize once
-    if (ws.current) return;
+    if (!authenticated || forcePasswordChange) return;
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = window.location.host; 
-    const url = `${protocol}//${host}/ws`;
-    
-    const socket = new WebSocket(url);
-    ws.current = socket;
+    let disposed = false;
+    let reconnectAttempt = 0;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let rafId: number | null = null;
+    let pendingBatch: OpcUpdate[] = [];
 
-    socket.onopen = () => {
+    const flushBatch = () => {
+      rafId = null;
+      if (pendingBatch.length === 0) return;
+      const batch = pendingBatch;
+      pendingBatch = [];
+      updateTags(batch);
+    };
+
+    const connect = () => {
+      if (disposed) return;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = `${protocol}//${window.location.host}/ws`;
+      const socket = new WebSocket(url);
+      ws.current = socket;
+
+      socket.onopen = () => {
+        if (disposed) {
+          socket.close();
+          return;
+        }
+        reconnectAttempt = 0;
         setWsConnected(true);
-        // Ask backend to refresh data immediately
-        if (ws.current) {
-            ws.current.send(JSON.stringify({ type: "REFRESH" }));
+        socket.send(JSON.stringify({ type: 'REFRESH' }));
+      };
+
+      socket.onclose = () => {
+        setWsConnected(false);
+        if (ws.current === socket) {
+          ws.current = null;
         }
+        if (!disposed) {
+          const delayMs = Math.min(1000 * Math.pow(2, reconnectAttempt), 10000);
+          reconnectAttempt = Math.min(reconnectAttempt + 1, 5);
+          reconnectTimer = setTimeout(connect, delayMs);
+        }
+      };
+
+      socket.onerror = () => {
+        socket.close();
+      };
+
+      socket.onmessage = (event) => {
+        try {
+          const msg: OpcUpdate = JSON.parse(event.data);
+          pendingBatch.push(msg);
+          if (rafId === null) {
+            rafId = window.requestAnimationFrame(flushBatch);
+          }
+
+          if (msg.node_id.endsWith(':OperatingMode')) {
+            const msgPrefix = msg.node_id.replace(':OperatingMode', '');
+            const currentPrefix = useTagStore.getState().tags['_systemPrefix']?.value;
+            if (currentPrefix && msgPrefix === currentPrefix) {
+              const mode = Number(msg.value);
+              setCalcOn(mode >= 1);
+              setControlEnable(mode === 2);
+            }
+          }
+        } catch (e) {
+          console.error(e);
+        }
+      };
     };
 
-    socket.onclose = () => { 
-        setWsConnected(false);
+    connect();
+
+    return () => {
+      disposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      pendingBatch = [];
+      if (ws.current) {
+        ws.current.close();
         ws.current = null;
+      }
+      setWsConnected(false);
     };
-    
-    socket.onmessage = (event) => {
-      try {
-        const msg: OpcUpdate = JSON.parse(event.data);
-        updateTag(msg); // Use Zustand store update
-        
-        // IMPORTANT: Only update toggles if this is the active model's OperatingMode
-        if (msg.node_id.endsWith(":OperatingMode")) {
-             const msgPrefix = msg.node_id.replace(":OperatingMode", "");
-             const currentPrefix = useTagStore.getState().tags["_systemPrefix"]?.value;
-             if (currentPrefix && msgPrefix === currentPrefix) {
-                 const mode = Number(msg.value);
-                 // console.log(`🎛️  OperatingMode received: ${mode} from ${msg.node_id} (active model)`);
-                 setCalcOn(mode >= 1);
-                 setControlEnable(mode === 2);
-             }
-        }
-      } catch (e) { console.error(e); }
-    };
-    
-    return () => { 
-        // In development (Strict Mode), effects run twice. 
-        // We want to keep the connection if possible, or close it cleanly.
-        socket.close();
-        ws.current = null;
-    };
-    }, [authenticated]); // Dependency array empty -> Run once on mount
+  }, [authenticated, forcePasswordChange, updateTags]);
 
   // 3. SYNC TOGGLE STATES FROM OPC UA VALUES (Initial Load Only)
   useEffect(() => {
@@ -399,6 +438,19 @@ function App() {
 
                 setControllerRunning(parseIsRunning(target.state));
                 setControllerSummary(target);
+
+                // Fetch sample_time once for accurate PredictionGraph time axis
+                try {
+                    const modelRes = await fetch(`/api/controller/model?controller_id=${encodeURIComponent(target.id)}`);
+                    if (modelRes.ok) {
+                        const modelData = await modelRes.json();
+                        const ts = modelData?.tuning?.sample_time ?? modelData?.sample_time;
+                        if (typeof ts === 'number' && ts > 0 && !isCancelled) {
+                            setModelSampleTime(ts);
+                        }
+                    }
+                } catch {
+                }
             } catch {
             }
         };
@@ -518,6 +570,7 @@ function App() {
             setRole('viewer');
             setForcePasswordChange(false);
             setShowPasswordDialog(false);
+            resetTags();
             if (ws.current) {
                 ws.current.close();
                 ws.current = null;
@@ -610,6 +663,7 @@ function App() {
                 allowSettings={canEngineer}
                 username={username}
                 role={role}
+                modelsVersion={modelsVersion}
                 onChangePassword={openChangePassword}
                 onLogout={onLogout}
             />
@@ -620,7 +674,7 @@ function App() {
         {activeModel === "Settings" ? (
             canEngineer ? <SettingsView isAdmin={canAdmin} /> : <div className="h-full flex items-center justify-center text-slate-500">Forbidden</div>
         ) : activeModel === "Plant Overview" ? (
-            <PlantOverview wsRef={ws} onSelectModel={setActiveModel} />
+            <PlantOverview wsRef={ws} onSelectModel={setActiveModel} currentRole={role} />
         ) : (
             <>
                 <header className="h-16 bg-slate-900 border-b border-slate-800 flex items-center justify-between px-8 shadow-sm z-10 shrink-0">
@@ -682,7 +736,6 @@ function App() {
                                     { header: "Status", suffix: "Status" },
                                     { header: "Low", suffix: "LowLimit" },
                                     { header: "PV", suffix: "PV" },
-                                    { header: "Target", suffix: "Target" },
                                     { header: "Steady", suffix: "SteadyState" },
                                     { header: "High", suffix: "HighLimit" },
                                 ]}
@@ -696,6 +749,7 @@ function App() {
                                     wsRef={ws} 
                                     currentRole={role}
                                     columns={[
+                                        { header: "Description", suffix: "Description" },
                                         { header: "Low",    suffix: "LowLimit" },
                                         { header: "PV",     suffix: "PV" },
                                         { header: "High",   suffix: "HighLimit" },
@@ -716,7 +770,6 @@ function App() {
                                     { header: "Low", suffix: "LowLimit" },
                                     { header: "PV", suffix: "PV" },
                                     { header: "SP", suffix: "SP" },
-                                    { header: "Target", suffix: "Target" },
                                     { header: "Steady", suffix: "SteadyState" },
                                     { header: "High", suffix: "HighLimit" },
                                     { header: "Move", suffix: "LastMove" },
@@ -727,7 +780,7 @@ function App() {
                             <PredictionGraph 
                                 cvList={cvList}
                                 mvList={mvList}
-                                sampleTime={20}
+                                sampleTime={modelSampleTime}
                             />
                         </div>
                     )}
@@ -751,9 +804,11 @@ function App() {
                             <TuningTab 
                                 cvList={cvList}
                                 mvList={mvList}
+                                dvList={dvList}
                                 descriptions={descriptions}
                                 wsRef={ws}
                                 systemPrefix={systemPrefix}
+                                currentRole={role}
                             />
                         </div>
                     )}
@@ -765,6 +820,8 @@ function App() {
                                 cvList={cvList}
                                 mvList={mvList}
                                 dvList={dvList}
+                                currentRole={role}
+                                onDeployed={() => setModelsVersion(v => v + 1)}
                             />
                         </div>
                     )}
@@ -777,7 +834,7 @@ function App() {
                         </div>
                     )}
                     <div className="text-center text-xs text-slate-600 mt-8 mb-4">
-                        AuTHRity Web HMI v0.4 • Powered by Rust & React
+                        AuTHRity 2.0 Web HMI • Powered by Rust & React
                     </div>
                 </main>
             </>

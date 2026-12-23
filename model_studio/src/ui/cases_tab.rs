@@ -1,5 +1,5 @@
 // src/ui/cases_tab.rs
-// DMCplus / DMC3-inspired Sub-Tabbed Identification Case Workbench:
+// Sub-Tabbed Identification Case Workbench:
 //   • Variables        — Source Datasets + Independents (U) & Dependents (Y) tables with live excitation stats
 //   • Parameter Trials — TTSS Templates (15..60, 30..90, 45..180, 90..360, 75..600) + Subspace & FIR trial tables
 //   • Constraints      — Dedicated Steady-State Gain Constraints matrix (blank = free, number = exact K_ss, 0 = exclude)
@@ -80,6 +80,7 @@ pub struct CasesTabState {
     pub scale_by_typical_move: bool,
     pub show_all_dependents_matrix: bool,
     pub unlock_fit_zoom: bool,
+    pub conv_ui: crate::ui::convoluted_tab::ConvolutedUiState,
 }
 
 impl CasesTabState {
@@ -166,6 +167,7 @@ impl Default for CasesTabState {
             scale_by_typical_move: false,
             show_all_dependents_matrix: true,
             unlock_fit_zoom: false,
+            conv_ui: crate::ui::convoluted_tab::ConvolutedUiState::default(),
         }
     }
 }
@@ -205,6 +207,21 @@ pub fn show(
 
     let trigger_run = std::mem::take(&mut state.pending_run);
     let promote_all = std::mem::take(&mut state.pending_promote_all);
+
+    // Dispatch Convoluted Cases cleanly to their dedicated Synthesis | Predict workbench
+    if project.ctrl().cases[case_idx].is_convoluted() {
+        crate::ui::convoluted_tab::show(
+            ui,
+            project,
+            case_idx,
+            state,
+            tokens,
+            trigger_run,
+            promote_all,
+        );
+        return;
+    }
+
     let case_folders_snapshot = project.ctrl().case_folders.clone();
 
     // --- Top Clean Single-Row Case Strip ---
@@ -829,7 +846,7 @@ fn show_variables_subtab(
 }
 
 // =========================================================================
-// SUB-TAB 2: PARAMETER TRIALS (DMC3-style TTSS Templates + Trial Tables)
+// SUB-TAB 2: PARAMETER TRIALS (Multi-TTSS Templates + Trial Tables)
 // =========================================================================
 fn show_trials_subtab(
     ui: &mut egui::Ui,
@@ -1360,6 +1377,7 @@ fn show_models_subtab(
                             match cand.family {
                                 ModelFamily::Subspace => tokens.info,
                                 ModelFamily::Fir => tokens.ok,
+                                ModelFamily::Synthesized => tokens.teal,
                             }
                         } else {
                             palette[c_idx % palette.len()]
@@ -1782,6 +1800,7 @@ fn show_models_subtab(
                                                 let sel_col = match sel_cand.family {
                                                     ModelFamily::Subspace => tokens.info,
                                                     ModelFamily::Fir => tokens.ok,
+                                                    ModelFamily::Synthesized => tokens.teal,
                                                 };
                                                 plot_ui.line(
                                                     Line::new(sel_pts)
@@ -1872,6 +1891,17 @@ fn show_models_subtab(
 // =========================================================================
 // SUB-TAB 5: PREDICT (Date/Time X-Axis + Clean Breaks Across Excluded Slices)
 // =========================================================================
+pub(crate) fn show_predict_subtab_pub(
+    ui: &mut egui::Ui,
+    project: &mut StudioProject,
+    case_idx: usize,
+    state: &mut CasesTabState,
+    tokens: &ThemeTokens,
+    run_requested: &mut bool,
+) {
+    show_predict_subtab(ui, project, case_idx, state, tokens, run_requested);
+}
+
 fn show_predict_subtab(
     ui: &mut egui::Ui,
     project: &mut StudioProject,
@@ -1880,13 +1910,20 @@ fn show_predict_subtab(
     tokens: &ThemeTokens,
     run_requested: &mut bool,
 ) {
+    let is_conv = project.ctrl().cases[case_idx].is_convoluted();
     if project.ctrl_mut().cases[case_idx].results.is_empty() {
         tokens.card_block(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(36.0);
-                ui.label(RichText::new("No predictions yet — run Identify Case first.").size(14.5).strong());
+                let msg = if is_conv {
+                    "No synthesized curves yet — click Synthesize first."
+                } else {
+                    "No predictions yet — run Identify Case first."
+                };
+                let btn = if is_conv { "Synthesize" } else { "Identify Case" };
+                ui.label(RichText::new(msg).size(14.5).strong());
                 ui.add_space(10.0);
-                if tokens.icon_accent_button(ui, Icon::Play, "Identify Case", tokens.accent_cases).clicked() {
+                if tokens.icon_accent_button(ui, Icon::Play, btn, tokens.accent_cases).clicked() {
                     *run_requested = true;
                 }
                 ui.add_space(36.0);
@@ -1936,6 +1973,20 @@ fn show_predict_subtab(
 
             let bank_ro = &project.ctrl_mut().cases[case_idx].results[sel_cv_slot];
             let sel_cand = &bank_ro.candidates[bank_ro.selected_candidate];
+            if sel_cand.times.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(28.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "No validation time-series for '{}' — select a Validation Dataset containing both Target Input(s) and '{}', then click Synthesize.",
+                            bank_ro.cv_name, bank_ro.cv_name
+                        ))
+                        .color(tokens.text_muted),
+                    );
+                    ui.add_space(28.0);
+                });
+                return;
+            }
             let epoch0 = sel_cand.start_epoch_sec;
 
             ui.horizontal_wrapped(|ui| {
@@ -2101,6 +2152,7 @@ fn candidate_visible(cand: &crate::project::CandidateModelResult, state: &CasesT
     let fam_ok = match cand.family {
         ModelFamily::Subspace => state.show_subspace,
         ModelFamily::Fir => state.show_fir,
+        ModelFamily::Synthesized => true,
     };
     let con_ok = if cand.constrained {
         state.show_constrained

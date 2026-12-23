@@ -225,6 +225,7 @@ dependencies = [
  "anyhow",
  "argon2",
  "async-opcua",
+ "async-trait",
  "axum",
  "chrono",
  "futures",

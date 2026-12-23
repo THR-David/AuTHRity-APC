@@ -14,7 +14,8 @@ tower = { version = "0.4", features = ["util"] }
 tower-http = { version = "0.5", features = ["fs", "trace", "cors"] }
 
 # 3. Authentication (Login Session)
-tower-sessions = "0.12" 
+tower-sessions = "0.12"
+async-trait = "0.1"
 sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "sqlite"] }
 argon2 = "0.5"
 time = "0.3"

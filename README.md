@@ -1,224 +1,161 @@
 # AuTHRity
 
-Advanced Process Control in Rust over OPC UA.
+**Industrial Advanced Process Control (APC) in Rust over OPC UA.**
 
-AuTHRity is an industrial Advanced Process Control (APC) platform for deploying and operating DMC/MPC controllers against live plant tags through OPC UA. It is designed for the full controller lifecycle: model creation, simulation, deployment, supervision, and operator visibility.
+AuTHRity is an end-to-end platform for modeling, simulating, deploying, and operating Two-Stage Ranked LP/QP + Dynamic QP DMC/MPC controllers against live plant tags over OPC UA.
 
-## Quick Overview
+---
 
-This system provides a practical path from model to closed-loop execution:
+## Platform Components
 
-- **Offline modeling & identification**: `model_studio` is a native Rust (`egui`) DMCplus-style engineering workbench for Aspen `.clc` / CSV / QuestDB step-test preparation, non-destructive vector conditioning, Multi-TTSS Subspace + FIR identification (with exact steady-state gain Clarabel QP constraints), Master Model assembly, and in-process closed-loop DMC simulation.
-- **Controller execution**: `apc_engine` runs a Two-Stage Ranked LP/QP + Dynamic QP DMC loop each scan over OPC UA, reads live CV/MV/DV states and limits, solves constrained moves, and writes setpoints under pure native DCS Remote Cascade (RCAS).
-- **Operational supervision**: `controller_host` handles deployment/versioned model storage and starts/stops controller instances as managed processes.
-- **Education and system testing**: `virtual_plant` simulates representative unit behavior (Debutanizer/CSTR) for learning APC workflows and testing the AuTHRity stack behavior end-to-end.
-- **Operator and engineer workflow**: `hmi` provides real-time visibility, tuning, RBAC, historian trends, and deployment actions through a Rust backend + React frontend.
-- **Interoperability**: `opcua_server` exposes/hosts process nodes so the stack can integrate with DCS/PLC environments using standard OPC UA patterns.
+AuTHRity separates offline engineering, real-time control execution, supervision, operator HMI, and process simulation across clean Rust services sharing a single pure-RCAS OPC UA tag contract:
 
-The design separates concerns across services so control logic, supervision, simulation, and UI can evolve independently while sharing a consistent tag model.
+- **`model_studio`** *(Native Rust / `egui` APC Modeling Workbench)* — Step-test data acquisition (`.clc`, CSV/TXT, QuestDB), non-destructive vector conditioning, Multi-TTSS Block-Hankel SVD **Subspace** + **Regularized FIR** identification (with exact steady-state gain Clarabel QP constraints), **Convoluted Cases** (cascade convolution & linear curve synthesis), Master Model assembly with **Curve Workbench**, **Visual RGA Gain Matrix & Collinearity Explorer**, **LP Cost Calculator**, **Stage-1 Steady-State Simulator**, interactive **Dynamic Simulator** (with multi-monitor Pop-Out Trend Wall), multi-controller gzip `.amsp` workspaces with Undo/Redo, and single-gateway deployment (`.json` / SHA-256 `.zip` Release Bundles).
+- **`apc_engine`** *(Controller Runtime)* — Pure `step_response` Two-Stage Ranked LP/QP + Sparse Dynamic QP DMC controller (`clarabel`) executing over OPC UA with split High/Low CV ranks, `Dyn ECE`, pure `[Low, High]` Setpoint/Zone bounds, integrating/ramp CVs, non-uniform `move_blocking`, online `Robustness`, Kalman disturbance observers (`OutputStep`, `InputDisturbance`, `OutputRamp`), deadtime-compensated analyzer bias, nonlinear PWL/Log transforms, directional anti-windup, watchdog shedding, and Pure Native DCS Remote Cascade (`Mode == 3`, split unidirectional `SP` / `SP_Target`).
+- **`controller_host`** *(Single-Gateway Supervisor)* — Stores versioned model JSONs, validates `step_response` `.json` or SHA-256 `.zip` Release Bundles, automatically generates pure-RCAS OPC UA node maps and non-destructively merges them into `opcua_server`, and starts/stops `apc_engine` worker processes.
+- **`hmi`** *(Rust Axum Backend + React/TS Frontend)* — Real-time WebSocket operator/engineer HMI with Auth/RBAC (SQLite + Argon2id, audit log), QuestDB historian trends, live `SP` vs `SP_Target` / `Robustness` / `WhyOff` / `CV:Status` / `ActiveConstraints` diagnostics, and single-file `.json` / `.zip` Release Bundle deployment.
+- **`opcua_server`** *(OPC UA Process Server)* — Hosts the live process namespace with non-destructive YAML node merge hot-reload (preserving active operator limits and values) and endpoint security management.
+- **`virtual_plant`** *(Pure-RCAS Plant Simulator & Step-Test Generator)* — Three built-in plants + an optional generic model-driven runner, all enforcing native DCS RCAS (`SP`/`SP_Target` + heartbeat watchdog), plus built-in `--generate-steptest` CSV and `--extract-model` JSON/YAML CLI modes.
 
-## Node-RED Bridge (Optional)
-
-Node-RED can be used as an OPC UA ⇄ OPC DA translation layer between AuTHRity and legacy DCS systems.
-This provides a practical way to handle mode handshakes and write mapping without building a custom bridge service.
+---
 
 ## Architecture Overview
 
 ```
 ┌─────────────────┐      OPC UA       ┌──────────────────┐
-│     DCS/PLC     │◄────────────────► │  OPC UA Server   │
-│                 │                   │                  │
-└─────────────────┘                   └───────────────┬──┘
-                                         ▲            │
-                                  OPC UA │            │ OPC UA
-                                         ▼            │
-┌─────────────────┐           ┌──────────────────┐    │
-│ Controller Host │──────────►│    APC Engine    │    │
-│  (Supervisor)   │   spawns  │  (Child Process) │    │
-└─────────────────┘           └──────────────────┘    │
-         ▲                                            │
-         │ HTTP (Control API)                         │
-         │                                            │
-┌────────┴───────────────────────────────┐            │
-│         HMI Backend (Rust)             │◄───────────┘
-│  • WebSocket Server                    │
-│  • OPC UA Bridge                       │◄────►┌───────────────────────┐
-└────────────────────────────────────────┘      │       QuestDB         │
-         ▲                                      │  • Process Historian  │ 
-         │                                      │  • Trends             │
-         │ WebSocket/HTTP                       │  • step-response      │                                   
-         ▼                                      └───────────────────────┘
-┌────────────────────────────────────────┐
-│       HMI Frontend (React/TS)          │
-│  • Process Tables & Tuning             │
-│  • Real-time Visualization             │
-└────────────────────────────────────────┘
+│  DCS / PLC (or  │◄────────────────► │   OPC UA Server  │
+│  Virtual Plant) │  SP / SP_Target   └────┬─────────▲───┘
+└─────────────────┘    Mode == 3           │         │ Non-destructive
+                                    OPC UA │         │ YAML node merge
+┌─────────────────┐   .json / .zip         ▼         │ (HTTP :9090)
+│  Model Studio   │──────────────────►┌──────────────┴───┐      spawns      ┌──────────────────┐
+│ (Offline Eng.)  │   HTTP (:8080)    │ Controller Host  │─────────────────►│    APC Engine    │
+└─────────────────┘                   │ (Single Gateway) │                  │  (DMC Workers)   │
+                                      └────────▲─────────┘                  └──────────────────┘
+                                               │ HTTP (Deploy & Lifecycle)
+                                      ┌────────┴──────────────────────┐     ┌──────────────────┐
+                                      │      HMI Backend (Rust)       │────►│     QuestDB      │
+                                      │  WebSocket · Auth/RBAC · OPC  │ ILP │  Historian/Trend │
+                                      └────────▲──────────────────────┘     └──────────────────┘
+                                               │ WebSocket / HTTP (:3000)
+                                      ┌────────┴──────────────────────┐
+                                      │    HMI Frontend (React/TS)    │
+                                      │  Tables · Tuning · Deploy     │
+                                      └───────────────────────────────┘
 ```
 
-## Screenshots
+---
 
-Live screenshots from local runs:
+## Included Virtual Plants & Step-Test Datasets
 
-### HMI Overview
-![AuTHRity HMI Screenshot](assets/HMIscreenshot.png)
+AuTHRity ships with three distinct, 100% original virtual plants and ready-to-import step-test CSV datasets so you can test the entire workflow from raw data to closed-loop control out of the box:
 
-### Plant Overview
-![Plant Overview](assets/plant_overview.png)
+![VP_PassBalancing Prediction & Control Horizon](assets/prediction_control.png)
+*Live `VP_PassBalancing` closed-loop prediction and move plan in the AuTHRity Web HMI (`T1_Dev..T6_Dev` equalization with `Sum_Bias` Rank-1 constraint).*
 
-### Model Management
-![Models Overview](assets/models%20overview.png)
+| Plant | Process | Dimensions | Shipped Step-Test CSV | What It Showcases |
+|---|---|---|---|---|
+| **`VP_PassBalancing`** | 6-Pass Fired Heater | 6 MV × 7 CV (`Ts = 10s`) | — *(fast live demo)* | Rapid 2-minute live pass equalization, Rank-1 zero-sum bias constraint, cyclic coking disturbances |
+| **`VP_Splitter`** | Nonlinear 31-Stage C3/C4 Splitter (tray-by-tray VLE + Francis weir hydraulics) | 5 MV (`FC_FEED_SP` MV/DV-switchable) × 1 DV (`TI_FEED_PV`) × 9 CV (`Ts = 60s`) | [VP_Splitter_steptest.csv](virtual_plant/datasets/VP_Splitter_steptest.csv) *(120 h @ 15 s)* | Feed maximization, floating pressure vs. flooding ΔP, integrating drum level (Ramp CV), GC deadtime, valve saturation, and logarithmic purity nonlinearity |
+| **`VP_HeavyOilFractionator`** | Prett & Morari (1987) Heavy Oil Fractionator Benchmark | 3 MV × 2 DV × 7 CV (`Ts = 60s`) | [VP_HeavyOilFractionator_steptest.csv](virtual_plant/datasets/VP_HeavyOilFractionator_steptest.csv) *(160 h @ 30 s)* | 27–28 min deadtimes, high-RGA coupling, bottoms duty minimization, and live parametric gain-uncertainty dials (`Eps1..Eps3`) |
+| **`[generic_plant]`** | Any Local `step_response` JSON | Any | Custom | Point `virtual_plant/config/settings.toml` at any private local `model.json` to simulate it live over OPC UA |
 
-### Model Generator (Setup)
-![Model Generator](assets/modelgenerator1.png)
+---
 
-### Model Generator (Visualization)
-![Generator Visualization](assets/generator%20visuallize.png)
+## Try Model Studio Immediately (No Server Required)
 
-### Prediction & Control Horizon (Pass Balancing)
-![Prediction and Control Horizon](assets/prediction_control.png)
-
-### FOPDT Physics View
-![FOPDT Physics](assets/fopdt%20physics.png)
-
-## What Is Here
-
-- `model_studio`: Native Rust DMCplus-style modeling workbench (`.clc`/CSV/QuestDB, Multi-TTSS Subspace & FIR sysid, Master Model, closed-loop DMC simulator, `.amsp` projects). Guide: [model_studio/README.md](model_studio/README.md) · Resume index: [model_studio/ARCHITECTURE_INDEX.md](model_studio/ARCHITECTURE_INDEX.md)
-- `opcua_server`: OPC UA server with YAML node hot-reload API.
-- `virtual_plant`: Debutanizer + CSTR simulator writing OPC UA tags.
-- `apc_engine`: Two-Stage Ranked DMC/MPC worker that reads PV/targets and writes MV setpoints over native RCAS. APC concept overview: [apc_engine/APC_ENGINE_OVERVIEW.md](apc_engine/APC_ENGINE_OVERVIEW.md)
-- `controller_host`: Supervisor API that deploys model JSON and starts `apc_engine`.
-- `hmi`: Rust backend + React frontend over WebSocket for real-time operator/engineer monitoring, tuning, and deployment.
-
-See [SYSTEM_OVERVIEW.md](SYSTEM_OVERVIEW.md) for data flow details and [roadmap/ROADMAP.md](roadmap/ROADMAP.md) for active priorities.
-
-## Model Studio (Offline Modeling Workbench)
-
-Run the standalone native workbench:
+Run the native workbench in release mode (recommended for 60 FPS plotting and fast identification):
 
 ```bash
 cargo run --release --manifest-path model_studio/Cargo.toml
 ```
 
-- Import Aspen DMC Collect (`.clc`), CSV/TXT, or QuestDB historian datasets with sacred non-destructive raw data.
-- Organize vectors into custom folders in the sidebar, mark bad slices, interpolate spikes (with audit log & raw underlay), and create calculated vectors with an `a + b` variable binder.
-- Run empty-by-default Identification Cases over **Dependents ($Y$)** and **Independents ($U$)** with optional exact steady-state gain constraints (`Clarabel` QP), comparing Multi-TTSS **Subspace** and **FIR** step-response overlays.
-- Promote winning curves into the Master Model (`→ MV` / `→ DV`), verify in the in-process Closed-Loop DMC Simulator, save crash-safe `.amsp` projects, and export `UnifiedModel` `.json` + pure-RCAS OPC UA `.yaml`.
+1. Click **Import CSV** and open [virtual_plant/datasets/VP_Splitter_steptest.csv](virtual_plant/datasets/VP_Splitter_steptest.csv) (or [VP_HeavyOilFractionator_steptest.csv](virtual_plant/datasets/VP_HeavyOilFractionator_steptest.csv)).
+2. Create an Identification Case, select Independents & Dependents (mark `LI_DRUM_PV` as **Ramp**), and run Multi-TTSS **Subspace + FIR** identification.
+3. Promote curves into the **Master Model** (`FC_FEED_SP` can be promoted as `→ MV` for feed maximization or `→ DV` for feedforward), inspect the **Visual RGA Gain Matrix**, configure economics in the **LP Cost Calculator**, and test closed-loop behavior in the **Dynamic Simulator**.
+4. Export a SHA-256 **`.zip` Release Bundle** or deploy directly to `controller_host`.
 
-## Quick Start (Local Dev)
+---
+
+## Quick Start (Full Local Live Stack)
 
 ### Prerequisites
-
-- Rust (1.70+)
+- Rust (1.75+)
 - Node.js (18+)
+- *(Optional)* QuestDB for historical trends — set `historian.enabled = false` in [hmi/config/settings.toml](hmi/config/settings.toml) to run without QuestDB.
 
-### 1) Configure OPC UA Endpoints
-
-Update IP/host in:
-
+### 1) Configure Endpoints
+Defaults run locally on `127.0.0.1`. For multi-host / Proxmox / process-network setups, see [CONFIGURATION_GUIDE.md](CONFIGURATION_GUIDE.md) and update:
 - [opcua_server/config/serversettings.env](opcua_server/config/serversettings.env)
 - [hmi/config/settings.toml](hmi/config/settings.toml)
 - [virtual_plant/config/settings.toml](virtual_plant/config/settings.toml)
 
-Details in [CONFIGURATION_GUIDE.md](CONFIGURATION_GUIDE.md).
-
-If you build a portable bundle with `Build_scripts/windows/copy_portable.ps1`, run `portable-windows/CONFIGURE.ps1` to update IPs in the packaged configs.
-
-### 2) Start Services (4 Terminals)
+### 2) Start Services
 
 ```bash
-# Terminal 1: OPC UA server
-cd opcua_server
-cargo run
+# Terminal 1: OPC UA server (loads VP_PassBalancing, VP_Splitter, VP_HeavyOilFractionator YAMLs)
+cd opcua_server && cargo run --release
+
+# Terminal 2: Virtual plant simulator (pure native DCS RCAS)
+cd virtual_plant && cargo run --release
+
+# Terminal 3: Single-gateway Controller Host supervisor
+cd controller_host && cargo run --release
+
+# Terminal 4: HMI frontend build + backend server (HTTP + WebSocket)
+cd hmi/frontend && npm install && npm run build
+cd .. && cargo run --release
 ```
+
+Open `http://localhost:3000` (for production, place HMI behind HTTPS/TLS reverse proxy and expose `https://` / `wss://` only).
+
+### Regenerate Custom Virtual Plant Datasets or Models (CLI)
 
 ```bash
-# Terminal 2: Simulator
-cd virtual_plant
-cargo run
+# Generate a custom step-test CSV
+cargo run --release --manifest-path virtual_plant/Cargo.toml -- \
+  --generate-steptest splitter --hours 120 --sample-sec 15
+
+# Extract nominal AuTHRity 2.0 step_response JSON & pure-RCAS YAML
+cargo run --release --manifest-path virtual_plant/Cargo.toml -- \
+  --extract-model splitter          # add --feed-as-dv for 4-MV + 2-DV variant
+cargo run --release --manifest-path virtual_plant/Cargo.toml -- \
+  --extract-model fractionator
 ```
+
+---
+
+## Build & Test
 
 ```bash
-# Terminal 3: Supervisor API
-cd controller_host
-cargo run
+cargo test --offline --release --manifest-path model_studio/Cargo.toml
+cargo test --offline --manifest-path apc_engine/Cargo.toml
+cargo test --offline --manifest-path controller_host/Cargo.toml
+cargo test --offline --manifest-path virtual_plant/Cargo.toml
+cargo check --offline --manifest-path opcua_server/Cargo.toml
+cargo check --offline --manifest-path hmi/Cargo.toml
 ```
 
-```bash
-# Terminal 4: HMI backend (HTTP + WebSocket)
-cd hmi
-cargo run
-```
+Platform-specific build and packaging scripts live in `Build_scripts/`.
 
-Build the frontend before running the HMI:
+---
 
-```bash
-cd hmi/frontend
-npm install
-npm run build
-```
+## Documentation
 
-Then open http://localhost:3000.
+- [AGENTS.md](AGENTS.md) — Workspace & engineering invariants guide
+- [SYSTEM_OVERVIEW.md](SYSTEM_OVERVIEW.md) — Cross-service architecture and API surface
+- [model_studio/README.md](model_studio/README.md) · [model_studio/ARCHITECTURE_INDEX.md](model_studio/ARCHITECTURE_INDEX.md)
+- [apc_engine/APC_ENGINE_OVERVIEW.md](apc_engine/APC_ENGINE_OVERVIEW.md) · [apc_engine/DCS_ADAPTER_GUIDE.md](apc_engine/DCS_ADAPTER_GUIDE.md)
+- [virtual_plant/ROADMAP.md](virtual_plant/ROADMAP.md) · [virtual_plant/MIGRATION_NOTES.md](virtual_plant/MIGRATION_NOTES.md)
+- [hmi/ROADMAP.md](hmi/ROADMAP.md) · [controller_host/ROADMAP.md](controller_host/ROADMAP.md)
+- [roadmap/ROADMAP.md](roadmap/ROADMAP.md) · [roadmap/modelstudioroadmap.md](roadmap/modelstudioroadmap.md)
+- [CONFIGURATION_GUIDE.md](CONFIGURATION_GUIDE.md) · [hmi/QUESTDB_SETUP.md](hmi/QUESTDB_SETUP.md)
 
-For local development, HTTP is fine. For plant or production deployments, place HMI behind HTTPS/TLS (typically via reverse proxy) and expose `https://` / `wss://` only.
-
-
-### 3) Start a Controller
-
-- Use the HMI deploy flow to upload a model JSON, or
-- Call the supervisor API to start a controller (it spawns `apc_engine`).
-
-The engine uses CLI args for runtime config: `--model`, `--opc`, `--pki`.
-
-## Models and Nodes
-
-- Controller models are JSON files loaded by `apc_engine`.
-- OPC UA node definitions are YAML files loaded by `opcua_server` and read by HMI.
-
-See [apc_engine/src/config.rs](apc_engine/src/config.rs) and [apc_engine/src/modelloader.rs](apc_engine/src/modelloader.rs).
-
-## Historian (Recommended but optional)
-
-QuestDB logging is enabled in the HMI backend. Setup notes are in [hmi/QUESTDB_SETUP.md](hmi/QUESTDB_SETUP.md).
-
-## Build and Test
-
-```bash
-just build-all
-```
-
-Organized platform-specific build and packaging entry points are available in `Build_scripts/`:
-
-- `Build_scripts/linux/` for native Linux build/package wrappers.
-- `Build_scripts/windows/` for native Windows PowerShell wrappers.
-- `Build_scripts/linux_cross_compile/` for Linux -> Windows `.exe` cross-compile + packaging.
-
-```bash
-cd apc_engine
-cargo test
-```
-
-## Docs
-
-- [AGENTS.md](AGENTS.md) — Workspace & AI-agent context guide
-- [model_studio/README.md](model_studio/README.md) & [model_studio/ARCHITECTURE_INDEX.md](model_studio/ARCHITECTURE_INDEX.md)
-- [SYSTEM_OVERVIEW.md](SYSTEM_OVERVIEW.md)
-- [roadmap/ROADMAP.md](roadmap/ROADMAP.md)
-- [CONFIGURATION_GUIDE.md](CONFIGURATION_GUIDE.md)
-- [apc_engine/APC_ENGINE_OVERVIEW.md](apc_engine/APC_ENGINE_OVERVIEW.md)
-- [apc_engine/DCS_ADAPTER_GUIDE.md](apc_engine/DCS_ADAPTER_GUIDE.md)
-- [hmi/QUESTDB_SETUP.md](hmi/QUESTDB_SETUP.md)
+---
 
 ## Safety Notice
 
-This project is not certified for safety-critical use. Treat it as experimental software and validate thoroughly before any real-world deployment.
-
-Operational guidance: validate all MPC/DMC outputs in your DCS/PLC. Use limit blocks, range checks, and rate-of-change limits on incoming setpoints, and never blindly trust any controller.
-
-## Trademark and Affiliation Notice
-
-This project is independent software and is not affiliated with, endorsed by, or sponsored by any DCS/PLC vendor.
-
-Any third-party product or platform names are used only for interoperability/context. All third-party trademarks are the property of their respective owners.
+This project is not certified for safety-critical use. Always validate all MPC/DMC outputs in your DCS/PLC using native limit blocks, range checks, rate-of-change limits, and heartbeat watchdogs.
 
 ## License
 

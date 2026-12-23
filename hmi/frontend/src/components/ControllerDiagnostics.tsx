@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { apiFetch } from '../lib/api';
+import { useTagStore } from '../store/tagStore';
 
 interface ControllerSummary {
   id: string;
@@ -58,6 +59,15 @@ export const ControllerDiagnostics: React.FC<Props> = ({ controllerId, summary }
   const [logLoading, setLogLoading] = useState(false);
   const [logError, setLogError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
+
+  const ctrlStatus = useTagStore(s => s.tags[`${controllerId}:ControllerStatus`]?.value);
+  const whyOff = useTagStore(s => s.tags[`${controllerId}:WhyOff`]?.value);
+  const feasible = useTagStore(s => s.tags[`${controllerId}:Feasible`]?.value);
+  const activeConstraints = useTagStore(s => s.tags[`${controllerId}:ActiveConstraints`]?.value);
+  const robustness = useTagStore(s => s.tags[`${controllerId}:Robustness`]?.value);
+  const lastRunTime = useTagStore(s => s.tags[`${controllerId}:LastRunTime`]?.value);
+  const execTimeMs = useTagStore(s => s.tags[`${controllerId}:ExecutionTimeMs`]?.value);
+  const heartbeat = useTagStore(s => s.tags[`${controllerId}:Heartbeat`]?.value);
 
   const fetchLog = useCallback(async () => {
     if (!controllerId) return;
@@ -118,6 +128,53 @@ export const ControllerDiagnostics: React.FC<Props> = ({ controllerId, summary }
         <div>
           <p className="text-xs text-slate-500 mb-1">Started</p>
           <p className="text-sm text-slate-300">{formatRelative(summary.started_at)}</p>
+        </div>
+      </div>
+
+      {/* Live AuTHRity 2.0 Runtime Diagnostics (OPC UA) */}
+      <div className="bg-slate-800/80 border border-slate-700 rounded-lg p-4 grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div>
+          <p className="text-xs text-slate-500 mb-1">Controller Status</p>
+          <p className={`text-sm font-semibold ${
+            ctrlStatus === 'Active' ? 'text-emerald-400' :
+            ctrlStatus === 'Fault' ? 'text-red-400' :
+            ctrlStatus === 'Monitor' ? 'text-blue-400' : 'text-slate-300'
+          }`}>
+            {ctrlStatus !== undefined ? String(ctrlStatus) : '—'}
+          </p>
+        </div>
+        <div>
+          <p className="text-xs text-slate-500 mb-1">WhyOff / Reason</p>
+          <p className={`text-sm font-mono ${
+            whyOff && whyOff !== 'OK' ? 'text-amber-300' : 'text-slate-300'
+          }`}>
+            {whyOff !== undefined ? String(whyOff) : '—'}
+          </p>
+        </div>
+        <div>
+          <p className="text-xs text-slate-500 mb-1">Feasible / Active Constraints</p>
+          <p className="text-sm font-mono text-slate-200">
+            <span className={feasible === false ? 'text-red-400 font-bold' : 'text-emerald-400'}>
+              {feasible === undefined ? '—' : feasible ? 'Feasible' : 'Infeasible'}
+            </span>
+            {' · '}
+            <span className="text-amber-300">{activeConstraints !== undefined ? `${activeConstraints} active` : '—'}</span>
+          </p>
+        </div>
+        <div>
+          <p className="text-xs text-slate-500 mb-1">Robustness / Solve / HB</p>
+          <p className="text-sm font-mono text-slate-300">
+            R={typeof robustness === 'number' ? robustness.toFixed(1) : '—'}
+            {' · '}
+            {typeof execTimeMs === 'number' ? `${execTimeMs.toFixed(1)}ms` : '—'}
+            {' · '}
+            HB {heartbeat !== undefined ? String(heartbeat) : '—'}
+          </p>
+          {typeof lastRunTime === 'string' && lastRunTime && (
+            <p className="text-[10px] text-slate-500 mt-0.5 truncate" title={lastRunTime}>
+              Last run: {formatRelative(lastRunTime)}
+            </p>
+          )}
         </div>
       </div>
 

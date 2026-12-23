@@ -32,7 +32,7 @@ This document reflects the current implementation across `model_studio`, `apc_en
 ┌────────────────────────────────────────┐
 │       HMI Frontend (React/TS)          │
 │  • Login + RBAC UI                     │
-│  • Model builder / tuning / deploy     │
+│  • Online monitoring / tuning / deploy │
 │  • Real-time visualization             │
 └────────────────────────────────────────┘
 ```
@@ -41,26 +41,30 @@ This document reflects the current implementation across `model_studio`, `apc_en
 
 ## Service Responsibilities
 
-## `model_studio` (Offline DMCplus Modeling Workbench)
-- Native Rust (`eframe` / `egui` / `egui_plot`) desktop workbench for the full offline modeling lifecycle.
-- Imports Aspen DMC Collect (`.clc`), CSV/TXT, or QuestDB historian data with immutable raw samples and non-destructive interpolation/slice replay.
-- Runs Multi-TTSS Block-Hankel SVD Subspace and Regularized FIR identification over Dependents & Independents with optional exact steady-state gain Clarabel QP constraints.
-- Assembles Master Models, verifies closed-loop control in-process against `authrity_apc_engine::dmc::DmcController`, persists `.amsp` workspaces atomically, and exports/deploys `UnifiedModel` `.json` + pure-RCAS OPC UA `.yaml`.
+## `model_studio` (Offline APC Modeling Workbench)
+- Native Rust (`eframe` / `egui` / `egui_plot`) desktop workbench for the full offline modeling, tuning, and commissioning lifecycle.
+- Imports step-test `.clc`, CSV/TXT, or QuestDB historian data with immutable raw samples and non-destructive interpolation/slice replay + calculated vectors.
+- Runs Multi-TTSS Block-Hankel SVD Subspace and Regularized FIR identification over Dependents & Independents (including integrating/ramp CVs and nonlinear PWL/Log transforms) with optional exact steady-state gain Clarabel QP constraints.
+- Assembles Master Models across multi-controller `.amsp` workspaces with a Curve Workbench, Convoluted Cases (cascade convolution & linear synthesis), Controller-vs-Controller overlay & diff, **Visual RGA Gain Matrix & Conditioning Workbench**, **LP Cost Calculator**, **Stage-1 Steady-State Simulator** (with exact dual shadow prices), interactive **Dynamic Simulator** (with Pop-Out Trend Wall) backed by `authrity_apc_engine::dmc::DmcController`, and zero-raw-copy Undo/Redo.
+- Exports/deploys pure `step_response` `UnifiedModel` `.json` or SHA-256 `.zip` Release Bundles directly to `controller_host` (plus DCS IO `.csv`); `controller_host` owns OPC UA node generation and non-destructive merge into `opcua_server`.
 - Detailed index: [model_studio/ARCHITECTURE_INDEX.md](model_studio/ARCHITECTURE_INDEX.md).
 
-## `controller_host` (Supervisor)
-- Hosts controller lifecycle API (`/api/controllers`, `/start`, `/stop`, `/config`, `/models/...`, `/api/deploy`).
-- Stores deployed model files by controller folder/version.
-- Spawns `apc_engine` as child process with runtime CLI args.
-- Enforces API-key middleware on control routes.
-- Exposes health endpoint (`/api/health`).
+## `controller_host` (Single-Gateway Supervisor)
+- Hosts controller lifecycle & deployment API (`/api/controllers`, `/start`, `/stop`, `/config`, `/models/...`, `/api/deploy`).
+- Accepts `model.json` or SHA-256 `.zip` Release Bundles, validates pure `step_response`, stores versioned model snapshots by controller folder, and automatically generates + non-destructively merges pure-RCAS OPC UA nodes into `opcua_server` (`--opc-api-url`).
+- Spawns `apc_engine` as a child process with runtime CLI args (`--model`, `--opc`, `--pki`).
+- Enforces API-key middleware on control routes and exposes `/api/health`.
 
-## `apc_engine` (Controller runtime)
-- Loads `UnifiedModel` JSON (`parametric` or `step_response`).
-- Runs periodic Two-Stage Ranked LP/QP + Dynamic QP DMC cycle (`clarabel`, default `terminal_weight = 1.0`): reads OPC UA values, solves constrained moves, writes outputs in engage mode.
-- Uses pure native DCS Remote Cascade (`Mode == 3`, no `ModeTarget`).
-- Supports model save trigger path (`save_configuration`) for runtime snapshots.
-- Reads live tuning/limits from OPC UA each cycle (JSON is baseline, OPC is live truth).
+## `apc_engine` (Controller Runtime)
+- Loads pure `step_response` `UnifiedModel` JSON (`physics.step_coefficients` + `physics.dv_coefficients`).
+- Runs periodic **Two-Stage Ranked LP/QP + Dynamic QP DMC** (`clarabel`) with:
+  - Sequential lexicographic Stage-1 steady-state LP/QP (split High/Low CV ranks, SS ECE, MV `MinCost` / `MinMove` / `Target`, integrating zero-slope balance, `max_ss_move`).
+  - Sparse Stage-2 Dynamic QP (`Dyn ECE` sole owner of dynamic CV weighting, non-uniform increasing-spacing `move_blocking`, `Robustness` dial, asymmetric `MaxUp`/`MaxDn`, directional anti-windup, `P_start` deadtime/inverse-response skip, `min_move` deadband).
+  - Per-CV Kalman disturbance observers (`OutputStep`, `InputDisturbance`, `OutputRamp`) + deadtime-compensated analyzer bias + intermittent analyzer hold + nonlinear PWL/Log transforms.
+- Pure native DCS Remote Cascade (`Mode == 3`, zero `ModeTarget`) with split unidirectional MV setpoints: `SP` (`DCS -> APC`, live setpoint) and `SP_Target` (`APC -> DCS`, APC target — echoes `SP` whenever not in RCAS/Engage for bumpless transfer).
+- CV Setpoint vs. Zone is owned purely by `[LowLimit, HighLimit]` (`Low == High` = Setpoint, `Low < High` = Zone; no `<CV>:Target`).
+- Enforces `WatchdogConfig` (`heartbeat_sec`, `max_missed_cycles`, `max_consecutive_solver_failures`, `min_good_cvs`, `min_good_mvs`) and publishes rich OPC UA diagnostics (`WhyOff`, `LastRunTime`, `ControllerStatus`, `Feasible`, `ActiveConstraints`, per-MV `WhyOff`, per-CV `Status`).
+- Reads live tuning/limits (`Robustness`, MV `Weight`, CV/MV/DV limits) from OPC UA each scan (JSON is baseline; OPC UA is live truth) and supports runtime `SaveConfiguration` snapshots.
 
 ## `hmi` backend (Rust/Axum)
 - Serves frontend assets and API routes.
@@ -73,16 +77,15 @@ This document reflects the current implementation across `model_studio`, `apc_en
 ## `hmi` frontend (React)
 - Login/session bootstrap (`/api/auth/me`) and role-gated experience.
 - Real-time process views over `/ws`.
-- Model Generator with parametric + step-response workflows.
-- Step Response Tool and trend tooling through backend APIs.
+- Trend tooling and deployment integration through backend APIs.
 - Settings view for infrastructure, user management, and audit events.
 
 ## `opcua_server`
 - Hosts/serves node maps and OPC UA process namespace.
-- Supports model node hot-reload workflow used by deployment bundle path.
+- Supports non-destructive YAML node merge hot-reload (`POST /api/nodes`) used automatically by `controller_host` during deployment (creating missing nodes and resizing arrays while preserving live operator limits, values, and operating mode).
 
 ## `virtual_plant`
-- Simulates process behavior and writes tags to OPC UA for testing/training.
+- Pure-RCAS virtual plant suite (`VP_PassBalancing`, nonlinear 31-stage `VP_Splitter`, Prett & Morari 1987 `VP_HeavyOilFractionator`, and optional local `[generic_plant]` step-response runner) enforcing `Mode == 3` / `SP` / `SP_Target` and heartbeat watchdog shedding, plus built-in `--generate-steptest` CSV and `--extract-model` JSON/YAML CLI modes. See [virtual_plant/ROADMAP.md](virtual_plant/ROADMAP.md).
 
 ---
 
@@ -156,19 +159,19 @@ This document reflects the current implementation across `model_studio`, `apc_en
 ## Data Flow (Operational)
 
 ## 1) Deployment flow
-1. Frontend sends deploy bundle to HMI (`/api/deploy`).
-2. HMI forwards:
-   - YAML node map to OPC server hot-reload API.
-   - JSON model to Supervisor deploy API.
-3. Supervisor stores model file under controller model repo.
-4. Frontend starts controller via HMI proxy (`/api/prox/controllers/:id/start`).
-5. Supervisor spawns `apc_engine` with selected model + OPC/PKI args.
+1. `model_studio` (or HMI) sends the deploy bundle (`/api/deploy` or direct supervisor/OPC reload):
+   - Pure-RCAS YAML node map to OPC UA server hot-reload API.
+   - Pure `step_response` `UnifiedModel` JSON to Supervisor deploy API.
+2. Supervisor stores the model file under the controller model directory.
+3. Operator/Engineer starts controller via Supervisor / HMI proxy (`/api/prox/controllers/:id/start`).
+4. Supervisor spawns `apc_engine` with selected model + OPC/PKI args.
 
 ## 2) Control cycle flow
-1. Engine reads PV/Targets/MV/DV/Modes/Limits from OPC UA.
-2. If mode > 0, engine computes next move.
-3. In engage mode, writes are gated by MV mode checks.
-4. Engine writes predictions/future plan/status and approved outputs.
+1. Engine reads CV PVs/Limits, MV PV/SP/OP/Mode/Limits/Weights, DV PVs, `OperatingMode`, and `Robustness` from OPC UA (tracking consecutive read failures against `max_missed_cycles`).
+2. Validates measurements against instrument `validity_low`/`validity_high` bounds and evaluates directional anti-windup (`OP >= 99.5%` / `<= 0.5%` and `mv_pv_tol`).
+3. If `OperatingMode > 0` (`1 = Monitor`, `2 = Engage`), runs Two-Stage DMC (`commit = false` in Monitor, `commit = true` in Engage).
+4. Writes `<MV>:SP_Target = SP + Δu` for MVs in RCAS (`Mode == 3`) when engaged and within `[LL, HH]`; echoes `<MV>:SP_Target = SP` for non-RCAS/Idle/Monitor/shed MVs for bumpless transfer.
+5. Publishes predictions, steady-state targets, future plans, `WhyOff`, `CV:Status`, `ActiveConstraints`, `LastRunTime`, and periodic `Heartbeat` (every `heartbeat_sec`).
 
 ## 3) HMI real-time flow
 1. OPC worker reads/subscribes nodes.
@@ -180,7 +183,7 @@ This document reflects the current implementation across `model_studio`, `apc_en
 ## 4) Historian flow
 1. HMI historian consumes OPC updates from broadcast stream.
 2. Writes process history to QuestDB.
-3. Trend/step-response endpoints query historian data for frontend tools.
+3. Trend/step-response endpoints query historian data for frontend tools and `model_studio`.
 
 ---
 
@@ -195,8 +198,8 @@ This document reflects the current implementation across `model_studio`, `apc_en
 - HMI can fetch active controller model and specific model file content via supervisor-proxy routes.
 
 ## Engine model handling
-- Supports `parametric` and `step_response` model types.
-- Runtime save path exists to persist current tuned configuration snapshots.
+- Loads pure `step_response` `UnifiedModel` JSON only (`step_coefficients` + `dv_coefficients`).
+- Runtime `SaveConfiguration` path persists current tuned limits/weights to a versioned snapshot.
 
 ---
 
@@ -227,7 +230,7 @@ This document reflects the current implementation across `model_studio`, `apc_en
 - HMI OPC worker: `hmi/src/opc_worker.rs`
 - HMI shared state: `hmi/src/state.rs`
 - Supervisor: `controller_host/src/main.rs`
-- APC engine loop/save path: `apc_engine/src/main.rs`
+- APC engine loop & DMC solver: `apc_engine/src/main.rs`, `apc_engine/src/dmc.rs`, `apc_engine/src/steady_state.rs`
 
 ---
 
@@ -237,6 +240,10 @@ This document reflects the current implementation across `model_studio`, `apc_en
 - `README.md`
 - `model_studio/README.md`
 - `model_studio/ARCHITECTURE_INDEX.md`
+- `apc_engine/APC_ENGINE_OVERVIEW.md`
+- `apc_engine/DCS_ADAPTER_GUIDE.md`
 - `roadmap/ROADMAP.md`
+- `roadmap/modelstudioroadmap.md`
+- `virtual_plant/MIGRATION_NOTES.md`
 - `CONFIGURATION_GUIDE.md`
 - `hmi/QUESTDB_SETUP.md`

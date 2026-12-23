@@ -1,6 +1,6 @@
 // src/dmc.rs
 use crate::config::{DisturbanceModel, MvWindupStatus, UnifiedModel};
-use crate::steady_state::{solve_steady_state, SteadyStateInput};
+use crate::steady_state::{is_limit_active, solve_steady_state, SteadyStateInput};
 use clarabel::algebra::CscMatrix;
 use clarabel::solver::{
     DefaultSettings, DefaultSolver, IPSolver, SolverStatus, SupportedConeT,
@@ -95,12 +95,10 @@ pub struct DmcController {
     cv_dyn_ece_low: Vec<f64>,
     cv_ranks_high: Vec<u32>,
     cv_ranks_low: Vec<u32>,
-    cv_lp_costs: Vec<f64>,
     cv_bias_filters: Vec<f64>,
     cv_disturbance_model: Vec<DisturbanceModel>,
     cv_disturbance_alpha: Vec<f64>,
     cv_analyzer_delay_scans: Vec<usize>,
-    cv_optimization_modes: Vec<crate::config::OptimizationMode>,
     cv_is_integrating: Vec<bool>,
     cv_ramp_horizon_min: Vec<f64>,
     cv_ramp_max_imbalance: Vec<f64>,
@@ -349,7 +347,6 @@ impl DmcController {
         let num_slack_lo = lo_slack_slots.len();
         let num_slack = num_slack_hi + num_slack_lo;
         let n_total_vars = n_delta_u + num_slack;
-        let cv_lp_costs: Vec<f64> = model.variables.cvs.iter().map(|cv| cv.lp_cost).collect();
         let cv_bias_filters: Vec<f64> = model.variables.cvs.iter()
             .map(|cv| if cv.bias_filter.is_finite() { cv.bias_filter.clamp(0.01, 1.0) } else { 1.0 })
             .collect();
@@ -377,9 +374,6 @@ impl DmcController {
                     0
                 }
             })
-            .collect();
-        let cv_optimization_modes = model.variables.cvs.iter()
-            .map(|cv| cv.optimization_mode.clone())
             .collect();
         let cv_is_integrating: Vec<bool> = model.variables.cvs.iter()
             .map(|cv| cv.is_integrating)
@@ -553,7 +547,7 @@ impl DmcController {
             .map(|mv| if mv.lp_quad_cost.is_finite() && mv.lp_quad_cost > 0.0 { mv.lp_quad_cost } else { 1e-4 })
             .collect();
         let mv_optimization_modes = model.variables.mvs.iter()
-            .map(|mv| mv.optimization_mode.clone())
+            .map(|mv| mv.optimization_mode)
             .collect();
 
         let mv_rate_up: Vec<f64> = model.variables.mvs.iter()
@@ -619,12 +613,10 @@ impl DmcController {
             cv_dyn_ece_low,
             cv_ranks_high,
             cv_ranks_low,
-            cv_lp_costs,
             cv_bias_filters,
             cv_disturbance_model,
             cv_disturbance_alpha,
             cv_analyzer_delay_scans,
-            cv_optimization_modes,
             cv_is_integrating,
             cv_ramp_horizon_min,
             cv_ramp_max_imbalance,
@@ -666,6 +658,233 @@ impl DmcController {
         };
     }
 
+    /// Rebuild Stage-2 active soft-CV slack slots and CSC constraint matrix whenever a CV limit side
+    /// transitions between active and disabled (`rank >= 9999` or `dyn_ece >= 1e6`) live online.
+    fn rebuild_dynamic_constraints(&mut self) {
+        let n_delta_u = self.num_mv * self.n_blocks;
+        let mut hi_slack_slots: Vec<(usize, usize)> = Vec::new();
+        let mut lo_slack_slots: Vec<(usize, usize)> = Vec::new();
+        for t in 0..self.p_horizon {
+            for cv_i in 0..self.num_cv {
+                if t >= self.cv_p_start_scans[cv_i]
+                    && crate::steady_state::is_limit_active(
+                        self.cv_ranks_high[cv_i],
+                        self.cv_dyn_ece_high[cv_i],
+                    )
+                {
+                    hi_slack_slots.push((t, cv_i));
+                }
+            }
+        }
+        for t in 0..self.p_horizon {
+            for cv_i in 0..self.num_cv {
+                if t >= self.cv_p_start_scans[cv_i]
+                    && crate::steady_state::is_limit_active(
+                        self.cv_ranks_low[cv_i],
+                        self.cv_dyn_ece_low[cv_i],
+                    )
+                {
+                    lo_slack_slots.push((t, cv_i));
+                }
+            }
+        }
+        let num_slack_hi = hi_slack_slots.len();
+        let num_slack_lo = lo_slack_slots.len();
+        let num_slack = num_slack_hi + num_slack_lo;
+        let n_total_vars = n_delta_u + num_slack;
+
+        let mv_constraints = 4 * n_delta_u;
+        let soft_cv_constraints = num_slack;
+        let slack_positive_constraints = num_slack;
+        let total_constraints = mv_constraints + soft_cv_constraints + slack_positive_constraints;
+
+        let soft_constraint_start = mv_constraints;
+        let slack_nn_start = mv_constraints + soft_cv_constraints;
+
+        let mut col_ptr = Vec::with_capacity(n_total_vars + 1);
+        let mut row_val = Vec::with_capacity(2 * num_slack + n_delta_u * (4 + num_slack / 2));
+        let mut values = Vec::with_capacity(row_val.capacity());
+        col_ptr.push(0);
+
+        for step_j in 0..self.n_blocks {
+            let t_start = self.move_times[step_j];
+            for mv_i in 0..self.num_mv {
+                let col_idx = (step_j * self.num_mv) + mv_i;
+
+                row_val.push(col_idx);
+                values.push(1.0);
+                row_val.push(n_delta_u + col_idx);
+                values.push(-1.0);
+
+                for step_k in step_j..self.n_blocks {
+                    row_val.push((2 * n_delta_u) + (step_k * self.num_mv) + mv_i);
+                    values.push(1.0);
+                }
+                for step_k in step_j..self.n_blocks {
+                    row_val.push((3 * n_delta_u) + (step_k * self.num_mv) + mv_i);
+                    values.push(-1.0);
+                }
+                for (s_idx, &(t, cv_i)) in hi_slack_slots.iter().enumerate() {
+                    if t < t_start {
+                        continue;
+                    }
+                    let flat = (t * self.num_cv) + cv_i;
+                    let a_val = self.matrix_a[(flat, col_idx)];
+                    if a_val.abs() > 1e-12 {
+                        row_val.push(soft_constraint_start + s_idx);
+                        values.push(a_val);
+                    }
+                }
+                for (s_idx, &(t, cv_i)) in lo_slack_slots.iter().enumerate() {
+                    if t < t_start {
+                        continue;
+                    }
+                    let flat = (t * self.num_cv) + cv_i;
+                    let a_val = self.matrix_a[(flat, col_idx)];
+                    if a_val.abs() > 1e-12 {
+                        row_val.push(soft_constraint_start + num_slack_hi + s_idx);
+                        values.push(-a_val);
+                    }
+                }
+                col_ptr.push(values.len());
+            }
+        }
+
+        for s_idx in 0..num_slack_hi {
+            row_val.push(soft_constraint_start + s_idx);
+            values.push(-1.0);
+            row_val.push(slack_nn_start + s_idx);
+            values.push(-1.0);
+            col_ptr.push(values.len());
+        }
+        for s_idx in 0..num_slack_lo {
+            row_val.push(soft_constraint_start + num_slack_hi + s_idx);
+            values.push(-1.0);
+            row_val.push(slack_nn_start + num_slack_hi + s_idx);
+            values.push(-1.0);
+            col_ptr.push(values.len());
+        }
+
+        self.hi_slack_slots = hi_slack_slots;
+        self.lo_slack_slots = lo_slack_slots;
+        self.num_slack_hi = num_slack_hi;
+        self.num_slack_lo = num_slack_lo;
+        self.a_constraints_csc =
+            CscMatrix::new(total_constraints, n_total_vars, col_ptr, row_val, values);
+    }
+
+    /// Update live per-CV tuning parameters from OPC UA (`RankHigh/Low`, `EceHigh/Low`,
+    /// `DynEceHigh/Low`, `BiasFilter`). Rebuilds Stage-2 slack slots only if an active-side mask flips.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_live_cv_tuning(
+        &mut self,
+        ranks_high: &[u32],
+        ranks_low: &[u32],
+        ece_high: &[f64],
+        ece_low: &[f64],
+        dyn_ece_high: &[f64],
+        dyn_ece_low: &[f64],
+        bias_filters: &[f64],
+    ) {
+        let mut active_mask_changed = false;
+        for i in 0..self.num_cv {
+            let old_hi = crate::steady_state::is_limit_active(
+                self.cv_ranks_high[i],
+                self.cv_dyn_ece_high[i],
+            );
+            let old_lo = crate::steady_state::is_limit_active(
+                self.cv_ranks_low[i],
+                self.cv_dyn_ece_low[i],
+            );
+
+            if let Some(&r) = ranks_high.get(i) {
+                self.cv_ranks_high[i] = r.clamp(1, 9999);
+            }
+            if let Some(&r) = ranks_low.get(i) {
+                self.cv_ranks_low[i] = r.clamp(1, 9999);
+            }
+            if let Some(&v) = ece_high.get(i) {
+                if v.is_finite() && v > 1e-9 {
+                    self.cv_ece_high[i] = v;
+                }
+            }
+            if let Some(&v) = ece_low.get(i) {
+                if v.is_finite() && v > 1e-9 {
+                    self.cv_ece_low[i] = v;
+                }
+            }
+            if let Some(&v) = dyn_ece_high.get(i) {
+                if v.is_finite() && v > 1e-9 {
+                    self.cv_dyn_ece_high[i] = v;
+                }
+            }
+            if let Some(&v) = dyn_ece_low.get(i) {
+                if v.is_finite() && v > 1e-9 {
+                    self.cv_dyn_ece_low[i] = v;
+                }
+            }
+            if let Some(&v) = bias_filters.get(i) {
+                if v.is_finite() {
+                    self.cv_bias_filters[i] = v.clamp(0.01, 1.0);
+                }
+            }
+
+            let new_hi = crate::steady_state::is_limit_active(
+                self.cv_ranks_high[i],
+                self.cv_dyn_ece_high[i],
+            );
+            let new_lo = crate::steady_state::is_limit_active(
+                self.cv_ranks_low[i],
+                self.cv_dyn_ece_low[i],
+            );
+            if old_hi != new_hi || old_lo != new_lo {
+                active_mask_changed = true;
+            }
+        }
+        if active_mask_changed {
+            self.rebuild_dynamic_constraints();
+        }
+    }
+
+    /// Update live per-MV tuning parameters from OPC UA (`LpCost`, `MaxUp`, `MaxDn`,
+    /// `MaxSsMove`, `MinMove`).
+    pub fn set_live_mv_tuning(
+        &mut self,
+        lp_costs: &[f64],
+        max_up: &[f64],
+        max_dn: &[f64],
+        max_ss_moves: &[f64],
+        min_moves: &[f64],
+    ) {
+        for i in 0..self.num_mv {
+            if let Some(&v) = lp_costs.get(i) {
+                if v.is_finite() {
+                    self.mv_lp_costs[i] = v;
+                }
+            }
+            if let Some(&v) = max_up.get(i) {
+                if v.is_finite() {
+                    self.mv_rate_up[i] = v.abs();
+                }
+            }
+            if let Some(&v) = max_dn.get(i) {
+                if v.is_finite() {
+                    self.mv_rate_down[i] = v.abs();
+                }
+            }
+            if let Some(&v) = max_ss_moves.get(i) {
+                if v.is_finite() {
+                    self.mv_max_ss_moves[i] = v.max(0.0);
+                }
+            }
+            if let Some(&v) = min_moves.get(i) {
+                if v.is_finite() {
+                    self.mv_min_moves[i] = v.max(0.0);
+                }
+            }
+        }
+    }
+
     /// Effective MV move suppression multiplier from the current Robustness factor.
     pub fn robustness_r_scale(rob: f64) -> f64 {
         let r = if rob.is_finite() { rob.clamp(0.0, 10.0) } else { 0.0 };
@@ -683,7 +902,6 @@ impl DmcController {
     pub fn next_move(
         &mut self,
         current_pvs: &[f64],
-        targets: &[f64],
         current_mvs: &[f64],
         current_dvs: &[f64],
         mv_targets: &[f64],
@@ -691,14 +909,12 @@ impl DmcController {
         dynamic_max: &[f64],
         cv_min: &[f64],
         cv_max: &[f64],
-        cv_weights: &[f64],
         mv_weights: &[f64],
         commit: bool,
     ) -> DmcResult {
         let all_available = vec![true; self.num_mv];
         self.next_move_with_availability(
             current_pvs,
-            targets,
             current_mvs,
             current_dvs,
             mv_targets,
@@ -706,16 +922,12 @@ impl DmcController {
             dynamic_max,
             cv_min,
             cv_max,
-            cv_weights,
             mv_weights,
             &all_available,
             commit,
         )
     }
 
-    /// Compute the next DMC control move with per-MV availability flags.
-    /// Any MV with `mv_available[i] == false` (e.g., not in Remote Cascade) is frozen at Δu = 0
-    /// in both Stage 1 (LP/QP) and Stage 2 (Dynamic QP) so active MVs compensate cleanly.
     /// Non-destructive preview solve: computes the exact next move, open-loop free response,
     /// closed-loop prediction horizon, and Stage-1 targets WITHOUT altering internal observer memory.
     #[allow(clippy::too_many_arguments)]
@@ -723,7 +935,6 @@ impl DmcController {
     pub fn preview_move_with_availability(
         &mut self,
         current_pvs: &[f64],
-        targets: &[f64],
         current_mvs: &[f64],
         current_dvs: &[f64],
         mv_targets: &[f64],
@@ -731,14 +942,12 @@ impl DmcController {
         dynamic_max: &[f64],
         cv_min: &[f64],
         cv_max: &[f64],
-        cv_weights: &[f64],
         mv_weights: &[f64],
         mv_available: &[bool],
     ) -> DmcResult {
         let free_windup = vec![MvWindupStatus::Free; self.num_mv];
         self.preview_move_with_windup(
             current_pvs,
-            targets,
             current_mvs,
             current_dvs,
             mv_targets,
@@ -746,7 +955,6 @@ impl DmcController {
             dynamic_max,
             cv_min,
             cv_max,
-            cv_weights,
             mv_weights,
             mv_available,
             &free_windup,
@@ -759,7 +967,6 @@ impl DmcController {
     pub fn preview_move_with_windup(
         &mut self,
         current_pvs: &[f64],
-        targets: &[f64],
         current_mvs: &[f64],
         current_dvs: &[f64],
         mv_targets: &[f64],
@@ -767,7 +974,6 @@ impl DmcController {
         dynamic_max: &[f64],
         cv_min: &[f64],
         cv_max: &[f64],
-        cv_weights: &[f64],
         mv_weights: &[f64],
         mv_available: &[bool],
         mv_windup: &[MvWindupStatus],
@@ -781,7 +987,6 @@ impl DmcController {
 
         let res = self.next_move_with_windup(
             current_pvs,
-            targets,
             current_mvs,
             current_dvs,
             mv_targets,
@@ -789,7 +994,6 @@ impl DmcController {
             dynamic_max,
             cv_min,
             cv_max,
-            cv_weights,
             mv_weights,
             mv_available,
             mv_windup,
@@ -812,15 +1016,13 @@ impl DmcController {
     pub fn next_move_with_availability(
         &mut self,
         current_pvs: &[f64],
-        targets: &[f64],
         current_mvs: &[f64],
         current_dvs: &[f64],
-        mv_targets: &[f64],      // MV economic targets
+        mv_targets: &[f64],      // MV Ideal Resting Value targets (Target mode)
         dynamic_min: &[f64],     // MV lower limits
         dynamic_max: &[f64],     // MV upper limits
-        cv_min: &[f64],          // CV lower limits
+        cv_min: &[f64],          // CV lower limits (Low == High = Setpoint; Low < High = Zone)
         cv_max: &[f64],          // CV upper limits
-        cv_weights: &[f64],      // CV weights (dynamic from OPC UA)
         mv_weights: &[f64],      // MV move suppression weights (dynamic from OPC UA)
         mv_available: &[bool],   // Per-MV availability (true = RCAS active, false = frozen)
         commit: bool,
@@ -828,7 +1030,6 @@ impl DmcController {
         let free_windup = vec![MvWindupStatus::Free; self.num_mv];
         self.next_move_with_windup(
             current_pvs,
-            targets,
             current_mvs,
             current_dvs,
             mv_targets,
@@ -836,7 +1037,6 @@ impl DmcController {
             dynamic_max,
             cv_min,
             cv_max,
-            cv_weights,
             mv_weights,
             mv_available,
             &free_windup,
@@ -850,15 +1050,13 @@ impl DmcController {
     pub fn next_move_with_windup(
         &mut self,
         current_pvs: &[f64],
-        targets: &[f64],
         current_mvs: &[f64],
         current_dvs: &[f64],
-        mv_targets: &[f64],          // MV economic targets
+        mv_targets: &[f64],          // MV Ideal Resting Value targets (Target mode)
         dynamic_min: &[f64],         // MV lower limits
         dynamic_max: &[f64],         // MV upper limits
-        cv_min: &[f64],              // CV lower limits
+        cv_min: &[f64],              // CV lower limits (Low == High = Setpoint; Low < High = Zone)
         cv_max: &[f64],              // CV upper limits
-        cv_weights: &[f64],          // CV weights (dynamic from OPC UA)
         mv_weights: &[f64],          // MV move suppression weights (dynamic from OPC UA)
         mv_available: &[bool],       // Per-MV availability (true = RCAS active, false = frozen)
         mv_windup: &[MvWindupStatus],// Per-MV directional anti-windup clamp
@@ -877,9 +1075,6 @@ impl DmcController {
         let raw_pvs = current_pvs;
         let current_pvs: Vec<f64> = (0..self.num_cv)
             .map(|i| self.cv_transforms[i].forward(raw_pvs[i]))
-            .collect();
-        let targets: Vec<f64> = (0..self.num_cv)
-            .map(|i| self.cv_transforms[i].forward(targets[i]))
             .collect();
         let xf_slopes: Vec<f64> = (0..self.num_cv)
             .map(|i| {
@@ -1200,13 +1395,9 @@ impl DmcController {
 
         let mut ss_cv_low = Vec::with_capacity(self.num_cv);
         let mut ss_cv_high = Vec::with_capacity(self.num_cv);
-        let mut eff_cv_lp_costs = Vec::with_capacity(self.num_cv);
-        let mut any_cv_economic = false;
 
         for cv_i in 0..self.num_cv {
             let (lo, hi) = sanitized_cv_bounds[cv_i];
-            let live_w = cv_weights.get(cv_i).copied().unwrap_or(0.0).max(0.0);
-            let explicit_cost = self.cv_lp_costs[cv_i];
 
             if self.cv_is_integrating[cv_i] {
                 // Stage 1 zero-slope balance: at steady state, an integrating CV inside [lo, hi]
@@ -1227,55 +1418,10 @@ impl DmcController {
                 let req_per_scan = req_per_min * (self.sample_time_sec / 60.0);
                 ss_cv_low.push(req_per_scan);
                 ss_cv_high.push(req_per_scan);
-                eff_cv_lp_costs.push(0.0);
-                continue;
-            }
-
-            match &self.cv_optimization_modes[cv_i] {
-                crate::config::OptimizationMode::Target { .. } => {
-                    if live_w > 0.0 {
-                        let clamped_tgt = targets[cv_i].clamp(lo, hi);
-                        ss_cv_low.push(clamped_tgt);
-                        ss_cv_high.push(clamped_tgt);
-                    } else {
-                        ss_cv_low.push(lo);
-                        ss_cv_high.push(hi);
-                    }
-                    eff_cv_lp_costs.push(explicit_cost);
-                    if explicit_cost.abs() > 1e-12 {
-                        any_cv_economic = true;
-                    }
-                }
-                crate::config::OptimizationMode::Zone => {
-                    ss_cv_low.push(lo);
-                    ss_cv_high.push(hi);
-                    eff_cv_lp_costs.push(explicit_cost);
-                    if explicit_cost.abs() > 1e-12 {
-                        any_cv_economic = true;
-                    }
-                }
-                crate::config::OptimizationMode::Maximize => {
-                    ss_cv_low.push(lo);
-                    ss_cv_high.push(hi);
-                    let cost = if explicit_cost.abs() > 1e-12 {
-                        explicit_cost
-                    } else {
-                        -1.0 / eff_ss_ece_hi[cv_i]
-                    };
-                    eff_cv_lp_costs.push(cost);
-                    any_cv_economic = true;
-                }
-                crate::config::OptimizationMode::Minimize => {
-                    ss_cv_low.push(lo);
-                    ss_cv_high.push(hi);
-                    let cost = if explicit_cost.abs() > 1e-12 {
-                        explicit_cost
-                    } else {
-                        1.0 / eff_ss_ece_lo[cv_i]
-                    };
-                    eff_cv_lp_costs.push(cost);
-                    any_cv_economic = true;
-                }
+            } else {
+                // Pure bounds: Low == High is a Setpoint CV; Low < High is a Zone CV.
+                ss_cv_low.push(lo);
+                ss_cv_high.push(hi);
             }
         }
 
@@ -1285,29 +1431,23 @@ impl DmcController {
         let mut any_mv_economic = false;
 
         for mv_i in 0..self.num_mv {
-            let explicit_cost = self.mv_lp_costs[mv_i];
-            let mode = &self.mv_optimization_modes[mv_i];
+            let mode = self.mv_optimization_modes[mv_i];
             let cfg_tgt_w = self.mv_target_weights[mv_i];
 
-            let mv_cost = if explicit_cost.abs() > 1e-12 {
-                any_mv_economic = true;
-                explicit_cost
-            } else {
-                match mode {
-                    crate::config::MvOptimizationMode::Maximize => {
+            let mv_cost = match mode {
+                crate::config::MvOptimizationMode::MinCost => {
+                    let c = self.mv_lp_costs[mv_i];
+                    if c.abs() > 1e-12 {
                         any_mv_economic = true;
-                        -1.0
                     }
-                    crate::config::MvOptimizationMode::Minimize => {
-                        any_mv_economic = true;
-                        1.0
-                    }
-                    crate::config::MvOptimizationMode::Target { .. } => 0.0,
+                    c
                 }
+                crate::config::MvOptimizationMode::MinMove
+                | crate::config::MvOptimizationMode::Target => 0.0,
             };
             eff_mv_lp_costs.push(mv_cost);
 
-            if matches!(mode, crate::config::MvOptimizationMode::Target { .. }) && cfg_tgt_w > 0.0 {
+            if mode == crate::config::MvOptimizationMode::Target && cfg_tgt_w > 0.0 {
                 any_mv_economic = true;
                 ss_mv_target_weights.push(cfg_tgt_w);
                 ss_mv_targets_in.push(mv_targets.get(mv_i).copied().unwrap_or(current_mvs[mv_i]));
@@ -1336,62 +1476,75 @@ impl DmcController {
             cv_ranks_low: &self.cv_ranks_low,
             cv_ece_high: &eff_ss_ece_hi,
             cv_ece_low: &eff_ss_ece_lo,
-            cv_lp_costs: &eff_cv_lp_costs,
             solver_tolerance: self.solver_tolerance,
             max_iterations: self.max_iterations,
         });
 
-        let has_economic_or_conflict = any_mv_economic || any_cv_economic || !ss_res.feasible;
+        let has_economic_or_conflict = any_mv_economic || !ss_res.feasible;
 
-        // --- 4. STAGE 2: Dynamic Targets & Effective Weights (Consistent across P and q, using Dynamic ECEs!) ---
-        let mut active_targets = targets.to_vec();
+        // --- 4. STAGE 2: Dynamic Targets & Effective Weights (Owned exclusively by Dyn ECE!) ---
+        let mut active_targets = vec![0.0; self.num_cv];
         let mut effective_cv_base_weights = vec![0.0; self.num_cv];
+        let mut integrating_center_weights = vec![0.0; self.num_cv];
+        let mut is_setpoint_cv = vec![false; self.num_cv];
 
         for cv_i in 0..self.num_cv {
-            let live_w = cv_weights.get(cv_i).copied().unwrap_or(0.0).max(0.0);
             let (lo, hi) = sanitized_cv_bounds[cv_i];
+            let mid = 0.5 * (lo + hi);
             let ss_cv_tgt = if self.cv_is_integrating[cv_i] {
-                // Integrating CV Stage 1 solved zero-slope balance; Stage 2 steers level cleanly to target clamped in [lo, hi]
-                targets[cv_i].clamp(lo, hi)
+                mid
             } else if ss_res.solved {
                 ss_res.cv_targets[cv_i]
             } else {
-                targets[cv_i].clamp(lo, hi)
+                mid
             };
+            active_targets[cv_i] = ss_cv_tgt;
 
-            match &self.cv_optimization_modes[cv_i] {
-                crate::config::OptimizationMode::Maximize
-                | crate::config::OptimizationMode::Minimize => {
-                    active_targets[cv_i] = ss_cv_tgt;
-                    let ece = if current_pvs[cv_i] >= active_targets[cv_i] {
-                        eff_dyn_ece_hi[cv_i]
-                    } else {
-                        eff_dyn_ece_lo[cv_i]
-                    };
-                    effective_cv_base_weights[cv_i] = live_w / (ece * ece);
-                }
-                crate::config::OptimizationMode::Zone => {
-                    // Zone CVs rely on L1+L2 soft constraints (free inside [lo, hi], penalized outside).
-                    effective_cv_base_weights[cv_i] = 0.0;
-                }
-                crate::config::OptimizationMode::Target { .. } => {
-                    active_targets[cv_i] = ss_cv_tgt;
-                    let ece = if current_pvs[cv_i] >= active_targets[cv_i] {
-                        eff_dyn_ece_hi[cv_i]
-                    } else {
-                        eff_dyn_ece_lo[cv_i]
-                    };
-                    effective_cv_base_weights[cv_i] = live_w / (ece * ece);
-                }
+            let is_setpoint = (hi - lo).abs() <= 1e-6;
+            let hi_dyn_act = is_limit_active(self.cv_ranks_high[cv_i], self.cv_dyn_ece_high[cv_i]);
+            let lo_dyn_act = is_limit_active(self.cv_ranks_low[cv_i], self.cv_dyn_ece_low[cv_i]);
+            if is_setpoint && (hi_dyn_act || lo_dyn_act) {
+                is_setpoint_cv[cv_i] = true;
+                let ece = if current_pvs[cv_i] >= active_targets[cv_i] {
+                    if hi_dyn_act { eff_dyn_ece_hi[cv_i] } else { eff_dyn_ece_lo[cv_i] }
+                } else if lo_dyn_act {
+                    eff_dyn_ece_lo[cv_i]
+                } else {
+                    eff_dyn_ece_hi[cv_i]
+                };
+                effective_cv_base_weights[cv_i] = 1.0 / (ece * ece);
+            } else if self.cv_is_integrating[cv_i] && hi_dyn_act && lo_dyn_act && (hi - lo) > 1e-6 {
+                // Smooth nonlinear averaging ("funnel") level centering for two-sided integrating zones:
+                //   - Ultra-gentle near midpoint so the drum absorbs disturbances without whipping the MV
+                //   - Smoothly intensifies via (1 + 15 * d^2) as PV approaches Low/High edges (e.g. 35%/65% on [30,70])
+                //   - Tail-weighted over the horizon (see w_eff below) and normalized by 1/(P * ece * half_band)
+                //     so total restoring pull is invariant to horizon length P and engineering units.
+                let half_band = 0.5 * (hi - lo);
+                let dist_norm = ((current_pvs[cv_i] - mid).abs() / half_band).clamp(0.0, 1.0);
+                let ece = 0.5 * (eff_dyn_ece_hi[cv_i] + eff_dyn_ece_lo[cv_i]);
+                let urgency = 1.0 + 15.0 * dist_norm * dist_norm;
+                // Total integrated weight across horizon (sum_t phi(t) ≈ P / 3) = urgency / (8 * ece * half_band)
+                integrating_center_weights[cv_i] =
+                    (3.0 * urgency) / (8.0 * (self.p_horizon as f64) * ece * half_band);
+            } else {
+                // Self-regulating Zone CVs (and one-sided integrators) rely purely on L1+L2 soft constraints.
+                effective_cv_base_weights[cv_i] = 0.0;
             }
         }
 
         // Per-step effective CV weight vector W_eff (skips t < P_start[cv_i] deadtime/inverse-response window!)
         let mut w_eff = DVector::zeros(total_preds);
+        let p_denom = (self.p_horizon as f64).max(1.0);
         for t in 0..self.p_horizon {
+            let tail_frac = ((t + 1) as f64) / p_denom;
+            let tail_weight = tail_frac * tail_frac;
             for cv_i in 0..self.num_cv {
                 if t >= self.cv_p_start_scans[cv_i] {
-                    w_eff[t * self.num_cv + cv_i] = effective_cv_base_weights[cv_i];
+                    if integrating_center_weights[cv_i] > 0.0 {
+                        w_eff[t * self.num_cv + cv_i] = integrating_center_weights[cv_i] * tail_weight;
+                    } else {
+                        w_eff[t * self.num_cv + cv_i] = effective_cv_base_weights[cv_i];
+                    }
                 }
             }
         }
@@ -1410,7 +1563,8 @@ impl DmcController {
 
         // Only build the small (n_delta_u × n_delta_u) ΔU Hessian block (e.g. 120×120 instead of 3360×3360!)
         let mut p_du = DMatrix::<f64>::zeros(n_delta_u, n_delta_u);
-        let any_cv_w = effective_cv_base_weights.iter().any(|&w| w > 1e-15);
+        let any_cv_w = effective_cv_base_weights.iter().any(|&w| w > 1e-15)
+            || integrating_center_weights.iter().any(|&w| w > 1e-15);
         if any_cv_w {
             let mut weighted_a = self.matrix_a.clone();
             for r in 0..total_preds {
@@ -1459,10 +1613,26 @@ impl DmcController {
                 if !mv_available.get(mv_i).copied().unwrap_or(true) {
                     continue;
                 }
+                // A pure-integrator MV (e.g. distillate draw FC_DIST_SP affecting ONLY an integrating
+                // drum level) uses its full `lp_cost` in Stage 1 to optimize the product split, but in
+                // Stage 2 must remain free to balance & center the integrating level (conservation of
+                // mass naturally lands it at `mv_ss_targets[mv_i]` at steady state without draining the drum).
+                let affects_self_reg = (0..self.num_cv).any(|cv_i| {
+                    !self.cv_is_integrating[cv_i]
+                        && self.gain_matrix[(cv_i, mv_i)].abs() > 1e-9
+                });
+                let affects_integrating = (0..self.num_cv).any(|cv_i| {
+                    self.cv_is_integrating[cv_i]
+                        && self.gain_matrix[(cv_i, mv_i)].abs() > 1e-9
+                });
+                let is_pure_integrator_mv = affects_integrating && !affects_self_reg;
+
                 let configured_weight = self.mv_target_weights[mv_i];
                 let econ_weight = if configured_weight > 0.0 {
                     configured_weight
-                } else if eff_mv_lp_costs[mv_i].abs() > 1e-12 || any_cv_economic {
+                } else if is_pure_integrator_mv {
+                    0.0
+                } else if eff_mv_lp_costs[mv_i].abs() > 1e-12 {
                     1.0
                 } else if !ss_res.feasible {
                     0.5
@@ -1656,17 +1826,27 @@ impl DmcController {
         }
 
         // Block 5: Soft CV Upper Bounds (ACTIVE upper limits at t >= P_start[cv_i] only!)
+        // Setpoint CVs (lo == hi) are tracked smoothly via w_eff = 1/dyn_ece^2 toward Stage 1's rank-feasible
+        // target so they aren't swamped by the 1000x L1+L2 limit-breach penalty against R / Robustness.
         for &(t, cv_i) in &self.hi_slack_slots {
-            let flat = (t * self.num_cv) + cv_i;
-            let (_, hi) = sanitized_cv_bounds[cv_i];
-            b_constraints.push(hi - free_response[flat]);
+            if is_setpoint_cv[cv_i] {
+                b_constraints.push(1e9);
+            } else {
+                let flat = (t * self.num_cv) + cv_i;
+                let (_, hi) = sanitized_cv_bounds[cv_i];
+                b_constraints.push(hi - free_response[flat]);
+            }
         }
 
         // Block 6: Soft CV Lower Bounds (ACTIVE lower limits at t >= P_start[cv_i] only!)
         for &(t, cv_i) in &self.lo_slack_slots {
-            let flat = (t * self.num_cv) + cv_i;
-            let (lo, _) = sanitized_cv_bounds[cv_i];
-            b_constraints.push(free_response[flat] - lo);
+            if is_setpoint_cv[cv_i] {
+                b_constraints.push(1e9);
+            } else {
+                let flat = (t * self.num_cv) + cv_i;
+                let (lo, _) = sanitized_cv_bounds[cv_i];
+                b_constraints.push(free_response[flat] - lo);
+            }
         }
 
         // Block 7: Slack Non-negativity (-ε+ <= 0, -ε- <= 0)
@@ -1711,6 +1891,16 @@ impl DmcController {
             Ok(solver) => solver,
             Err(e) => {
                 println!("   ❌ Solver initialization failed: {:?}", e);
+                let fallback_ss_eu: Vec<f64> = (0..self.num_cv)
+                    .map(|cv_i| {
+                        if self.cv_is_integrating[cv_i] {
+                            open_loop_pvs_eu[(self.p_horizon - 1) * self.num_cv + cv_i]
+                        } else {
+                            let v = ss_res.cv_targets.get(cv_i).copied().unwrap_or(active_targets[cv_i]);
+                            self.cv_transforms[cv_i].inverse(v)
+                        }
+                    })
+                    .collect();
                 return DmcResult {
                     next_move: vec![0.0; self.num_mv],
                     future_plan: vec![0.0; self.plan_horizon * self.num_mv],
@@ -1720,7 +1910,7 @@ impl DmcController {
                     cv_bias: vec![0.0; self.num_cv],
                     objective_value: 0.0,
                     mv_ss_targets: ss_res.mv_targets,
-                    cv_ss_targets: ss_res.cv_targets,
+                    cv_ss_targets: fallback_ss_eu,
                 };
             }
         };
@@ -1771,12 +1961,15 @@ impl DmcController {
                 }
                 let cv_ss_targets_eu: Vec<f64> = (0..self.num_cv)
                     .map(|cv_i| {
-                        let v = if self.cv_is_integrating[cv_i] {
-                            active_targets[cv_i]
+                        if self.cv_is_integrating[cv_i] {
+                            // Stage 1 balances an integrating CV's slope (dy/dt = 0) rather than
+                            // pinning it to midpoint; its predicted steady-state level is where
+                            // Stage 2 settles at the end of the prediction horizon (t = P - 1).
+                            predicted_pvs_eu[(self.p_horizon - 1) * self.num_cv + cv_i]
                         } else {
-                            ss_res.cv_targets.get(cv_i).copied().unwrap_or(active_targets[cv_i])
-                        };
-                        self.cv_transforms[cv_i].inverse(v)
+                            let v = ss_res.cv_targets.get(cv_i).copied().unwrap_or(active_targets[cv_i]);
+                            self.cv_transforms[cv_i].inverse(v)
+                        }
                     })
                     .collect();
 
@@ -1838,6 +2031,17 @@ impl DmcController {
                 self.prev_mvs = None;
                 self.prev_dv_values = None;
 
+                let fallback_ss_eu: Vec<f64> = (0..self.num_cv)
+                    .map(|cv_i| {
+                        if self.cv_is_integrating[cv_i] {
+                            open_loop_pvs_eu[(self.p_horizon - 1) * self.num_cv + cv_i]
+                        } else {
+                            let v = ss_res.cv_targets.get(cv_i).copied().unwrap_or(active_targets[cv_i]);
+                            self.cv_transforms[cv_i].inverse(v)
+                        }
+                    })
+                    .collect();
+
                 DmcResult {
                     next_move: vec![0.0; self.num_mv],
                     future_plan: vec![0.0; self.plan_horizon * self.num_mv],
@@ -1847,7 +2051,7 @@ impl DmcController {
                     cv_bias: vec![0.0; self.num_cv],
                     objective_value: 0.0,
                     mv_ss_targets: ss_res.mv_targets,
-                    cv_ss_targets: ss_res.cv_targets,
+                    cv_ss_targets: fallback_ss_eu,
                 }
             }
         }

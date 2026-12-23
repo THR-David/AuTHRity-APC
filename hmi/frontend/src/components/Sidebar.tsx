@@ -7,23 +7,24 @@ interface SidebarProps {
     allowSettings: boolean;
     username: string;
     role: string;
+    modelsVersion?: number;
     onChangePassword: () => void;
     onLogout: () => void;
 }
 
 
-export const Sidebar = ({ activeModel, onSelect, allowSettings, username, role, onChangePassword, onLogout }: SidebarProps) => {
+export const Sidebar = ({ activeModel, onSelect, allowSettings, username, role, modelsVersion = 0, onChangePassword, onLogout }: SidebarProps) => {
     const [modelList, setModelList] = useState<string[]>([]);
     const [accountMenuOpen, setAccountMenuOpen] = useState(false);
     const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
     useEffect(() => {
-        // Fetch list of available models from Backend
+        // Fetch list of available models from Backend (re-runs after new deployment)
         fetch('/api/models')
             .then(res => res.json())
-            .then(data => setModelList(data))
+            .then(data => { if (Array.isArray(data)) setModelList(data); })
             .catch(err => console.error("Failed to load model list", err));
-    }, []);
+    }, [modelsVersion]);
 
     useEffect(() => {
         if (!accountMenuOpen) return;
@@ -75,8 +76,8 @@ export const Sidebar = ({ activeModel, onSelect, allowSettings, username, role, 
                         : "bg-slate-800 text-slate-300 hover:bg-slate-700"
                     }`}
                 >
-                    <Layers size={18} />
-                    Plant Overview
+                    <Layers size={18} className="shrink-0" />
+                    <span className="truncate">Plant Overview</span>
                 </button>
 
                 <div className="text-xs font-bold text-slate-500 uppercase px-3 mb-2">Controllers</div>
@@ -86,14 +87,15 @@ export const Sidebar = ({ activeModel, onSelect, allowSettings, username, role, 
                     <button 
                         key={modelName}
                         onClick={() => onSelect(modelName)}
-                        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200
+                        title={modelName}
+                        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 text-left
                         ${activeModel === modelName 
                             ? "bg-indigo-600/10 text-indigo-400 border border-indigo-600/20 shadow-[0_0_15px_rgba(79,70,229,0.1)]" 
                             : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
                         }`}
                     >
-                        <Cpu size={18} />
-                        {modelName}
+                        <Cpu size={18} className="shrink-0" />
+                        <span className="truncate">{modelName}</span>
                     </button>
                 ))}
             </nav>

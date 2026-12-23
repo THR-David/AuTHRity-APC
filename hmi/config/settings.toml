@@ -16,7 +16,6 @@ username = "hmi"
 password = "password"
 
 [runtime]
-model_path = "config/model.json"
 reconnect_delay_sec = 5
 
 [services]
@@ -34,7 +33,6 @@ key_path = "pki/own/private.pem"
 enabled = true
 host = "localhost"
 ilp_port = 9009
-http_port = 9000
 rest_port = 9000
 table_name = "process_data"
 batch_size = 100
@@ -51,8 +49,8 @@ max_silence_sec = 300
 absolute = 1.0
 relative_percent = 0.0
 
-[historian.deadband.field_overrides.ModeTarget]
-absolute = 1.0
+[historian.deadband.field_overrides.SP_Target]
+absolute = 0.01
 relative_percent = 0.0
 
 [historian.deadband.field_overrides.LowLimit]
@@ -65,4 +63,7 @@ relative_percent = 0.0
 
 [hmi_auth]
 database_url = "sqlite:config/hmi.db"
-session_inactivity_minutes = 60
+# Sliding inactivity timeout (10080 = 7 days; sessions persist in SQLite across HMI restarts)
+session_inactivity_minutes = 10080
+# Keep true behind HTTPS/TLS reverse proxy (Caddy/Nginx). Set false only for plain HTTP LAN testing.
+session_cookie_secure = true

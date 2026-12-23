@@ -764,8 +764,8 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({ cvList, mvList, dvList, de
   }, [timeRange, windowEndMs, windowMode]);
 
   const allTags = useMemo<TagDef[]>(() => {
-    const cvFields = ['PV', 'Target', 'Prediction', 'LowLimit', 'HighLimit'];
-    const mvFields = ['OP', 'SP', 'Mode', 'LowLimit', 'HighLimit'];
+    const cvFields = ['PV', 'SteadyState', 'Prediction', 'LowLimit', 'HighLimit'];
+    const mvFields = ['OP', 'SP', 'SP_Target', 'Mode', 'LowLimit', 'HighLimit'];
 
     const tags: TagDef[] = [];
 
@@ -835,7 +835,7 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({ cvList, mvList, dvList, de
   const paneVariables = useMemo(() => {
     const scoreFor = (v: VariableConfig): number => {
       let score = v.pinned ? 100 : 0;
-      if (v.key.endsWith(':PV') || v.key.endsWith(':Target') || v.key.endsWith(':OP') || v.key.endsWith(':SP')) score += 20;
+      if (v.key.endsWith(':PV') || v.key.endsWith(':SteadyState') || v.key.endsWith(':OP') || v.key.endsWith(':SP') || v.key.endsWith(':SP_Target')) score += 20;
       if (v.key.endsWith(':Prediction')) score += 10;
       if (v.key.includes('Limit')) score -= 20;
       return score;
@@ -909,8 +909,8 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({ cvList, mvList, dvList, de
       });
 
       Object.values(next).forEach(v => {
-        const isCvCore = v.type === 'CV' && ['PV', 'Target', 'Prediction'].some(s => v.key.endsWith(`:${s}`));
-        const isMvCore = v.type === 'MV' && ['OP', 'SP', 'Mode'].some(s => v.key.endsWith(`:${s}`));
+        const isCvCore = v.type === 'CV' && ['PV', 'SteadyState', 'Prediction'].some(s => v.key.endsWith(`:${s}`));
+        const isMvCore = v.type === 'MV' && ['OP', 'SP', 'SP_Target', 'Mode'].some(s => v.key.endsWith(`:${s}`));
         const isDvCore = v.type === 'DV' && v.key.endsWith(':PV');
         if (preset === 'ALL') v.enabled = true;
         if (preset === 'CV' && (isCvCore || v.key.endsWith(':Error'))) v.enabled = true;
@@ -918,8 +918,8 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({ cvList, mvList, dvList, de
         if (preset === 'DV' && isDvCore) v.enabled = true;
         if (preset === 'APC') {
           // APC default should remain readable on large plants: only key control signals.
-          const apcMinimalCv = v.type === 'CV' && ['PV', 'Target'].some(s => v.key.endsWith(`:${s}`));
-          const apcMinimalMv = v.type === 'MV' && ['OP', 'SP', 'Mode'].some(s => v.key.endsWith(`:${s}`));
+          const apcMinimalCv = v.type === 'CV' && ['PV', 'SteadyState'].some(s => v.key.endsWith(`:${s}`));
+          const apcMinimalMv = v.type === 'MV' && ['SP', 'SP_Target', 'Mode'].some(s => v.key.endsWith(`:${s}`));
           const apcMinimalDv = v.type === 'DV' && v.key.endsWith(':PV');
           v.enabled = apcMinimalCv || apcMinimalMv || apcMinimalDv;
         }
@@ -934,7 +934,7 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({ cvList, mvList, dvList, de
   const isLimitField = (field: string): boolean => field === 'LowLimit' || field === 'HighLimit';
   const isDiagnosticField = (field: string): boolean => field === 'Error' || field === 'ConstraintDistance' || field === 'SaturationFlag';
   const isCoreField = (field: string): boolean =>
-    ['PV', 'Target', 'Prediction', 'OP', 'SP', 'Mode'].includes(field);
+    ['PV', 'SteadyState', 'Prediction', 'OP', 'SP', 'SP_Target', 'Mode'].includes(field);
   const deferredSeriesSearch = useDeferredValue(seriesSearch);
 
   const seriesRows = useMemo<SeriesRowData[]>(() => {
@@ -1072,15 +1072,19 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({ cvList, mvList, dvList, de
 
       cvList.forEach(cv => {
         const pv = row[`${cv}:PV`];
-        const target = row[`${cv}:Target`];
         const low = row[`${cv}:LowLimit`];
         const high = row[`${cv}:HighLimit`];
 
-        if (typeof pv === 'number' && typeof target === 'number') {
-          next[`${cv}:Error`] = pv - target;
-        }
-
         if (typeof pv === 'number' && typeof low === 'number' && typeof high === 'number') {
+          if (Math.abs(high - low) < 1e-6) {
+            next[`${cv}:Error`] = pv - low;
+          } else if (pv > high) {
+            next[`${cv}:Error`] = pv - high;
+          } else if (pv < low) {
+            next[`${cv}:Error`] = pv - low;
+          } else {
+            next[`${cv}:Error`] = 0;
+          }
           next[`${cv}:ConstraintDistance`] = Math.min(pv - low, high - pv);
         }
       });
@@ -1217,7 +1221,8 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({ cvList, mvList, dvList, de
       if (v.key.endsWith(':Error')) {
         const tag = v.key.split(':')[0];
         requested.add(`${tag}:PV`);
-        requested.add(`${tag}:Target`);
+        requested.add(`${tag}:LowLimit`);
+        requested.add(`${tag}:HighLimit`);
       }
 
       if (v.key.endsWith(':ConstraintDistance')) {
@@ -1237,7 +1242,7 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({ cvList, mvList, dvList, de
 
     enabledCvBases.forEach(cv => {
       requested.add(`${cv}:PV`);
-      requested.add(`${cv}:Target`);
+      requested.add(`${cv}:SteadyState`);
       requested.add(`${cv}:LowLimit`);
       requested.add(`${cv}:HighLimit`);
       requested.add(`${cv}:Prediction`);
@@ -1246,6 +1251,7 @@ export const TrendsTab: React.FC<TrendsTabProps> = ({ cvList, mvList, dvList, de
     enabledMvBases.forEach(mv => {
       requested.add(`${mv}:OP`);
       requested.add(`${mv}:SP`);
+      requested.add(`${mv}:SP_Target`);
       requested.add(`${mv}:Mode`);
       requested.add(`${mv}:LowLimit`);
       requested.add(`${mv}:HighLimit`);

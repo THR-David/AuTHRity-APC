@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow, Context};
 use clap::Parser;
 use config::{UnifiedModel, AppSettings, AuthMode};
 use dmc::DmcController;
-use modelloader::{load_parametric_model, load_parametric_dv_model, load_stepresponse_model};
+use modelloader::load_stepresponse_model;
 use std::path::PathBuf;
 use std::time::Duration;
 use serde_json::json;
@@ -112,12 +112,17 @@ async fn save_configuration(
     
     // Read current values from OPC UA
     let mut updated_model = model.clone();
+
+    if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:Robustness", _sys_node_base))]).await {
+        if let Some(&rob) = vals.first() {
+            if rob.is_finite() {
+                updated_model.tuning.robustness = rob.clamp(0.0, 10.0);
+            }
+        }
+    }
     
     // Update CV parameters from OPC UA
     for cv in &mut updated_model.variables.cvs {
-        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:Target", cv.name))]).await {
-            if let Some(&target) = vals.first() { cv.limits.target = target; }
-        }
         if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:LowLimit", cv.name))]).await {
             if let Some(&low) = vals.first() { cv.limits.low = low; }
         }
@@ -129,6 +134,27 @@ async fn save_configuration(
         }
         if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:HighHighLimit", cv.name))]).await {
             if let Some(&hh) = vals.first() { cv.limits.high_high = hh; }
+        }
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:RankHigh", cv.name))]).await {
+            if let Some(&rk) = vals.first() { if rk.is_finite() { cv.rank = (rk.round() as i64).clamp(1, 9999) as u32; } }
+        }
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:RankLow", cv.name))]).await {
+            if let Some(&rk) = vals.first() { if rk.is_finite() { cv.rank_low = Some((rk.round() as i64).clamp(1, 9999) as u32); } }
+        }
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:EceHigh", cv.name))]).await {
+            if let Some(&v) = vals.first() { if v.is_finite() && v > 1e-9 { cv.ece_high = Some(v); } }
+        }
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:EceLow", cv.name))]).await {
+            if let Some(&v) = vals.first() { if v.is_finite() && v > 1e-9 { cv.ece_low = Some(v); } }
+        }
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:DynEceHigh", cv.name))]).await {
+            if let Some(&v) = vals.first() { if v.is_finite() && v > 1e-9 { cv.dyn_ece_high = Some(v); } }
+        }
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:DynEceLow", cv.name))]).await {
+            if let Some(&v) = vals.first() { if v.is_finite() && v > 1e-9 { cv.dyn_ece_low = Some(v); } }
+        }
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:BiasFilter", cv.name))]).await {
+            if let Some(&v) = vals.first() { if v.is_finite() { cv.bias_filter = v.clamp(0.01, 1.0); } }
         }
     }
     
@@ -149,11 +175,36 @@ async fn save_configuration(
         if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:HighHighLimit", mv.name))]).await {
             if let Some(&hh) = vals.first() { mv.limits.high_high = hh; }
         }
-        // Update economic target if it exists
-        if mv.node_ids.target.is_some() {
-            if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:Target", mv.name))]).await {
-                if let Some(&target) = vals.first() { mv.target = Some(target); }
-            }
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:LpCost", mv.name))]).await {
+            if let Some(&v) = vals.first() { if v.is_finite() { mv.lp_cost = v; } }
+        }
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:MaxUp", mv.name))]).await {
+            if let Some(&v) = vals.first() { if v.is_finite() { mv.max_move = v.abs(); } }
+        }
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:MaxDn", mv.name))]).await {
+            if let Some(&v) = vals.first() { if v.is_finite() { mv.max_move_down = Some(v.abs()); } }
+        }
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:MaxSsMove", mv.name))]).await {
+            if let Some(&v) = vals.first() { if v.is_finite() { mv.max_ss_move = v.max(0.0); } }
+        }
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:MinMove", mv.name))]).await {
+            if let Some(&v) = vals.first() { if v.is_finite() { mv.min_move = v.max(0.0); } }
+        }
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:PvSpTol", mv.name))]).await {
+            if let Some(&v) = vals.first() { if v.is_finite() { mv.mv_pv_tol = v.max(0.0); } }
+        }
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:Target", mv.name))]).await {
+            if let Some(&target) = vals.first() { if target.is_finite() { mv.target = Some(target); } }
+        }
+    }
+
+    // Update DV limits from OPC UA
+    for dv in &mut updated_model.variables.dvs {
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:LowLimit", dv.name))]).await {
+            if let Some(&low) = vals.first() { dv.limits.low = low; }
+        }
+        if let Ok(vals) = opc_interface::read_bulk(session, &[NodeId::new(ns, format!("{}:HighLimit", dv.name))]).await {
+            if let Some(&high) = vals.first() { dv.limits.high = high; }
         }
     }
     
@@ -185,29 +236,20 @@ async fn save_configuration(
                 "dyn_ece_low": cv.effective_dyn_ece_low(),
                 "rank": cv.rank,
                 "rank_low": cv.effective_rank_low(),
-                "lp_cost": cv.lp_cost,
                 "bias_filter": cv.bias_filter,
                 "disturbance_model": cv.disturbance_model,
                 "disturbance_tau_min": cv.disturbance_tau_min,
                 "analyzer_delay_min": cv.analyzer_delay_min,
                 "prediction_start_min": cv.prediction_start_min,
                 "is_integrating": cv.is_integrating,
-                "optimization_mode": match &cv.optimization_mode {
-                    config::OptimizationMode::Target { value } => json!({ "type": "Target", "value": value }),
-                    config::OptimizationMode::Zone => json!({ "type": "Zone" }),
-                    config::OptimizationMode::Maximize => json!({ "type": "Maximize" }),
-                    config::OptimizationMode::Minimize => json!({ "type": "Minimize" }),
-                },
                 "limits": {
                     "low_low": cv.limits.low_low,
                     "low": cv.limits.low,
-                    "target": cv.limits.target,
                     "high": cv.limits.high,
                     "high_high": cv.limits.high_high
                 },
                 "node_ids": {
                     "pv": cv.node_ids.pv,
-                    "target": cv.node_ids.target,
                     "prediction": cv.node_ids.prediction,
                     "limits": {
                         "high": cv.node_ids.limits.high,
@@ -224,14 +266,14 @@ async fn save_configuration(
                     "units": mv.units,
                     "weight_r": mv.weight_r,
                     "max_move": mv.max_move,
+                    "max_move_down": mv.effective_max_move_down(),
+                    "max_ss_move": mv.max_ss_move,
+                    "min_move": mv.min_move,
+                    "mv_pv_tol": mv.mv_pv_tol,
                     "target_weight": mv.target_weight,
                     "lp_cost": mv.lp_cost,
                     "lp_quad_cost": mv.lp_quad_cost,
-                    "optimization_mode": match &mv.optimization_mode {
-                        config::MvOptimizationMode::Target { value } => json!({ "type": "Target", "value": value }),
-                        config::MvOptimizationMode::Maximize => json!({ "type": "Maximize" }),
-                        config::MvOptimizationMode::Minimize => json!({ "type": "Minimize" }),
-                    },
+                    "optimization_mode": mv.optimization_mode,
                     "limits": {
                         "low_low": mv.limits.low_low,
                         "low": mv.limits.low,
@@ -252,6 +294,12 @@ async fn save_configuration(
                         }
                     }
                 });
+                if let Some(sp_target_node) = &mv.node_ids.sp_target {
+                    mv_json["node_ids"]["sp_target"] = json!(sp_target_node);
+                }
+                if let Some(why_off_node) = &mv.node_ids.why_off {
+                    mv_json["node_ids"]["why_off"] = json!(why_off_node);
+                }
                 // Add optional economic target
                 if let Some(target) = mv.target {
                     mv_json["target"] = json!(target);
@@ -279,12 +327,6 @@ async fn save_configuration(
             })).collect::<Vec<_>>()
         },
         "physics": {
-            "gain": updated_model.physics.gain,
-            "tau": updated_model.physics.tau,
-            "dead_time": updated_model.physics.dead_time,
-            "gain_dv": updated_model.physics.gain_dv,
-            "tau_dv": updated_model.physics.tau_dv,
-            "dead_time_dv": updated_model.physics.dead_time_dv,
             "step_coefficients": updated_model.physics.step_coefficients,
             "dv_coefficients": updated_model.physics.dv_coefficients
         }
@@ -297,27 +339,13 @@ async fn save_configuration(
     Ok(new_filename)
 }
 
-/// Load model and initialize controller
+/// Load model and initialize controller (non-parametric `step_response` models only).
 fn load_model_and_controller(model_path: &str) -> Result<(UnifiedModel, DmcController)> {
     let model = UnifiedModel::load(model_path)?;
     println!("✅ Model Loaded: {}", model.metadata.name);
 
-    // Load Step Response Coefficients
-    let (step_coefficients, dv_coefficients) = match model.metadata.model_type.as_str() {
-        "parametric" => {
-            println!("📊 Generating step response from FOPDT parameters...");
-            let mv_coeffs = load_parametric_model(&model)?;
-            let dv_coeffs = load_parametric_dv_model(&model)?;
-            (mv_coeffs, dv_coeffs)
-        }
-        "step_response" => {
-            println!("📊 Loading direct step response coefficients...");
-            load_stepresponse_model(&model)?
-        }
-        other => {
-            return Err(anyhow!("Unknown model_type: '{}'. Use 'parametric' or 'step_response'", other));
-        }
-    };
+    println!("📊 Loading step response coefficients...");
+    let (step_coefficients, dv_coefficients) = load_stepresponse_model(&model)?;
 
     let controller = DmcController::new_from_coefficients(step_coefficients, dv_coefficients, &model);
     Ok((model, controller))
@@ -518,19 +546,19 @@ async fn main() -> Result<()> {
         let node_active_constraints = resolve_sys(sys_cfg.and_then(|s| s.active_constraints.as_ref()), "ActiveConstraints");
         let node_robustness = resolve_sys(sys_cfg.and_then(|s| s.robustness.as_ref()), "Robustness");
 
-        // Configuration Management Nodes
+        // Configuration Management & Reference Horizon Nodes
         let node_save_config = resolve_sys(sys_cfg.and_then(|s| s.save_configuration.as_ref()), "SaveConfiguration");
         let node_config_status = resolve_sys(sys_cfg.and_then(|s| s.configuration_status.as_ref()), "ConfigurationStatus");
         let node_objective_function = resolve_sys(sys_cfg.and_then(|s| s.objective_function.as_ref()), "ObjectiveFunction");
+        let node_pred_horizon = resolve_sys(sys_cfg.and_then(|s| s.prediction_horizon.as_ref()), "PredictionHorizon");
+        let node_ctrl_horizon = resolve_sys(sys_cfg.and_then(|s| s.control_horizon.as_ref()), "ControlHorizon");
+        let node_sample_time = resolve_sys(sys_cfg.and_then(|s| s.sample_time.as_ref()), "SampleTime");
 
         let mut heartbeat_counter = 0;
 
         // 1. PVs, Targets & Per-CV Status
         let pv_nodes: Vec<NodeId> = model.variables.cvs.iter()
             .map(|cv| NodeId::new(ns, cv.node_ids.pv.clone()))
-            .collect();
-        let target_nodes: Vec<NodeId> = model.variables.cvs.iter()
-            .map(|cv| NodeId::new(ns, cv.node_ids.target.clone()))
             .collect();
         let cv_status_nodes: Vec<NodeId> = model.variables.cvs.iter()
             .map(|cv| {
@@ -539,9 +567,18 @@ async fn main() -> Result<()> {
             })
             .collect();
 
-        // 2. MVs (Read/Write Setpoint in Remote Cascade + PV/OP feedback for directional anti-windup)
+        // 2. MVs (Read live DCS SP + Write APC SP_Target in RCAS + PV/OP feedback for directional anti-windup)
         let mv_nodes: Vec<NodeId> = model.variables.mvs.iter()
             .map(|mv| NodeId::new(ns, mv.node_ids.sp.clone()))
+            .collect();
+        let mv_sp_target_nodes: Vec<NodeId> = model.variables.mvs.iter()
+            .map(|mv| {
+                let s = mv.node_ids.sp_target.clone().unwrap_or_else(|| mv.node_ids.sp.clone());
+                NodeId::new(ns, s)
+            })
+            .collect();
+        let mv_has_split_sp_target: Vec<bool> = model.variables.mvs.iter()
+            .map(|mv| mv.node_ids.sp_target.as_deref().is_some_and(|t| t != mv.node_ids.sp))
             .collect();
         let mv_pv_nodes: Vec<NodeId> = model.variables.mvs.iter()
             .map(|mv| NodeId::new(ns, mv.node_ids.pv.clone()))
@@ -561,9 +598,12 @@ async fn main() -> Result<()> {
             .map(|mv| NodeId::new(ns, mv.node_ids.mode.clone()))
             .collect();
         
-        // 2b. MV Economic Targets (Optional - only if target node exists)
-        let mv_target_nodes: Vec<Option<NodeId>> = model.variables.mvs.iter()
-            .map(|mv| mv.node_ids.target.as_ref().map(|t| NodeId::new(ns, t.clone())))
+        // 2b. MV Economic Targets (always resolve `<MV>:Target` so live tuning works even if JSON omitted target node_id)
+        let mv_target_nodes: Vec<NodeId> = model.variables.mvs.iter()
+            .map(|mv| {
+                let id = mv.node_ids.target.clone().unwrap_or_else(|| format!("{}:Target", mv.name));
+                NodeId::new(ns, id)
+            })
             .collect();
         
         // 2c. DVs (Read Only)
@@ -617,7 +657,7 @@ async fn main() -> Result<()> {
         // --- PUSH INITIAL MODEL VALUES TO OPC UA ---
         println!("📤 Pushing initial model configuration to OPC UA...");
         
-        // CV Limit nodes
+        // CV Limit & Live Tuning nodes
         let cv_high_nodes: Vec<NodeId> = model.variables.cvs.iter()
             .map(|cv| NodeId::new(ns, format!("{}:HighLimit", cv.name)))
             .collect();
@@ -630,14 +670,56 @@ async fn main() -> Result<()> {
         let cv_ll_nodes: Vec<NodeId> = model.variables.cvs.iter()
             .map(|cv| NodeId::new(ns, format!("{}:LowLowLimit", cv.name)))
             .collect();
+        let cv_rank_hi_nodes: Vec<NodeId> = model.variables.cvs.iter()
+            .map(|cv| NodeId::new(ns, format!("{}:RankHigh", cv.name)))
+            .collect();
+        let cv_rank_lo_nodes: Vec<NodeId> = model.variables.cvs.iter()
+            .map(|cv| NodeId::new(ns, format!("{}:RankLow", cv.name)))
+            .collect();
+        let cv_ece_hi_nodes: Vec<NodeId> = model.variables.cvs.iter()
+            .map(|cv| NodeId::new(ns, format!("{}:EceHigh", cv.name)))
+            .collect();
+        let cv_ece_lo_nodes: Vec<NodeId> = model.variables.cvs.iter()
+            .map(|cv| NodeId::new(ns, format!("{}:EceLow", cv.name)))
+            .collect();
+        let cv_dyn_ece_hi_nodes: Vec<NodeId> = model.variables.cvs.iter()
+            .map(|cv| NodeId::new(ns, format!("{}:DynEceHigh", cv.name)))
+            .collect();
+        let cv_dyn_ece_lo_nodes: Vec<NodeId> = model.variables.cvs.iter()
+            .map(|cv| NodeId::new(ns, format!("{}:DynEceLow", cv.name)))
+            .collect();
+        let cv_bias_filter_nodes: Vec<NodeId> = model.variables.cvs.iter()
+            .map(|cv| NodeId::new(ns, format!("{}:BiasFilter", cv.name)))
+            .collect();
         
-        // MV Weight nodes
+        // MV Live Tuning nodes
         let mv_weight_nodes: Vec<NodeId> = model.variables.mvs.iter()
             .map(|mv| NodeId::new(ns, format!("{}:Weight", mv.name)))
             .collect();
+        let mv_lp_cost_nodes: Vec<NodeId> = model.variables.mvs.iter()
+            .map(|mv| NodeId::new(ns, format!("{}:LpCost", mv.name)))
+            .collect();
+        let mv_max_up_nodes: Vec<NodeId> = model.variables.mvs.iter()
+            .map(|mv| NodeId::new(ns, format!("{}:MaxUp", mv.name)))
+            .collect();
+        let mv_max_dn_nodes: Vec<NodeId> = model.variables.mvs.iter()
+            .map(|mv| NodeId::new(ns, format!("{}:MaxDn", mv.name)))
+            .collect();
+        let mv_max_ss_nodes: Vec<NodeId> = model.variables.mvs.iter()
+            .map(|mv| NodeId::new(ns, format!("{}:MaxSsMove", mv.name)))
+            .collect();
+        let mv_min_move_nodes: Vec<NodeId> = model.variables.mvs.iter()
+            .map(|mv| NodeId::new(ns, format!("{}:MinMove", mv.name)))
+            .collect();
+        let mv_pv_tol_nodes: Vec<NodeId> = model.variables.mvs.iter()
+            .map(|mv| NodeId::new(ns, format!("{}:PvSpTol", mv.name)))
+            .collect();
         
-        // Push initial controller Robustness factor
+        // Push initial controller Robustness factor & read-only horizon/sample-time metadata
         let _ = opc_interface::write_single(&session, &node_robustness, model.tuning.robustness).await;
+        let _ = opc_interface::write_int32(&session, &node_pred_horizon, model.tuning.prediction_horizon as i32).await;
+        let _ = opc_interface::write_int32(&session, &node_ctrl_horizon, model.tuning.control_horizon as i32).await;
+        let _ = opc_interface::write_single(&session, &node_sample_time, model.tuning.sample_time).await;
 
         // Push CV parameters
         for (i, cv) in model.variables.cvs.iter().enumerate() {
@@ -645,7 +727,13 @@ async fn main() -> Result<()> {
             let _ = opc_interface::write_single(&session, &cv_low_nodes[i], cv.limits.low).await;
             let _ = opc_interface::write_single(&session, &cv_hh_nodes[i], cv.limits.high_high).await;
             let _ = opc_interface::write_single(&session, &cv_ll_nodes[i], cv.limits.low_low).await;
-            let _ = opc_interface::write_single(&session, &target_nodes[i], cv.limits.target).await;
+            let _ = opc_interface::write_int32(&session, &cv_rank_hi_nodes[i], cv.effective_rank_high() as i32).await;
+            let _ = opc_interface::write_int32(&session, &cv_rank_lo_nodes[i], cv.effective_rank_low() as i32).await;
+            let _ = opc_interface::write_single(&session, &cv_ece_hi_nodes[i], cv.effective_ece_high()).await;
+            let _ = opc_interface::write_single(&session, &cv_ece_lo_nodes[i], cv.effective_ece_low()).await;
+            let _ = opc_interface::write_single(&session, &cv_dyn_ece_hi_nodes[i], cv.effective_dyn_ece_high()).await;
+            let _ = opc_interface::write_single(&session, &cv_dyn_ece_lo_nodes[i], cv.effective_dyn_ece_low()).await;
+            let _ = opc_interface::write_single(&session, &cv_bias_filter_nodes[i], cv.bias_filter).await;
             println!("   ✅ {}: Limits=[{:.2}, {:.2}]", cv.name, cv.limits.low, cv.limits.high);
         }
         
@@ -663,6 +751,15 @@ async fn main() -> Result<()> {
             let _ = opc_interface::write_single(&session, &mv_low_nodes[i], mv.limits.low).await;
             let _ = opc_interface::write_single(&session, &mv_hh_nodes[i], mv.limits.high_high).await;
             let _ = opc_interface::write_single(&session, &mv_ll_nodes[i], mv.limits.low_low).await;
+            let _ = opc_interface::write_single(&session, &mv_lp_cost_nodes[i], mv.lp_cost).await;
+            let _ = opc_interface::write_single(&session, &mv_max_up_nodes[i], mv.effective_max_move_up()).await;
+            let _ = opc_interface::write_single(&session, &mv_max_dn_nodes[i], mv.effective_max_move_down()).await;
+            let _ = opc_interface::write_single(&session, &mv_max_ss_nodes[i], mv.max_ss_move).await;
+            let _ = opc_interface::write_single(&session, &mv_min_move_nodes[i], mv.min_move).await;
+            let _ = opc_interface::write_single(&session, &mv_pv_tol_nodes[i], mv.mv_pv_tol).await;
+            if let Some(tgt) = mv.target {
+                let _ = opc_interface::write_single(&session, &mv_target_nodes[i], tgt).await;
+            }
             println!("   ✅ {}: Weight={:.2}, Limits=[{:.1}, {:.1}]", mv.name, mv.weight_r, mv.limits.low, mv.limits.high);
         }
         
@@ -673,12 +770,15 @@ async fn main() -> Result<()> {
             Err(e) => println!("❌ Failed to write ConfigurationStatus: {}", e),
         }
         
-        // --- SOLVER FAILURE TRACKING (Industry Standard Safety) ---
+        // --- SOLVER & WATCHDOG TRACKING ---
         let mut consecutive_failures: u32 = 0;
+        let mut consecutive_missed_cycles: u32 = 0;
         const MAX_FAILURES_BEFORE_MONITOR: u32 = 2;   // Switch to Monitor after 2 failures
         const MAX_FAILURES_BEFORE_IDLE: u32 = 10;     // Critical stop after 10 total failures
         let mut tick_count: u32 = 0;
         let mut last_logged_mode: i32 = -1;
+        let heartbeat_period = Duration::from_secs_f64(model.tuning.watchdog.heartbeat_sec.max(1.0));
+        let mut last_heartbeat = tokio::time::Instant::now() - heartbeat_period;
 
         // --- INNER LOOP: CONTROL LOGIC ---
         loop {
@@ -720,27 +820,18 @@ async fn main() -> Result<()> {
             
             // Standard reads
             let pvs_res = opc_interface::read_bulk(&session, &pv_nodes).await;
-            let tgts_res = opc_interface::read_bulk(&session, &target_nodes).await;
             
             // Read MV SP (engineering units) as current MV state — NOT OP (valve %),
             // because DMC writes incremental moves to SP (u_proposed = u_current + delta).
             let mvs_res = opc_interface::read_bulk(&session, &mv_nodes).await;
             let mv_modes_res = opc_interface::read_bulk(&session, &mv_mode_nodes).await;
             
-            // Read MV targets (only for MVs that have target nodes)
-            let mut mv_target_values = vec![0.0; model.variables.mvs.len()];
-            for (i, target_node_opt) in mv_target_nodes.iter().enumerate() {
-                if let Some(target_node) = target_node_opt {
-                    if let Ok(result) = opc_interface::read_bulk(&session, &[target_node.clone()]).await {
-                        if let Some(val) = result.first() {
-                            mv_target_values[i] = *val;
-                        }
-                    }
-                } else {
-                    // No target node, use current MV value (no target tracking)
-                    mv_target_values[i] = 0.0;  // Will be ignored due to weight = 0
-                }
-            }
+            // Read MV targets (falls back to JSON target if node is absent)
+            let mv_target_values: Vec<f64> = opc_interface::read_bulk(&session, &mv_target_nodes)
+                .await
+                .unwrap_or_else(|_| {
+                    model.variables.mvs.iter().map(|m| m.target.unwrap_or(0.0)).collect()
+                });
             
             let dvs_res = if !dv_nodes.is_empty() {
                 opc_interface::read_bulk(&session, &dv_nodes).await
@@ -772,8 +863,6 @@ async fn main() -> Result<()> {
             let cv_hh_res = opc_interface::read_bulk(&session, &cv_hh_nodes).await;
             let cv_ll_res = opc_interface::read_bulk(&session, &cv_ll_nodes).await;
             
-            // Dynamic CV weighting is owned exclusively by Dyn ECE (unit CV weights)
-            let cv_weights: Vec<f64> = vec![1.0; model.variables.cvs.len()];
             // Live controller Robustness factor (optional node — falls back to model baseline)
             if let Ok(rob_vals) = opc_interface::read_bulk(&session, &[node_robustness.clone()]).await {
                 if let Some(&rob) = rob_vals.first() {
@@ -783,6 +872,67 @@ async fn main() -> Result<()> {
             
             // Tuning Parameters (MV) - Read dynamically for live tuning
             let mv_weight_res = opc_interface::read_bulk(&session, &mv_weight_nodes).await;
+            // Optional live CV tuning parameters (fallback cleanly to model JSON baseline)
+            let live_cv_rk_hi: Vec<u32> = opc_interface::read_bulk(&session, &cv_rank_hi_nodes)
+                .await
+                .map(|v| v.into_iter().map(|x| if x.is_finite() { (x.round() as i64).clamp(1, 9999) as u32 } else { 1 }).collect())
+                .unwrap_or_else(|_| model.variables.cvs.iter().map(|c| c.effective_rank_high()).collect());
+            let live_cv_rk_lo: Vec<u32> = opc_interface::read_bulk(&session, &cv_rank_lo_nodes)
+                .await
+                .map(|v| v.into_iter().map(|x| if x.is_finite() { (x.round() as i64).clamp(1, 9999) as u32 } else { 1 }).collect())
+                .unwrap_or_else(|_| model.variables.cvs.iter().map(|c| c.effective_rank_low()).collect());
+            let live_cv_ece_hi: Vec<f64> = opc_interface::read_bulk(&session, &cv_ece_hi_nodes)
+                .await
+                .unwrap_or_else(|_| model.variables.cvs.iter().map(|c| c.effective_ece_high()).collect());
+            let live_cv_ece_lo: Vec<f64> = opc_interface::read_bulk(&session, &cv_ece_lo_nodes)
+                .await
+                .unwrap_or_else(|_| model.variables.cvs.iter().map(|c| c.effective_ece_low()).collect());
+            let live_cv_dyn_hi: Vec<f64> = opc_interface::read_bulk(&session, &cv_dyn_ece_hi_nodes)
+                .await
+                .unwrap_or_else(|_| model.variables.cvs.iter().map(|c| c.effective_dyn_ece_high()).collect());
+            let live_cv_dyn_lo: Vec<f64> = opc_interface::read_bulk(&session, &cv_dyn_ece_lo_nodes)
+                .await
+                .unwrap_or_else(|_| model.variables.cvs.iter().map(|c| c.effective_dyn_ece_low()).collect());
+            let live_cv_kf: Vec<f64> = opc_interface::read_bulk(&session, &cv_bias_filter_nodes)
+                .await
+                .unwrap_or_else(|_| model.variables.cvs.iter().map(|c| c.bias_filter).collect());
+            controller.set_live_cv_tuning(
+                &live_cv_rk_hi,
+                &live_cv_rk_lo,
+                &live_cv_ece_hi,
+                &live_cv_ece_lo,
+                &live_cv_dyn_hi,
+                &live_cv_dyn_lo,
+                &live_cv_kf,
+            );
+
+            // Live MV tuning parameters (fallback to model JSON baseline if node omitted)
+            let live_mv_lp_cost: Vec<f64> = opc_interface::read_bulk(&session, &mv_lp_cost_nodes)
+                .await
+                .unwrap_or_else(|_| model.variables.mvs.iter().map(|m| m.lp_cost).collect());
+            let live_mv_max_up: Vec<f64> = opc_interface::read_bulk(&session, &mv_max_up_nodes)
+                .await
+                .unwrap_or_else(|_| model.variables.mvs.iter().map(|m| m.effective_max_move_up()).collect());
+            let live_mv_max_dn: Vec<f64> = opc_interface::read_bulk(&session, &mv_max_dn_nodes)
+                .await
+                .unwrap_or_else(|_| model.variables.mvs.iter().map(|m| m.effective_max_move_down()).collect());
+            let live_mv_max_ss: Vec<f64> = opc_interface::read_bulk(&session, &mv_max_ss_nodes)
+                .await
+                .unwrap_or_else(|_| model.variables.mvs.iter().map(|m| m.max_ss_move).collect());
+            let live_mv_min_move: Vec<f64> = opc_interface::read_bulk(&session, &mv_min_move_nodes)
+                .await
+                .unwrap_or_else(|_| model.variables.mvs.iter().map(|m| m.min_move).collect());
+            let live_mv_pv_tol: Vec<f64> = opc_interface::read_bulk(&session, &mv_pv_tol_nodes)
+                .await
+                .unwrap_or_else(|_| model.variables.mvs.iter().map(|m| m.mv_pv_tol).collect());
+            controller.set_live_mv_tuning(
+                &live_mv_lp_cost,
+                &live_mv_max_up,
+                &live_mv_max_dn,
+                &live_mv_max_ss,
+                &live_mv_min_move,
+            );
+
             // MV PV & OP feedback (optional — used for directional anti-windup clamping)
             let mv_pvs_opt = opc_interface::read_bulk(&session, &mv_pv_nodes).await.ok();
             let mv_ops_opt = opc_interface::read_bulk(&session, &mv_op_nodes).await.ok();
@@ -794,10 +944,6 @@ async fn main() -> Result<()> {
             if pvs_res.is_err() {
                 println!("❌ Failed to read PV nodes. First node: {:?}", pv_nodes.first());
                 println!("   Expected {} CV PVs", pv_nodes.len());
-            }
-            if tgts_res.is_err() {
-                println!("❌ Failed to read Target nodes. First node: {:?}", target_nodes.first());
-                println!("   Expected {} CV Targets", target_nodes.len());
             }
             if mvs_res.is_err() {
                 println!("❌ Failed to read MV SP nodes. First node: {:?}", mv_nodes.first());
@@ -845,8 +991,9 @@ async fn main() -> Result<()> {
                 println!("❌ Failed to read DV Low Limit nodes. First node: {:?}", dv_low_nodes.first());
             }
 
-            match (pvs_res, tgts_res, mvs_res, mv_modes_res, dvs_res, high_res, low_res, hh_res, ll_res, cv_high_res, cv_low_res, cv_hh_res, cv_ll_res, mv_weight_res, dv_high_res, dv_low_res, mode_res) {
-                (Ok(pvs), Ok(targets), Ok(current_mvs), Ok(mv_modes), Ok(current_dvs), Ok(lim_h), Ok(lim_l), Ok(lim_hh), Ok(lim_ll), Ok(cv_lim_h), Ok(cv_lim_l), Ok(cv_lim_hh), Ok(cv_lim_ll), Ok(mv_weights), Ok(dv_lim_h), Ok(dv_lim_l), Ok(mode_vec)) => {
+            match (pvs_res, mvs_res, mv_modes_res, dvs_res, high_res, low_res, hh_res, ll_res, cv_high_res, cv_low_res, cv_hh_res, cv_ll_res, mv_weight_res, dv_high_res, dv_low_res, mode_res) {
+                (Ok(pvs), Ok(current_mvs), Ok(mv_modes), Ok(current_dvs), Ok(lim_h), Ok(lim_l), Ok(lim_hh), Ok(lim_ll), Ok(cv_lim_h), Ok(cv_lim_l), Ok(cv_lim_hh), Ok(cv_lim_ll), Ok(mv_weights), Ok(dv_lim_h), Ok(dv_lim_l), Ok(mode_vec)) => {
+                    consecutive_missed_cycles = 0;
                     
                     // 1. DETERMINE MODE
                     // 0 = Idle, 1 = Monitor (Calc but don't write), 2 = Engage
@@ -859,9 +1006,14 @@ async fn main() -> Result<()> {
                         println!("[{}] Operating mode → {} ({})", engine_id, mode_name, operating_mode);
                     }
 
-                    // If Idle, skip calculation, reset prediction state, and keep heartbeat alive
+                    // If Idle, skip calculation, reset prediction state, echo SP -> SP_Target bumplessly, and keep heartbeat alive
                     if operating_mode == 0 {
                         controller.reset_state();
+                        for (i, &u_cur) in current_mvs.iter().enumerate() {
+                            if mv_has_split_sp_target[i] && u_cur.is_finite() {
+                                let _ = opc_interface::write_single(&session, &mv_sp_target_nodes[i], u_cur).await;
+                            }
+                        }
                         let _ = opc_interface::write_single(&session, &node_solver_status, 0.0).await;
                         let _ = opc_interface::write_string(&session, &node_ctrl_status, "Off").await;
                         let _ = opc_interface::write_string(&session, &node_why_off, "Operator Off (Mode 0)").await;
@@ -988,6 +1140,11 @@ async fn main() -> Result<()> {
                         // If any input is invalid, skip this scan to prevent solver crash
                         if !input_valid {
                             controller.reset_state();
+                            for (i, &u_cur) in current_mvs.iter().enumerate() {
+                                if mv_has_split_sp_target[i] && u_cur.is_finite() {
+                                    let _ = opc_interface::write_single(&session, &mv_sp_target_nodes[i], u_cur).await;
+                                }
+                            }
                             if fault_reason.is_empty() {
                                 fault_reason = "Invalid CV/MV/DV measurement or validity clamp tripped".to_string();
                             }
@@ -1025,14 +1182,15 @@ async fn main() -> Result<()> {
                             let mut block_up = false;
                             let mut block_dn = false;
                             let mut reasons: Vec<String> = Vec::new();
-                            if mv_cfg.mv_pv_tol > 0.0 {
+                            let pv_tol = live_mv_pv_tol.get(i).copied().unwrap_or(mv_cfg.mv_pv_tol).max(0.0);
+                            if pv_tol > 0.0 {
                                 if let Some(mv_pv) = mv_pvs_opt.as_ref().and_then(|v| v.get(i).copied()) {
                                     let mv_sp = current_mvs[i];
                                     if mv_pv.is_finite() {
-                                        if mv_sp - mv_pv > mv_cfg.mv_pv_tol {
+                                        if mv_sp - mv_pv > pv_tol {
                                             block_up = true;
                                             reasons.push(format!("Windup High (SP-PV={:.2})", mv_sp - mv_pv));
-                                        } else if mv_pv - mv_sp > mv_cfg.mv_pv_tol {
+                                        } else if mv_pv - mv_sp > pv_tol {
                                             block_dn = true;
                                             reasons.push(format!("Windup Low (PV-SP={:.2})", mv_pv - mv_sp));
                                         }
@@ -1092,15 +1250,13 @@ async fn main() -> Result<()> {
                         
                         let dmc_result = controller.next_move_with_windup(
                             &pvs, 
-                            &targets, 
                             &current_mvs,
                             &current_dvs,
                             &mv_target_values,
                             &lim_l,        // MV lower limits
                             &lim_h,        // MV upper limits
-                            &cv_lim_l,     // CV lower limits (for soft constraints & rail-riding)
-                            &cv_lim_h,     // CV upper limits (for soft constraints & rail-riding)
-                            &cv_weights,   // Dynamic CV weights (optional; defaults to 1.0)
+                            &cv_lim_l,     // CV lower limits (Low == High = Setpoint; Low < High = Zone)
+                            &cv_lim_h,     // CV upper limits
                             &mv_weights,   // Dynamic MV weights from OPC UA
                             &mv_available, // Freeze non-RCAS MVs inside QP
                             &mv_windup,    // Directional anti-windup clamp (Free/High/Low/Both)
@@ -1164,6 +1320,11 @@ async fn main() -> Result<()> {
                             let _ = opc_interface::write_string(&session, &node_why_off, &format!("Solver Failed: {}", status_name)).await;
                             let _ = opc_interface::write_bool(&session, &node_feasible, false).await;
                             let _ = opc_interface::write_string(&session, &node_last_run_time, &chrono::Utc::now().to_rfc3339()).await;
+                            for (i, &u_cur) in current_mvs.iter().enumerate() {
+                                if mv_has_split_sp_target[i] && u_cur.is_finite() {
+                                    let _ = opc_interface::write_single(&session, &mv_sp_target_nodes[i], u_cur).await;
+                                }
+                            }
 
                             // Skip visualization and MV writes to preserve last good state
                             continue;
@@ -1185,18 +1346,27 @@ async fn main() -> Result<()> {
                         let delta_mvs = dmc_result.next_move;
 
                         // --- D. WRITE MV FUTURE PLAN & STEADY STATE ---
-                        let m_horizon = model.tuning.control_horizon as usize;
+                        // Publish the full expanded trajectory across P scans (applying blocked moves
+                        // over `plan_steps` ~75% of P, then holding flat to P) so HMI graphs align
+                        // 1:1 with the CV prediction horizon instead of truncating at M blocks.
+                        let p_horizon_mv = model.tuning.prediction_horizon as usize;
                         let num_mv = model.variables.mvs.len();
+                        let plan_steps = if num_mv > 0 {
+                            dmc_result.future_plan.len() / num_mv
+                        } else {
+                            0
+                        };
                         
                         for (i, _mv) in model.variables.mvs.iter().enumerate() {
                             let u_current = current_mvs[i];
-                            let mut plan_absolute = Vec::new();
+                            let mut plan_absolute = Vec::with_capacity(p_horizon_mv);
                             let mut running_val = u_current;
                             
-                            for step in 0..m_horizon {
-                                let idx = (step * num_mv) + i;
-                                let step_delta = dmc_result.future_plan[idx];
-                                running_val += step_delta;
+                            for step in 0..p_horizon_mv {
+                                if step < plan_steps {
+                                    let idx = (step * num_mv) + i;
+                                    running_val += dmc_result.future_plan[idx];
+                                }
                                 plan_absolute.push(running_val.clamp(lim_l[i], lim_h[i]));
                             }
                             
@@ -1225,10 +1395,13 @@ async fn main() -> Result<()> {
                             let u_proposed = u_current + delta;
 
                             // 1. Check MV Availability (Native DCS RCAS == 3 and anti-windup ok)
-                            // DCS owns SP and bumpless transfer when not in RCAS.
+                            // DCS owns SP when not in RCAS; echo SP -> SP_Target for bumpless transfer into RCAS.
                             // Non-RCAS or wound-up MVs are already frozen at Δu=0 inside the QP.
                             if !mv_available[i] {
                                 let _ = opc_interface::write_string(&session, &mv_why_off_nodes[i], &mv_why_off_reasons[i]).await;
+                                if mv_has_split_sp_target[i] && u_current.is_finite() {
+                                    let _ = opc_interface::write_single(&session, &mv_sp_target_nodes[i], u_current).await;
+                                }
                                 continue;
                             }
 
@@ -1237,15 +1410,20 @@ async fn main() -> Result<()> {
                                 println!("🚨 SAFETY TRIP: {} requested {:.2} (Limits: {:.2}/{:.2})", 
                                     model.variables.mvs[i].name, u_proposed, lim_ll[i], lim_hh[i]);
                                 let _ = opc_interface::write_string(&session, &mv_why_off_nodes[i], "Safety Trip (LL/HH)").await;
+                                if mv_has_split_sp_target[i] && u_current.is_finite() {
+                                    let _ = opc_interface::write_single(&session, &mv_sp_target_nodes[i], u_current).await;
+                                }
                                 continue; 
                             }
 
                             let _ = opc_interface::write_string(&session, &mv_why_off_nodes[i], &mv_why_off_reasons[i]).await;
 
-                            // 3. WRITE MV (ONLY IN MODE 2 AND RCAS)
+                            // 3. WRITE MV TARGET (ONLY IN MODE 2 AND RCAS; otherwise echo live SP bumplessly)
                             if operating_mode == 2 && watchdog_shed_reason.is_none() {
-                                let _ = opc_interface::write_single(&session, &mv_nodes[i], u_proposed).await;
+                                let _ = opc_interface::write_single(&session, &mv_sp_target_nodes[i], u_proposed).await;
                                 println!("   → {}: {:.2} (Δ{:+.3})", model.variables.mvs[i].name, u_proposed, delta);
+                            } else if mv_has_split_sp_target[i] && u_current.is_finite() {
+                                let _ = opc_interface::write_single(&session, &mv_sp_target_nodes[i], u_current).await;
                             }
                         }
 
@@ -1279,7 +1457,7 @@ async fn main() -> Result<()> {
 
                             // Compute & publish CV diagnostic status
                             let cv_ss_val = ss_cv.unwrap_or(pvs[j]);
-                            let tol = ((cv_lim_h[j] - cv_lim_l[j]).abs() * 1e-3).max(1e-4);
+                            let tol = ((cv_lim_h[j] - cv_lim_l[j]).abs() * 2.5e-3).max(1e-3);
                             let cv_status = if cv_ss_val > cv_lim_h[j] + tol {
                                 active_constraints += 1;
                                 "HighViolation"
@@ -1324,23 +1502,46 @@ async fn main() -> Result<()> {
                 }
                 _ => {
                     controller.reset_state();
-                    println!("⚠️ Communication Error: Failed to read tags.");
-                    println!("🔌 Network failed. Restarting connection...");
-                    break; // Trigger Reconnect
+                    consecutive_missed_cycles += 1;
+                    let max_missed = model.tuning.watchdog.max_missed_cycles.max(1);
+                    println!(
+                        "⚠️ Communication Error: Failed to read tags (missed cycle {}/{}).",
+                        consecutive_missed_cycles, max_missed
+                    );
+                    if consecutive_missed_cycles >= max_missed {
+                        let reason = format!(
+                            "Watchdog: {} consecutive missed scan cycles",
+                            consecutive_missed_cycles
+                        );
+                        println!("🔴 {} — shedding to OFF (Mode 0) and reconnecting.", reason);
+                        let _ = opc_interface::write_single(&session, &node_op_mode, 0.0).await;
+                        let _ = opc_interface::write_string(&session, &node_ctrl_status, "Fault").await;
+                        let _ = opc_interface::write_string(&session, &node_why_off, &reason).await;
+                        break; // Trigger Reconnect
+                    }
                 }
             }
 
-            // ✅ SYSTEM HEARTBEAT & NEXT RUN
-            heartbeat_counter += 1;
-            let _ = opc_interface::write_single(&session, &node_heartbeat, heartbeat_counter as f64).await;
+            // ✅ SYSTEM HEARTBEAT (Honors configured `watchdog.heartbeat_sec` even on long scan cycles!)
+            if last_heartbeat.elapsed() >= heartbeat_period {
+                heartbeat_counter += 1;
+                let _ = opc_interface::write_single(&session, &node_heartbeat, heartbeat_counter as f64).await;
+                last_heartbeat = tokio::time::Instant::now();
+            }
 
-            // D. SLEEP (Countdown Loop)
+            // D. SLEEP (Countdown Loop + Periodic Heartbeat)
             let target_tick = Duration::from_secs_f64(model.tuning.sample_time.max(0.1));
             
             loop {
                 let elapsed = tick_start.elapsed();
                 if elapsed >= target_tick {
                     break; // Time is up! Start next run.
+                }
+
+                if last_heartbeat.elapsed() >= heartbeat_period {
+                    heartbeat_counter += 1;
+                    let _ = opc_interface::write_single(&session, &node_heartbeat, heartbeat_counter as f64).await;
+                    last_heartbeat = tokio::time::Instant::now();
                 }
 
                 let remaining = target_tick - elapsed;
@@ -1366,5 +1567,159 @@ async fn main() -> Result<()> {
 
         println!("⏳ Waiting 5s before reconnecting...");
         tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vp_pass_balancing_model_loads_and_solves() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../controller_host/models/VP_PassBalancing/VP_PassBalancing.json"
+        );
+        let (model, mut ctrl) =
+            load_model_and_controller(path).expect("VP_PassBalancing.json must load cleanly");
+        assert_eq!(model.variables.cvs.len(), 7);
+        assert_eq!(model.variables.mvs.len(), 6);
+        assert_eq!(model.variables.dvs.len(), 0);
+        assert_eq!(model.tuning.prediction_horizon, 30);
+
+        // Simulate a 2°C hotter Pass 1 and -2°C cooler Pass 6; controller should raise FC1_Bias and lower FC6_Bias while keeping Sum_Bias ≈ 0
+        let pvs = vec![2.0, 0.0, 0.0, 0.0, 0.0, -2.0, 0.0];
+        let mvs = vec![0.0; 6];
+        let dvs: Vec<f64> = vec![];
+        let mv_targets = vec![0.0; 6];
+        let mv_min = vec![-15.0; 6];
+        let mv_max = vec![15.0; 6];
+        let cv_min = vec![0.0; 7];
+        let cv_max = vec![0.0; 7];
+        let mv_weights = vec![0.5; 6];
+
+        let res = ctrl.next_move(
+            &pvs,
+            &mvs,
+            &dvs,
+            &mv_targets,
+            &mv_min,
+            &mv_max,
+            &cv_min,
+            &cv_max,
+            &mv_weights,
+            true,
+        );
+        assert_eq!(res.next_move.len(), 6);
+        assert!(res.next_move[0] > 0.0, "Hot Pass 1 should increase FC1_Bias: {:?}", res.next_move);
+        assert!(res.next_move[5] < 0.0, "Cold Pass 6 should decrease FC6_Bias: {:?}", res.next_move);
+        let sum_moves: f64 = res.next_move.iter().sum();
+        assert!(sum_moves.abs() < 0.25, "Sum_Bias constraint should keep net bias move near 0: {}", sum_moves);
+    }
+
+    #[test]
+    fn vp_splitter_model_loads_and_executes_floating_pressure_optimization() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../controller_host/models/VP_Splitter/VP_Splitter.json"
+        );
+        let (model, mut ctrl) =
+            load_model_and_controller(path).expect("VP_Splitter.json must load cleanly");
+        assert_eq!(model.variables.cvs.len(), 9);
+        assert_eq!(model.variables.mvs.len(), 5);
+        assert_eq!(model.variables.dvs.len(), 1);
+        assert_eq!(model.tuning.prediction_horizon, 360);
+        assert!((model.tuning.sample_time - 20.0).abs() < 1e-6);
+        assert!(model.variables.cvs[4].is_integrating, "LI_DRUM_PV must be integrating");
+
+        // Nominal operating point inside all CV limits (AI_TOP_C4 ~2.0%, AI_BTM_C3 ~2.0%, DP ~24 kPa, PC_TOP_OP ~52%)
+        let pvs = vec![2.0, 2.0, 50.0, 90.0, 50.0, 24.0, 52.0, 55.0, 52.0];
+        let mvs = vec![125.0, 175.0, 14.0, 50.0, 100.0];
+        let dvs = vec![68.0];
+        let mv_targets = mvs.clone();
+        let mv_min: Vec<f64> = model.variables.mvs.iter().map(|m| m.limits.low).collect();
+        let mv_max: Vec<f64> = model.variables.mvs.iter().map(|m| m.limits.high).collect();
+        let cv_min: Vec<f64> = model.variables.cvs.iter().map(|c| c.limits.low).collect();
+        let cv_max: Vec<f64> = model.variables.cvs.iter().map(|c| c.limits.high).collect();
+        let mv_weights: Vec<f64> = model.variables.mvs.iter().map(|m| m.weight_r).collect();
+
+        let res = ctrl.next_move(
+            &pvs,
+            &mvs,
+            &dvs,
+            &mv_targets,
+            &mv_min,
+            &mv_max,
+            &cv_min,
+            &cv_max,
+            &mv_weights,
+            true,
+        );
+        assert_eq!(res.next_move.len(), 5);
+        // Because FC_FEED_SP has strong negative LP cost (-25.0) and lowering PC_TOP_SP improves volatility alpha(P),
+        // Stage-1 LP should maximize feed throughput AND float column pressure down!
+        assert!(
+            res.mv_ss_targets[4] > mvs[4] + 1.0,
+            "Expected LP optimizer to maximize feed FC_FEED_SP (ss={} vs init={})",
+            res.mv_ss_targets[4],
+            mvs[4]
+        );
+        assert!(
+            res.mv_ss_targets[2] < mvs[2] - 0.1,
+            "Expected LP optimizer to float pressure PC_TOP_SP down (ss={} vs init={})",
+            res.mv_ss_targets[2],
+            mvs[2]
+        );
+    }
+
+    #[test]
+    fn vp_heavy_oil_fractionator_loads_and_minimizes_bottoms_duty() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../controller_host/models/VP_HeavyOilFractionator/VP_HeavyOilFractionator.json"
+        );
+        let (model, mut ctrl) =
+            load_model_and_controller(path).expect("VP_HeavyOilFractionator.json must load cleanly");
+        assert_eq!(model.variables.cvs.len(), 7);
+        assert_eq!(model.variables.mvs.len(), 3);
+        assert_eq!(model.variables.dvs.len(), 2);
+        assert_eq!(model.tuning.prediction_horizon, 210);
+        assert!(model.tuning.move_blocking);
+
+        let pvs = vec![0.0; 7];
+        let mvs = vec![0.0; 3];
+        let dvs = vec![0.0; 2];
+        let mv_targets = vec![0.0; 3];
+        let mv_min: Vec<f64> = model.variables.mvs.iter().map(|m| m.limits.low).collect();
+        let mv_max: Vec<f64> = model.variables.mvs.iter().map(|m| m.limits.high).collect();
+        let cv_min: Vec<f64> = model.variables.cvs.iter().map(|c| c.limits.low).collect();
+        let cv_max: Vec<f64> = model.variables.cvs.iter().map(|c| c.limits.high).collect();
+        let mv_weights: Vec<f64> = model.variables.mvs.iter().map(|m| m.weight_r).collect();
+
+        let res = ctrl.next_move(
+            &pvs,
+            &mvs,
+            &dvs,
+            &mv_targets,
+            &mv_min,
+            &mv_max,
+            &cv_min,
+            &cv_max,
+            &mv_weights,
+            true,
+        );
+        assert_eq!(res.next_move.len(), 3);
+        // Classic Prett & Morari (1987) objective: minimize BTM_REFLUX_SP (+10.0) while respecting
+        // TOP_EP_CV, SIDE_EP_CV, and BTM_REFLUX_TEMP_CV >= -0.5!
+        assert!(
+            res.mv_ss_targets[2] < -0.05,
+            "Expected LP optimizer to minimize BTM_REFLUX_SP (ss={})",
+            res.mv_ss_targets[2]
+        );
+        assert!(
+            res.cv_ss_targets[6] >= -0.51,
+            "Expected BTM_REFLUX_TEMP_CV steady-state to respect -0.5 lower bound (ss={})",
+            res.cv_ss_targets[6]
+        );
     }
 }

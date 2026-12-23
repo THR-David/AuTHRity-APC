@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useTagStore } from '../store/tagStore';
 
 interface WriteNodeOptions {
@@ -13,67 +13,69 @@ export const useWriteNode = (
   options: WriteNodeOptions = {}
 ) => {
   const { timeout = 3000, onSuccess, onError } = options;
-  const { setPending, clearPending, isPending } = useTagStore();
+
+  // Selective subscription ONLY to whether this specific nodeId is pending
+  const isWriting = useTagStore((state) => (nodeId ? state.pendingWrites.has(nodeId) : false));
+
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  
-  const isWriting = useTagStore(state => state.pendingWrites.has(nodeId));
-  
-  const write = useCallback((value: number | string | boolean) => {
-    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      const error = new Error('WebSocket not connected');
-      onError?.(error);
-      return;
-    }
-    
-    // Mark as pending
-    setPending(nodeId);
-    
-    // Send write command
-    const payload = {
-      type: "WRITE",
-      nodeId: nodeId,
-      value: typeof value === 'number' ? Number(value) : value
-    };
-    
-    wsRef.current.send(JSON.stringify(payload));
-    
-    // Set timeout for write acknowledgment
+  const unsubRef = useRef<(() => void) | null>(null);
+  const onSuccessRef = useRef(onSuccess);
+  const onErrorRef = useRef(onError);
+  onSuccessRef.current = onSuccess;
+  onErrorRef.current = onError;
+
+  const cleanup = useCallback(() => {
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
     }
-    
-    timeoutRef.current = setTimeout(() => {
-      if (isPending(nodeId)) {
-        clearPending(nodeId);
-        const error = new Error(`Write timeout for ${nodeId}`);
-        console.error('⏱️ Write Timeout:', nodeId);
-        onError?.(error);
+    if (unsubRef.current) {
+      unsubRef.current();
+      unsubRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => cleanup, [cleanup]);
+
+  const write = useCallback(
+    (value: number | string | boolean) => {
+      if (!nodeId) return;
+      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        onErrorRef.current?.(new Error('WebSocket not connected'));
+        return;
       }
-    }, timeout);
-    
-    // Success handler (called when tag updates and pending is cleared)
-    // This is handled automatically by the store's updateTag action
-    const checkInterval = setInterval(() => {
-      if (!isPending(nodeId)) {
-        clearInterval(checkInterval);
-        if (timeoutRef.current) {
-          clearTimeout(timeoutRef.current);
-          timeoutRef.current = null;
+
+      cleanup();
+
+      const store = useTagStore.getState();
+      store.setPending(nodeId);
+
+      // Subscribe directly to store changes instead of polling setInterval
+      unsubRef.current = useTagStore.subscribe((state) => {
+        if (!state.pendingWrites.has(nodeId)) {
+          cleanup();
+          onSuccessRef.current?.();
         }
-        console.log('✅ Write Acknowledged:', nodeId);
-        onSuccess?.();
-      }
-    }, 100);
-    
-    // Cleanup check after timeout + 500ms
-    setTimeout(() => {
-      clearInterval(checkInterval);
-    }, timeout + 500);
-    
-  }, [nodeId, wsRef, setPending, clearPending, isPending, timeout, onSuccess, onError]);
-  
-  return {
-    isWriting,
-    write
-  };
+      });
+
+      timeoutRef.current = setTimeout(() => {
+        const current = useTagStore.getState();
+        if (current.isPending(nodeId)) {
+          cleanup();
+          current.clearPending(nodeId);
+          onErrorRef.current?.(new Error(`Write timeout for ${nodeId}`));
+        }
+      }, timeout);
+
+      const payload = {
+        type: 'WRITE',
+        nodeId,
+        value: typeof value === 'number' ? Number(value) : value,
+      };
+      wsRef.current.send(JSON.stringify(payload));
+    },
+    [nodeId, wsRef, timeout, cleanup]
+  );
+
+  return { isWriting, write };
 };

@@ -1,6 +1,6 @@
 // src/theme.rs
 //
-// SolidCraft-inspired token-driven theming system & precision CAD UI primitives for egui.
+// Token-driven theming system & precision CAD UI primitives for egui.
 // Every panel, surface, border, radius, button, and plot color resolves through `ThemeTokens`
 // so switching between Solid Dark, Solid Light, Nord Slate, and Amber Phosphor updates the entire app.
 
@@ -162,7 +162,7 @@ pub struct ThemeTokens {
     pub text_muted: Color32,
     pub text_on_accent: Color32,
 
-    // Brand & workspace tab accents (SolidCraft-style per-workspace color coding)
+    // Brand & workspace tab accents (per-workspace color coding)
     pub accent_primary: Color32,
     pub accent_datasets: Color32,
     pub accent_master: Color32,
@@ -187,7 +187,7 @@ pub struct ThemeTokens {
 impl ThemeTokens {
     pub fn for_preset(preset: ThemePreset) -> Self {
         match preset {
-            // Precision matte graphite/obsidian CAD workstation (SolidCraft dark feel)
+            // Precision matte graphite/obsidian CAD workstation dark palette
             ThemePreset::SolidDark => Self {
                 is_dark: true,
                 app_bar_bg: Color32::from_rgb(17, 19, 23),
@@ -223,7 +223,7 @@ impl ThemeTokens {
                 radius_md: 5,
             },
 
-            // Clean drafting light workstation (SolidCraft light feel — crisp in bright control rooms)
+            // Clean drafting light workstation (crisp in bright control rooms)
             ThemePreset::SolidLight => Self {
                 is_dark: false,
                 app_bar_bg: Color32::from_rgb(235, 238, 243),
@@ -295,7 +295,7 @@ impl ThemeTokens {
                 radius_md: 5,
             },
 
-            // Classic SolidCraft / industrial amber phosphor instrument feel
+            // Classic industrial amber phosphor instrument feel
             ThemePreset::AmberPhosphor => Self {
                 is_dark: true,
                 app_bar_bg: Color32::from_rgb(14, 11, 7),
@@ -418,7 +418,7 @@ impl ThemeTokens {
         ctx.set_style(style);
     }
 
-    /// Standard SolidCraft-style opaque surface card with 1px hairline border.
+    /// Standard opaque surface card with 1px hairline border.
     pub fn card_frame(&self) -> Frame {
         Frame::new()
             .fill(self.card_bg)
@@ -427,7 +427,7 @@ impl ThemeTokens {
             .inner_margin(Margin::symmetric(12, 9))
     }
 
-    /// Full-width SolidCraft card aligned cleanly to 100% of the canvas width.
+    /// Full-width card aligned cleanly to 100% of the canvas width.
     pub fn card_block<R>(
         &self,
         ui: &mut egui::Ui,
@@ -725,7 +725,7 @@ impl ThemeTokens {
         resp.on_hover_text(tooltip)
     }
 
-    /// Top workspace ribbon tab with a crisp 2px bottom accent underline when active (SolidCraft signature).
+    /// Top workspace ribbon tab with a crisp 2px bottom accent underline when active.
     #[allow(dead_code)]
     pub fn workspace_tab(
         &self,

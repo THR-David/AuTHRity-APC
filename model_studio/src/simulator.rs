@@ -141,7 +141,6 @@ pub fn run_closed_loop_sim(model: &StudioModel, cfg: &SimConfig) -> SimResult {
 
     let cv_min: Vec<f64> = model.cvs.iter().map(|c| c.low).collect();
     let cv_max: Vec<f64> = model.cvs.iter().map(|c| c.high).collect();
-    let cv_weights: Vec<f64> = vec![1.0; model.cvs.len()];
 
     let mv_available: Vec<bool> = (0..n_mv)
         .map(|j| cfg.mv_in_rcas.get(j).copied().unwrap_or(true))
@@ -168,12 +167,16 @@ pub fn run_closed_loop_sim(model: &StudioModel, cfg: &SimConfig) -> SimResult {
     let mut rng_state: u64 = 0x9E3779B97F4A7C15;
 
     for k in 0..scans {
+        let mut step_cv_min = cv_min.clone();
+        let mut step_cv_max = cv_max.clone();
         let mut targets = y0.clone();
         if k >= cfg.setpoint_step_scan && cfg.setpoint_step_cv < n_cv {
             let lo = cv_min[cfg.setpoint_step_cv].min(cv_max[cfg.setpoint_step_cv]);
             let hi = cv_min[cfg.setpoint_step_cv].max(cv_max[cfg.setpoint_step_cv]);
-            targets[cfg.setpoint_step_cv] =
-                (targets[cfg.setpoint_step_cv] + cfg.setpoint_step_delta).clamp(lo, hi);
+            let sp = (targets[cfg.setpoint_step_cv] + cfg.setpoint_step_delta).clamp(lo, hi);
+            targets[cfg.setpoint_step_cv] = sp;
+            step_cv_min[cfg.setpoint_step_cv] = sp;
+            step_cv_max[cfg.setpoint_step_cv] = sp;
         }
 
         // Measured DV step (feedforward enters both the controller and plant convolution)
@@ -187,15 +190,13 @@ pub fn run_closed_loop_sim(model: &StudioModel, cfg: &SimConfig) -> SimResult {
         let t0 = Instant::now();
         let res = controller.next_move_with_availability(
             &current_pvs,
-            &targets,
             &current_mvs,
             &current_dvs,
             &mv_targets,
             &mv_min,
             &mv_max,
-            &cv_min,
-            &cv_max,
-            &cv_weights,
+            &step_cv_min,
+            &step_cv_max,
             &mv_weights,
             &mv_available,
             true,
@@ -447,7 +448,6 @@ fn compute_model_sig(model: &StudioModel, cv_on: &[bool]) -> u64 {
         hash_f64(&mut h, cv.ece_low);
         hash_f64(&mut h, cv.dyn_ece_high);
         hash_f64(&mut h, cv.dyn_ece_low);
-        hash_f64(&mut h, cv.lp_cost);
         hash_f64(&mut h, cv.bias_filter);
         (cv.disturbance_model as u8).hash(&mut h);
         hash_f64(&mut h, cv.disturbance_tau_min);
@@ -497,7 +497,6 @@ fn build_controller_with_service(model: &StudioModel, cv_on: &[bool]) -> DmcCont
             cv_cfg.ece_low = Some(ECE_DISABLED);
             cv_cfg.dyn_ece_high = Some(ECE_DISABLED);
             cv_cfg.dyn_ece_low = Some(ECE_DISABLED);
-            cv_cfg.lp_cost = 0.0;
         }
     }
     let mv_curves = model.active_mv_curves();
@@ -695,7 +694,7 @@ impl SimSession {
             self.model_sig = sig;
         }
 
-        let (mv_targets, mv_min, mv_max, mv_weights, cv_targets, cv_min, cv_max, cv_weights) =
+        let (mv_targets, mv_min, mv_max, mv_weights, cv_min, cv_max) =
             self.build_scan_vectors(model);
 
         let t0 = Instant::now();
@@ -709,7 +708,6 @@ impl SimSession {
             controller.set_robustness(model.robustness);
             controller.preview_move_with_windup(
                 &self.current_pvs,
-                &cv_targets,
                 &self.current_mvs,
                 &self.current_dvs,
                 &mv_targets,
@@ -717,7 +715,6 @@ impl SimSession {
                 &mv_max,
                 &cv_min,
                 &cv_max,
-                &cv_weights,
                 &mv_weights,
                 &ctrl.ss_op.mv_on,
                 windup,
@@ -754,7 +751,7 @@ impl SimSession {
         }
         let p = model.prediction_horizon.max(2);
 
-        let (mv_targets, mv_min, mv_max, mv_weights, cv_targets, cv_min, cv_max, cv_weights) =
+        let (mv_targets, mv_min, mv_max, mv_weights, cv_min, cv_max) =
             self.build_scan_vectors(model);
 
         // Track any live DV step introduced since the previous scan
@@ -776,7 +773,6 @@ impl SimSession {
             controller.set_robustness(model.robustness);
             controller.next_move_with_windup(
                 &self.current_pvs,
-                &cv_targets,
                 &self.current_mvs,
                 &self.current_dvs,
                 &mv_targets,
@@ -784,7 +780,6 @@ impl SimSession {
                 &mv_max,
                 &cv_min,
                 &cv_max,
-                &cv_weights,
                 &mv_weights,
                 &ctrl.ss_op.mv_on,
                 windup,
@@ -895,8 +890,6 @@ impl SimSession {
         Vec<f64>,
         Vec<f64>,
         Vec<f64>,
-        Vec<f64>,
-        Vec<f64>,
     ) {
         let mv_min: Vec<f64> = model.mvs.iter().map(|m| m.low.min(m.high)).collect();
         let mv_max: Vec<f64> = model.mvs.iter().map(|m| m.low.max(m.high)).collect();
@@ -910,13 +903,8 @@ impl SimSession {
 
         let cv_min: Vec<f64> = model.cvs.iter().map(|c| c.low.min(c.high)).collect();
         let cv_max: Vec<f64> = model.cvs.iter().map(|c| c.low.max(c.high)).collect();
-        let cv_targets: Vec<f64> = (0..model.cvs.len())
-            .map(|i| 0.5 * (cv_min[i] + cv_max[i]))
-            .collect();
-        // Dynamic CV weighting is owned exclusively by Dyn ECE (legacy CV:Weight fixed at 1.0)
-        let cv_weights: Vec<f64> = vec![1.0; model.cvs.len()];
 
-        (mv_targets, mv_min, mv_max, mv_weights, cv_targets, cv_min, cv_max, cv_weights)
+        (mv_targets, mv_min, mv_max, mv_weights, cv_min, cv_max)
     }
 
     fn build_horizon_snapshot(

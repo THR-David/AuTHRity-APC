@@ -2,7 +2,7 @@ use axum::{
     extract::{ws::{Message, WebSocket, WebSocketUpgrade}, State, Query, Multipart, Path as AxumPath},
     response::IntoResponse,
     Json,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
 };
 use crate::state::AppState;
 use crate::opc_worker::{NodesFile, OpcCommand}; 
@@ -756,7 +756,7 @@ pub async fn restart_opc_server_proxy(
     }
 }
 
-// --- DEPLOYMENT HANDLER ---
+// --- DEPLOYMENT HANDLER (Single-Gateway: .json or .zip Release Bundle -> controller_host) ---
 pub async fn deploy_bundle(
     State(state): State<AppState>,
     _: CsrfVerified,
@@ -767,108 +767,249 @@ pub async fn deploy_bundle(
         return e.into_response();
     }
 
-    println!("📦 HMI: Receiving Deployment Bundle...");
-    
-    let mut json_content: Option<Vec<u8>> = None;
+    println!("📦 HMI: Receiving Deployment Artifact (.json or .zip Release Bundle)...");
+
+    let mut artifact_content: Option<Vec<u8>> = None;
+    let mut artifact_filename = "model.json".to_string();
     let mut yaml_content: Option<Vec<u8>> = None;
     let mut model_name = "Unknown".to_string();
-    
-    // Default URLs from config
+
+    // Default URLs from config (preferring primary infrastructure DB entry if configured)
     let mut target_supervisor = state.settings.services.supervisor_url.clone();
     let mut target_opc = state.settings.services.opc_hot_reload_url.clone();
-
-    while let Ok(Some(field)) = multipart.next_field().await {
-        let name = field.name().unwrap().to_string();
-        
-        if name == "model_json" {
-            if let Some(fname) = field.file_name() {
-                // If model name is unknown, define it from JSON filename
-                if model_name == "Unknown" {
-                    model_name = Path::new(fname).file_stem().unwrap().to_string_lossy().to_string();
-                }
+    if let Ok(infra) = InfrastructureConfig::load_from_db(&state.settings.hmi_auth.database_url).await {
+        if let Some(sup) = infra.supervisors.first() {
+            if !sup.url.trim().is_empty() {
+                target_supervisor = sup.url.trim().trim_end_matches('/').to_string();
             }
-            json_content = Some(field.bytes().await.unwrap().to_vec());
-        } else if name == "nodes_yaml" {
-            // Also try to get model name from YAML if JSON wasn't provided first
-            if let Some(fname) = field.file_name() {
-                 if model_name == "Unknown" {
-                    model_name = Path::new(fname).file_stem().unwrap().to_string_lossy().to_string();
-                }
+        }
+        if let Some(opc) = infra.opc_servers.first() {
+            if !opc.url.trim().is_empty() {
+                target_opc = opc.url.trim().trim_end_matches('/').to_string();
             }
-            yaml_content = Some(field.bytes().await.unwrap().to_vec());
-        } else if name == "target_supervisor" {
-             let val = field.text().await.unwrap();
-             if !val.trim().is_empty() { target_supervisor = val; }
-        } else if name == "target_opc" {
-             let val = field.text().await.unwrap();
-             if !val.trim().is_empty() { target_opc = val; }
         }
     }
 
-    if json_content.is_none() && yaml_content.is_none() {
-        return (StatusCode::BAD_REQUEST, "Must provide at least model_json OR nodes_yaml").into_response();
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let name = field.name().unwrap_or_default().to_string();
+
+        if name == "file" || name == "bundle" || name == "model_json" {
+            if let Some(fname) = field.file_name() {
+                artifact_filename = fname.to_string();
+                if model_name == "Unknown" {
+                    model_name = Path::new(fname)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "Unknown".to_string());
+                }
+            }
+            if let Ok(bytes) = field.bytes().await {
+                artifact_content = Some(bytes.to_vec());
+            }
+        } else if name == "nodes_yaml" {
+            if let Some(fname) = field.file_name() {
+                if model_name == "Unknown" {
+                    model_name = Path::new(fname)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "Unknown".to_string());
+                }
+            }
+            if let Ok(bytes) = field.bytes().await {
+                yaml_content = Some(bytes.to_vec());
+            }
+        } else if name == "target_supervisor" {
+            if let Ok(val) = field.text().await {
+                if !val.trim().is_empty() {
+                    target_supervisor = val.trim().trim_end_matches('/').to_string();
+                }
+            }
+        } else if name == "target_opc" {
+            if let Ok(val) = field.text().await {
+                if !val.trim().is_empty() {
+                    target_opc = val.trim().trim_end_matches('/').to_string();
+                }
+            }
+        }
+    }
+
+    if artifact_content.is_none() && yaml_content.is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Provide a model.json or .zip Release Bundle in the 'file' field",
+        )
+            .into_response();
     }
 
     let client = Client::new();
-    println!("🚀 Processing Deployment for '{}'...", model_name);
+    println!("🚀 Processing Single-Gateway Deployment for '{}'...", model_name);
 
-    // 1. Push JSON to Supervisor (controller_host)
-    if let Some(json_bytes) = json_content {
-        println!("   -> Deploying JSON to Supervisor: {}", target_supervisor);
-        let json_part = reqwest::multipart::Part::bytes(json_bytes)
-            .file_name(format!("{}.json", model_name))
-            .mime_str("application/json").unwrap();
-            
-        let supervisor_form = reqwest::multipart::Form::new().part("file", json_part);
+    let mut supervisor_response_body: Option<String> = None;
+
+    // 1. Push model.json or .zip Release Bundle to Supervisor (controller_host auto-syncs opcua_server)
+    if let Some(bytes) = artifact_content {
+        let is_zip = artifact_filename.to_ascii_lowercase().ends_with(".zip")
+            || bytes.starts_with(b"PK\x03\x04");
+        let mime = if is_zip {
+            "application/zip"
+        } else {
+            "application/json"
+        };
+        println!(
+            "   -> Forwarding '{}' ({}) to Controller Host: {}",
+            artifact_filename, mime, target_supervisor
+        );
+        let part = match reqwest::multipart::Part::bytes(bytes)
+            .file_name(artifact_filename.clone())
+            .mime_str(mime)
+        {
+            Ok(p) => p,
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed to build multipart upload: {}", e),
+                )
+                    .into_response()
+            }
+        };
+
+        let supervisor_form = reqwest::multipart::Form::new().part("file", part);
         let deploy_url = format!("{}/api/deploy", target_supervisor);
 
-        match client.post(&deploy_url)
+        match client
+            .post(&deploy_url)
             .header("x-api-key", &state.settings.services.supervisor_api_key)
             .multipart(supervisor_form)
             .send()
-            .await 
-        {
-            Ok(res) if res.status().is_success() => println!("      ✅ Supervisor Deployment Success"),
-            Ok(res) => return (StatusCode::BAD_GATEWAY, format!("Supervisor rejected: {}", res.status())).into_response(),
-            Err(e) => return (StatusCode::BAD_GATEWAY, format!("Supervisor unreachable: {}", e)).into_response(),
-        }
-    }
-
-    // 2. Push YAML to Connectivity (opcua_server)
-    if let Some(yaml_bytes) = yaml_content.clone() {
-        println!("   -> Hot-Swapping OPC UA Nodes on: {}", target_opc);
-        let hot_reload_url = format!("{}/api/nodes", target_opc);
-
-        match client.post(&hot_reload_url)
-            .body(yaml_bytes.clone()) 
-            .send()
             .await
         {
-            Ok(res) if res.status().is_success() => println!("      ✅ OPC UA Hot-Reload Success"),
-            Ok(res) => return (StatusCode::BAD_GATEWAY, format!("OPC Server rejected: {}", res.status())).into_response(),
-            Err(e) => return (StatusCode::BAD_GATEWAY, format!("OPC Server unreachable: {}", e)).into_response(),
+            Ok(res) if res.status().is_success() => {
+                let body = res.text().await.unwrap_or_default();
+                println!("      ✅ Controller Host Deployment & OPC UA Sync Success");
+                supervisor_response_body = Some(body);
+            }
+            Ok(res) => {
+                let status = res.status();
+                let detail = res.text().await.unwrap_or_default();
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    format!("Controller Host rejected ({}): {}", status, detail),
+                )
+                    .into_response();
+            }
+            Err(e) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    format!("Controller Host unreachable: {}", e),
+                )
+                    .into_response();
+            }
         }
     }
-    
+
+    // 2. Optional legacy YAML override (not needed in normal AuTHRity 2.0 single-gateway deploys)
+    if let Some(yaml_bytes) = yaml_content {
+        println!("   -> Applying optional legacy OPC UA YAML override on: {}", target_opc);
+        let hot_reload_url = format!("{}/api/nodes", target_opc);
+
+        match client.post(&hot_reload_url).body(yaml_bytes).send().await {
+            Ok(res) if res.status().is_success() => println!("      ✅ OPC UA Hot-Reload Success"),
+            Ok(res) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    format!("OPC Server rejected: {}", res.status()),
+                )
+                    .into_response();
+            }
+            Err(e) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    format!("OPC Server unreachable: {}", e),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    // Trigger HMI OPC UA worker reconnect so newly added controller nodes are immediately subscribed
+    let _ = state.cmd_tx.send(OpcCommand::Reconnect).await;
+
     state
         .auth
         .audit(Some(&user), "model.deploy", Some(&model_name), "success", None)
         .await;
 
-    (StatusCode::OK, format!("Partial/Full Deployment of '{}' Complete", model_name)).into_response()
+    if let Some(body) = supervisor_response_body {
+        if serde_json::from_str::<serde_json::Value>(&body).is_ok() {
+            return (
+                StatusCode::OK,
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                body,
+            )
+                .into_response();
+        }
+        return (StatusCode::OK, body).into_response();
+    }
+
+    (
+        StatusCode::OK,
+        format!("Deployment of '{}' Complete", model_name),
+    )
+        .into_response()
 }
 
 // --- WEBSOCKET HANDLER ---
+fn ws_origin_allowed(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) else {
+        return true; // Non-browser clients
+    };
+    let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let origin_host = origin
+        .trim()
+        .strip_prefix("https://")
+        .or_else(|| origin.trim().strip_prefix("http://"))
+        .unwrap_or("")
+        .split('/')
+        .next()
+        .unwrap_or("");
+    origin_host.eq_ignore_ascii_case(host.trim())
+}
+
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
+    headers: HeaderMap,
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> impl IntoResponse {
+    if !ws_origin_allowed(&headers) {
+        return (StatusCode::FORBIDDEN, "Invalid WebSocket origin").into_response();
+    }
     if let Err(e) = user.require(Permission::ReadView) {
         return e.into_response();
     }
 
     ws.on_upgrade(|socket| handle_socket(socket, state, user))
+}
+
+async fn verify_ws_user_active(auth: &crate::auth::AuthService, user: &CurrentUser) -> Option<CurrentUser> {
+    let current = auth.get_user_auth_state(user.id).await.ok().flatten()?;
+    if current.disabled
+        || current.force_password_change
+        || current.auth_version != user.auth_version
+        || current.username != user.username
+        || current.role != user.role
+    {
+        return None;
+    }
+    Some(CurrentUser {
+        id: current.id,
+        username: current.username,
+        role: current.role,
+        auth_version: current.auth_version,
+        force_password_change: current.force_password_change,
+    })
 }
 
 async fn handle_socket(socket: WebSocket, state: AppState, user: CurrentUser) {
@@ -884,34 +1025,30 @@ async fn handle_socket(socket: WebSocket, state: AppState, user: CurrentUser) {
             if let Message::Text(text) = msg {
                 if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
                     if json["type"] == "WRITE" {
+                        // Re-verify live account status / auth_version / role on every write
+                        let Some(live_user) = verify_ws_user_active(&auth, &user).await else {
+                            auth.audit(Some(&user), "runtime.write", json["nodeId"].as_str(), "denied", Some("session revoked or disabled")).await;
+                            break;
+                        };
                         if let Some(node_id) = json["nodeId"].as_str() {
-                            // Handle different value types
+                            let required_permission = required_runtime_write_permission(node_id);
+                            if live_user.require(required_permission).is_err() {
+                                let denied_detail = format!("requires {}", permission_audit_label(required_permission));
+                                auth.audit(Some(&live_user), "runtime.write", Some(node_id), "denied", Some(&denied_detail)).await;
+                                continue;
+                            }
                             if let Some(val) = json["value"].as_f64() {
-                                let required_permission = required_runtime_write_permission(node_id);
-                                if user.require(required_permission).is_err() {
-                                    let denied_detail = format!("requires {}", permission_audit_label(required_permission));
-                                    auth.audit(Some(&user), "runtime.write", Some(node_id), "denied", Some(&denied_detail)).await;
-                                    continue;
-                                }
                                 println!("📩 Web Command: Write number {} to {}", val, node_id);
                                 let _ = cmd_tx.send(OpcCommand::WriteNumber(node_id.to_string(), val)).await;
-                                auth.audit(Some(&user), "runtime.write", Some(node_id), "success", None).await;
+                                auth.audit(Some(&live_user), "runtime.write", Some(node_id), "success", None).await;
                             } else if let Some(val) = json["value"].as_str() {
-                                if user.require(Permission::RuntimeWriteBasic).is_err() {
-                                    auth.audit(Some(&user), "runtime.write", Some(node_id), "denied", Some("requires runtime:write_basic")).await;
-                                    continue;
-                                }
                                 println!("📩 Web Command: Write string '{}' to {}", val, node_id);
                                 let _ = cmd_tx.send(OpcCommand::WriteString(node_id.to_string(), val.to_string())).await;
-                                auth.audit(Some(&user), "runtime.write", Some(node_id), "success", None).await;
+                                auth.audit(Some(&live_user), "runtime.write", Some(node_id), "success", None).await;
                             } else if let Some(val) = json["value"].as_bool() {
-                                if user.require(Permission::RuntimeWriteBasic).is_err() {
-                                    auth.audit(Some(&user), "runtime.write", Some(node_id), "denied", Some("requires runtime:write_basic")).await;
-                                    continue;
-                                }
                                 println!("📩 Web Command: Write bool {} to {}", val, node_id);
                                 let _ = cmd_tx.send(OpcCommand::WriteBool(node_id.to_string(), val)).await;
-                                auth.audit(Some(&user), "runtime.write", Some(node_id), "success", None).await;
+                                auth.audit(Some(&live_user), "runtime.write", Some(node_id), "success", None).await;
                             }
                         }
                     } else if json["type"] == "REFRESH" {
@@ -1021,40 +1158,16 @@ pub async fn get_model_config(
     (StatusCode::NOT_FOUND, "No OPC server configured in infrastructure settings").into_response()
 }
 
-// --- FETCH PHYSICS FROM SUPERVISOR ---
-pub async fn get_remote_physics(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    AxumPath(id): AxumPath<String>,
-) -> impl IntoResponse {
-    if let Err(e) = user.require(Permission::ReadView) {
-        return e.into_response();
-    }
-
-    // 1. Get primary supervisor from registry
+/// Resolve the primary Controller Host URL from SQLite InfrastructureConfig, falling back to settings.toml.
+async fn resolve_primary_supervisor_url(state: &AppState) -> String {
     if let Ok(infra) = InfrastructureConfig::load_from_db(&state.settings.hmi_auth.database_url).await {
         if let Some(sup) = infra.supervisors.first() {
-            let client = Client::new();
-            let url = format!("{}/api/controllers/{}/config", sup.url, id);
-            println!("🔍 Fetching Physics JSON from Supervisor: {}", url);
-            
-            match client.get(&url).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    if let Ok(content) = resp.text().await {
-                        // Return raw JSON (browser will parse it)
-                        return (
-                            [(axum::http::header::CONTENT_TYPE, "application/json")],
-                            content
-                        ).into_response();
-                    }
-                },
-                Err(e) => println!("⚠️ Failed to fetch physics from remote Supervisor: {}", e),
-                Ok(r) => println!("⚠️ Remote fetch failed: {}", r.status()),
+            if !sup.url.trim().is_empty() {
+                return sup.url.trim().trim_end_matches('/').to_string();
             }
         }
     }
-    
-    (StatusCode::NOT_FOUND, "Physics config not found on supervisor").into_response()
+    state.settings.services.supervisor_url.trim_end_matches('/').to_string()
 }
 
 // --- GET ACTIVE CONTROLLER MODEL ---
@@ -1067,8 +1180,7 @@ pub async fn get_controller_model(
         return e.into_response();
     }
 
-    // Get the active controller's model from supervisor
-    let target_sup = state.settings.services.supervisor_url.clone();
+    let target_sup = resolve_primary_supervisor_url(&state).await;
     let api_key = state.settings.services.supervisor_api_key.clone();
 
     let client = Client::new();
@@ -1157,7 +1269,7 @@ pub async fn get_controller_model_file(
     }
 
     // Fetch a specific model file from a controller's models directory
-    let target_sup = state.settings.services.supervisor_url.clone();
+    let target_sup = resolve_primary_supervisor_url(&state).await;
     let api_key = state.settings.services.supervisor_api_key.clone();
     let client = Client::new();
     
@@ -1202,7 +1314,7 @@ pub async fn list_controllers_proxy(
     }
 
     // 1. Get primary supervisor
-    let target_sup = state.settings.services.supervisor_url.clone();
+    let target_sup = resolve_primary_supervisor_url(&state).await;
     let api_key = state.settings.services.supervisor_api_key.clone();
 
     let client = Client::new();
@@ -1349,7 +1461,7 @@ pub async fn stop_controller_proxy(
         return e.into_response();
     }
 
-    let target_sup = state.settings.services.supervisor_url.clone();
+    let target_sup = resolve_primary_supervisor_url(&state).await;
     let api_key = state.settings.services.supervisor_api_key.clone();
 
     let client = Client::new();
@@ -1388,7 +1500,7 @@ pub async fn get_controller_logs_proxy(
         return e.into_response();
     }
 
-    let target_sup = state.settings.services.supervisor_url.clone();
+    let target_sup = resolve_primary_supervisor_url(&state).await;
     let api_key = state.settings.services.supervisor_api_key.clone();
 
     let lines = query.lines.unwrap_or(80);
@@ -1560,305 +1672,5 @@ fn parse_relative_time(time_str: &str, reference: chrono::DateTime<chrono::Utc>)
     };
     
     Ok(reference - duration)
-}
-
-// --- STEP RESPONSE API ROUTES ---
-
-/// Request parameters for historical data query
-#[derive(Debug, Deserialize)]
-pub struct HistoricalDataQuery {
-    pub start: String,  // ISO 8601 datetime
-    pub end: String,    // ISO 8601 datetime
-    pub nodes: String,  // Comma-separated node IDs (e.g., "MV1:OP,CV1:PV,CV2:PV")
-}
-
-/// Get historical time-series data for step response analysis
-pub async fn get_step_response_data(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Query(params): Query<HistoricalDataQuery>,
-) -> impl IntoResponse {
-    if let Err(e) = user.require(Permission::ReadView) {
-        return e.into_response();
-    }
-
-    use chrono::DateTime;
-    use crate::historian::{query_historical_data, HistoricalQueryOptions};
-
-    // Parse timestamps
-    let start_time = match DateTime::parse_from_rfc3339(&params.start) {
-        Ok(dt) => dt.with_timezone(&chrono::Utc),
-        Err(_) => {
-            return (
-                axum::http::StatusCode::BAD_REQUEST,
-                "Invalid start time format (use ISO 8601)"
-            ).into_response();
-        }
-    };
-
-    let end_time = match DateTime::parse_from_rfc3339(&params.end) {
-        Ok(dt) => dt.with_timezone(&chrono::Utc),
-        Err(_) => {
-            return (
-                axum::http::StatusCode::BAD_REQUEST,
-                "Invalid end time format (use ISO 8601)"
-            ).into_response();
-        }
-    };
-
-    // Parse node IDs
-    let node_ids: Vec<String> = params.nodes
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    if node_ids.is_empty() {
-        return (
-            axum::http::StatusCode::BAD_REQUEST,
-            "No node IDs specified"
-        ).into_response();
-    }
-
-    // Query historian
-    match query_historical_data(
-        &state.historian_config,
-        start_time,
-        end_time,
-        node_ids,
-        HistoricalQueryOptions::default(),
-    ).await {
-        Ok(data) => Json(data).into_response(),
-        Err(e) => (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to query historical data: {}", e)
-        ).into_response()
-    }
-}
-
-/// Get available tags for dropdown selection
-pub async fn get_available_tags_api(
-    State(state): State<AppState>,
-    user: CurrentUser,
-) -> impl IntoResponse {
-    if let Err(e) = user.require(Permission::ReadView) {
-        return e.into_response();
-    }
-
-    use crate::historian::get_available_tags;
-
-    match get_available_tags(&state.historian_config).await {
-        Ok(tags) => Json(tags).into_response(),
-        Err(e) => (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to get tags: {}", e)
-        ).into_response()
-    }
-}
-
-/// Step response calculation parameters
-#[derive(Debug, Deserialize)]
-pub struct StepResponseCalcRequest {
-    pub mv_node: String,         // Which MV was stepped (e.g., "MV1:OP")
-    pub cv_nodes: Vec<String>,   // Which CVs to model (e.g., ["CV1:PV", "CV2:PV"])
-    pub mv_data: Vec<(String, f64)>,  // [(timestamp, value)]
-    pub cv_data: Vec<Vec<(String, f64)>>,  // [[(timestamp, value)] for each CV]
-    pub step_time: String,       // When the step occurred (ISO 8601)
-    pub baseline_duration: f64,  // Seconds before step for baseline
-    pub response_duration: f64,  // Seconds after step to capture
-    pub sample_time: f64,        // Controller execution time in seconds (e.g., 20s)
-}
-
-/// Calculate step response coefficients from historical data
-pub async fn calculate_step_response(
-    State(_state): State<AppState>,
-    user: CurrentUser,
-    Json(request): Json<StepResponseCalcRequest>,
-) -> impl IntoResponse {
-    if let Err(e) = user.require(Permission::ModelDeploy) {
-        return e.into_response();
-    }
-
-    use chrono::DateTime;
-
-    // Parse step time
-    let step_time = match DateTime::parse_from_rfc3339(&request.step_time) {
-        Ok(dt) => dt.with_timezone(&chrono::Utc),
-        Err(_) => {
-            return (
-                axum::http::StatusCode::BAD_REQUEST,
-                "Invalid step time format"
-            ).into_response();
-        }
-    };
-
-    // Calculate baseline (average before step)
-    let baseline_start = step_time - chrono::Duration::seconds(request.baseline_duration as i64);
-    let (mv_baseline, baseline_count) = calculate_baseline_with_count(&request.mv_data, &baseline_start, &step_time);
-
-    if baseline_count == 0 {
-        return (
-            axum::http::StatusCode::BAD_REQUEST,
-            format!("No data points found in baseline period ({}s before step). Try increasing baseline duration or check data availability.", request.baseline_duration)
-        ).into_response();
-    }
-
-    // Find step size
-    let (mv_after, after_count) = calculate_baseline_with_count(&request.mv_data, &step_time, 
-        &(step_time + chrono::Duration::seconds(10)));  // First 10 seconds after step
-    
-    if after_count == 0 {
-        return (
-            axum::http::StatusCode::BAD_REQUEST,
-            "No data points found immediately after step time"
-        ).into_response();
-    }
-
-    let step_size = mv_after - mv_baseline;
-
-    if step_size.abs() < 0.01 {
-        return (
-            axum::http::StatusCode::BAD_REQUEST,
-            "Step size too small (< 0.01)"
-        ).into_response();
-    }
-
-    // Calculate step response for each CV
-    let num_points = (request.response_duration / request.sample_time).ceil() as usize;
-    let mut responses = Vec::new();
-    
-    for (cv_node, cv_data) in request.cv_nodes.iter().zip(request.cv_data.iter()) {
-        let cv_baseline = calculate_baseline(cv_data, &baseline_start, &step_time);
-        
-        // Collect all raw data points after step (within response duration)
-        let mut raw_points: Vec<(f64, f64)> = Vec::new(); // (seconds_since_step, normalized_value)
-        
-        for (ts_str, value) in cv_data {
-            if let Ok(ts) = DateTime::parse_from_rfc3339(ts_str) {
-                let ts = ts.with_timezone(&chrono::Utc);
-                if ts >= step_time {
-                    let elapsed_secs = (ts - step_time).num_milliseconds() as f64 / 1000.0;
-                    
-                    if elapsed_secs <= request.response_duration {
-                        let delta = (value - cv_baseline) / step_size;
-                        raw_points.push((elapsed_secs, delta));
-                    }
-                }
-            }
-        }
-        
-        // Resample to uniform time grid using linear interpolation
-        let coefficients = resample_step_response(&raw_points, num_points, request.sample_time);
-        
-        // Create fitted points with timestamps for visualization
-        let fitted_points: Vec<(f64, f64)> = coefficients.iter().enumerate()
-            .map(|(i, &val)| (i as f64 * request.sample_time, val))
-            .collect();
-
-        responses.push(serde_json::json!({
-            "cv_node": cv_node,
-            "cv_baseline": cv_baseline,
-            "coefficients": coefficients,
-            "raw_response": raw_points,  // For visualization
-            "fitted_response": fitted_points,  // Resampled points
-        }));
-    }
-
-    Json(serde_json::json!({
-        "mv_node": request.mv_node,
-        "mv_baseline": mv_baseline,
-        "step_size": step_size,
-        "step_time": request.step_time,
-        "responses": responses,
-    })).into_response()
-}
-
-/// Helper: Calculate baseline average with count
-fn calculate_baseline_with_count(
-    data: &[(String, f64)],
-    start: &chrono::DateTime<chrono::Utc>,
-    end: &chrono::DateTime<chrono::Utc>,
-) -> (f64, usize) {
-    use chrono::DateTime;
-    
-    let mut sum = 0.0;
-    let mut count = 0;
-    
-    for (ts_str, value) in data {
-        if let Ok(ts) = DateTime::parse_from_rfc3339(ts_str) {
-            let ts = ts.with_timezone(&chrono::Utc);
-            if ts >= *start && ts < *end {
-                sum += value;
-                count += 1;
-            }
-        }
-    }
-    
-    let average = if count > 0 { sum / count as f64 } else { 0.0 };
-    (average, count)
-}
-
-/// Helper: Calculate baseline average
-fn calculate_baseline(
-    data: &[(String, f64)],
-    start: &chrono::DateTime<chrono::Utc>,
-    end: &chrono::DateTime<chrono::Utc>,
-) -> f64 {
-    let (avg, _) = calculate_baseline_with_count(data, start, end);
-    avg
-}
-
-/// Resample step response to uniform time grid with linear interpolation
-fn resample_step_response(raw_points: &[(f64, f64)], num_points: usize, sample_time: f64) -> Vec<f64> {
-    if raw_points.is_empty() {
-        return vec![0.0; num_points];
-    }
-    
-    let mut coefficients = Vec::with_capacity(num_points);
-    
-    for i in 0..num_points {
-        let target_time = i as f64 * sample_time;
-        
-        // Find surrounding points for interpolation
-        let mut before_idx = None;
-        let mut after_idx = None;
-        
-        for (idx, &(t, _)) in raw_points.iter().enumerate() {
-            if t <= target_time {
-                before_idx = Some(idx);
-            }
-            if t >= target_time && after_idx.is_none() {
-                after_idx = Some(idx);
-                break;
-            }
-        }
-        
-        let value = match (before_idx, after_idx) {
-            (Some(b), Some(a)) if b == a => {
-                // Exact match
-                raw_points[b].1
-            }
-            (Some(b), Some(a)) => {
-                // Linear interpolation
-                let (t1, v1) = raw_points[b];
-                let (t2, v2) = raw_points[a];
-                let ratio = (target_time - t1) / (t2 - t1);
-                v1 + ratio * (v2 - v1)
-            }
-            (Some(b), None) => {
-                // Extrapolate using last point (flat)
-                raw_points[b].1
-            }
-            (None, Some(a)) => {
-                // Before first point, use first value
-                raw_points[a].1
-            }
-            (None, None) => 0.0,
-        };
-        
-        coefficients.push(value);
-    }
-    
-    coefficients
 }
 

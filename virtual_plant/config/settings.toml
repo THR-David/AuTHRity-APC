@@ -16,20 +16,26 @@ username = "virtual_plant"
 password = "password"
 
 [runtime]
-# Simulation speed multiplier (10 = 10x real-time)
-speed_multiplier = 10
+# Simulation speed multiplier (1 = true 1:1 real-time matching apc_engine sample_time)
+speed_multiplier = 1
 reconnect_delay_sec = 5
 cycle_time_ms = 1000
+# Simulated DCS drops RCAS (Mode 3 -> 1) if Controller Heartbeat freezes for this many seconds
+watchdog_timeout_sec = 30
 
-[debutanizer]
-num_stages = 12
-feed_stage = 6
-relative_volatility = 2.2
-hold_up_molar = 15000.0
-dt_seconds = 1.0
+[plants]
+pass_balancing = true
+splitter = true
+splitter_noise_scale = 0.25
+heavy_oil_fractionator = true
+hof_noise_scale = 0.25
 
-[cstr]
-# CSTR uses default initialization
+[generic_plant]
+# Optional: point at any local AuTHRity step_response model.json to simulate that unit live!
+# Leave empty to run VP_PassBalancing only.
+model_path = ""
+gain_mismatch = 1.0
+noise_amplitude = 0.0
 
 [paths]
 # Relative to executable

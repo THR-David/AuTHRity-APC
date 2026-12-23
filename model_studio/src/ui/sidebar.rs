@@ -655,6 +655,7 @@ impl ModelStudioApp {
                             }
                             DsTreeAction::DeleteDataset(di) => {
                                 if di < self.project.datasets.len() {
+                                    self.undo_history.record_before_dataset_delete(&self.project);
                                     let rm = self.project.datasets.remove(di);
                                     self.datasets_state.selected_dataset = di.saturating_sub(1);
                                     self.datasets_state.selected_vector_list = None;
@@ -992,9 +993,9 @@ impl ModelStudioApp {
 
                     ui.add_space(10.0);
 
-                    // --- IDENTIFICATION CASES & CASE FOLDERS ---
+                    // --- IDENTIFICATION & CONVOLUTED CASES + CASE FOLDERS ---
                     let mut create_case_folder = false;
-                    let mut new_case_in_folder: Option<String> = None;
+                    let mut new_case_in_folder: Option<(String, bool)> = None; // (folder, is_convoluted)
                     ui.horizontal(|ui| {
                         tokens.section_micro_label(
                             ui,
@@ -1002,9 +1003,24 @@ impl ModelStudioApp {
                             tokens.accent_cases,
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("+ New").on_hover_text("Create a new empty Identification Case").clicked() {
-                                new_case_in_folder = Some(String::new());
-                            }
+                            ui.menu_button("+ New", |ui| {
+                                if ui
+                                    .button("Identification Case (Subspace / FIR)")
+                                    .on_hover_text("Create an empty data-driven Subspace / FIR identification case")
+                                    .clicked()
+                                {
+                                    new_case_in_folder = Some((String::new(), false));
+                                    ui.close_menu();
+                                }
+                                if ui
+                                    .button("Convoluted Case (Cascade / Combine)")
+                                    .on_hover_text("Synthesize step curves via discrete convolution (A->B * B->C) or linear combination (a*S1 + b*S2)")
+                                    .clicked()
+                                {
+                                    new_case_in_folder = Some((String::new(), true));
+                                    ui.close_menu();
+                                }
+                            });
                             if ui.small_button("+ Folder").on_hover_text("Create a Case Folder (e.g. Product Qualities, Mass Balance)").clicked() {
                                 create_case_folder = true;
                             }
@@ -1087,8 +1103,12 @@ impl ModelStudioApp {
                                 }
                             }
                             resp.context_menu(|ui| {
-                                if ui.button("New Case in Folder").clicked() {
-                                    new_case_in_folder = Some(fname.clone());
+                                if ui.button("New Identification Case in Folder").clicked() {
+                                    new_case_in_folder = Some((fname.clone(), false));
+                                    ui.close_menu();
+                                }
+                                if ui.button("New Convoluted Case in Folder").clicked() {
+                                    new_case_in_folder = Some((fname.clone(), true));
                                     ui.close_menu();
                                 }
                                 if ui.add_enabled(has_case_clip, egui::Button::new("Paste Case Here")).clicked() {
@@ -1145,9 +1165,23 @@ impl ModelStudioApp {
                                             {
                                                 case_to_clone = Some(i);
                                             }
-                                            let resp = tokens.icon_tree_item(ui, Icon::CaseCurve, &case.name, 14.0, selected, tokens.accent_cases);
+                                            let (c_icon, c_accent) = if case.is_convoluted() {
+                                                (Icon::Formula, tokens.teal)
+                                            } else {
+                                                (Icon::CaseCurve, tokens.accent_cases)
+                                            };
+                                            let resp = tokens.icon_tree_item(ui, c_icon, &case.name, 14.0, selected, c_accent);
                                             if resp.clicked() {
                                                 self.cases_state.selected_case = i;
+                                                if case.is_convoluted()
+                                                    && !matches!(
+                                                        self.cases_state.sub_tab,
+                                                        crate::ui::cases_tab::CaseSubTab::Models
+                                                            | crate::ui::cases_tab::CaseSubTab::Predict
+                                                    )
+                                                {
+                                                    self.cases_state.sub_tab = crate::ui::cases_tab::CaseSubTab::Models;
+                                                }
                                                 self.active_view = ActiveView::CaseWorkbench;
                                             }
                                             resp.context_menu(|ui| {
@@ -1230,9 +1264,23 @@ impl ModelStudioApp {
                                     {
                                         case_to_clone = Some(i);
                                     }
-                                    let resp = tokens.icon_tree_item(ui, Icon::CaseCurve, &case.name, 0.0, selected, tokens.accent_cases);
+                                    let (c_icon, c_accent) = if case.is_convoluted() {
+                                        (Icon::Formula, tokens.teal)
+                                    } else {
+                                        (Icon::CaseCurve, tokens.accent_cases)
+                                    };
+                                    let resp = tokens.icon_tree_item(ui, c_icon, &case.name, 0.0, selected, c_accent);
                                     if resp.clicked() {
                                         self.cases_state.selected_case = i;
+                                        if case.is_convoluted()
+                                            && !matches!(
+                                                self.cases_state.sub_tab,
+                                                crate::ui::cases_tab::CaseSubTab::Models
+                                                    | crate::ui::cases_tab::CaseSubTab::Predict
+                                            )
+                                        {
+                                            self.cases_state.sub_tab = crate::ui::cases_tab::CaseSubTab::Models;
+                                        }
                                         self.active_view = ActiveView::CaseWorkbench;
                                     }
                                     resp.context_menu(|ui| {
@@ -1272,9 +1320,13 @@ impl ModelStudioApp {
                     }
 
                     // Deferred Case / Folder actions
-                    if let Some(folder) = new_case_in_folder {
+                    if let Some((folder, is_conv)) = new_case_in_folder {
                         self.collapsed_case_folders.remove(&folder);
-                        self.create_new_case_in_folder(folder);
+                        if is_conv {
+                            self.create_new_convoluted_case_in_folder(folder);
+                        } else {
+                            self.create_new_case_in_folder(folder);
+                        }
                     }
                     if let Some((target, cur)) = case_start_rename {
                         self.rename_target = Some(target);

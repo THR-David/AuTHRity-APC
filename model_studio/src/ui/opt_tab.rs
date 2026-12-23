@@ -6,7 +6,7 @@
 //   • SS Simulator    — Live Stage-1 Clarabel LP/QP Steady-State Simulator with active-limit status & shadow prices
 
 use crate::model::{MvOptType, StudioModel};
-use crate::project::StudioController;
+use crate::project::{PricedCvItem, StudioController};
 use crate::theme::ThemeTokens;
 use crate::ui::help::{card_help_button, HelpTopic};
 use crate::ui::{num_ece, num_f64, num_rank};
@@ -59,6 +59,9 @@ pub struct OptTabState {
     pub auto_calc: bool,
     pub pending_calc: bool,
     pub last_sim: Option<SsSimSnapshot>,
+    // LP Cost Calculator UI state
+    pub lp_calc_open: bool,
+    pub lp_calc_add_cv_idx: usize,
 }
 
 impl Default for OptTabState {
@@ -68,6 +71,8 @@ impl Default for OptTabState {
             auto_calc: true,
             pending_calc: false,
             last_sim: None,
+            lp_calc_open: false,
+            lp_calc_add_cv_idx: 0,
         }
     }
 }
@@ -164,7 +169,6 @@ pub fn compute_steady_state_snapshot(
     let mut cv_ranks_lo = vec![1u32; n_cv];
     let mut cv_ece_hi = vec![1.0; n_cv];
     let mut cv_ece_lo = vec![1.0; n_cv];
-    let mut cv_lp_costs = vec![0.0; n_cv];
 
     for i in 0..n_cv {
         let cv = &model.cvs[i];
@@ -182,7 +186,6 @@ pub fn compute_steady_state_snapshot(
             y_ss_free[i] = cv.transform.forward(cv_meas.get(i).copied().unwrap_or(0.0)) + dv_contrib;
             cv_low[i] = -1e9;
             cv_high[i] = 1e9;
-            cv_lp_costs[i] = 0.0;
         } else if cv.is_integrating {
             // Integrating (Ramp) CV: at steady state, net ramp slope MUST be 0.0 EU/min whenever
             // the level is inside [low, high]. If the level is currently outside [low, high],
@@ -204,7 +207,6 @@ pub fn compute_steady_state_snapshot(
             };
             cv_low[i] = req_slope;
             cv_high[i] = req_slope;
-            cv_lp_costs[i] = 0.0;
         } else {
             let meas_xf = cv.transform.forward(cv_meas.get(i).copied().unwrap_or(0.0));
             y_ss_free[i] = meas_xf + dv_contrib;
@@ -214,7 +216,6 @@ pub fn compute_steady_state_snapshot(
             let b = cv.transform.forward(hi_eu);
             cv_low[i] = a.min(b);
             cv_high[i] = a.max(b);
-            cv_lp_costs[i] = cv.lp_cost;
         }
     }
 
@@ -251,7 +252,6 @@ pub fn compute_steady_state_snapshot(
         cv_ranks_low: &cv_ranks_lo,
         cv_ece_high: &cv_ece_hi,
         cv_ece_low: &cv_ece_lo,
-        cv_lp_costs: &cv_lp_costs,
         solver_tolerance: model.solver_tolerance,
         max_iterations: model.max_iterations,
     });
@@ -280,9 +280,6 @@ pub fn compute_steady_state_snapshot(
     let mut total_lp_cost = 0.0;
     for j in 0..n_mv {
         total_lp_cost += mv_lp_costs[j] * result.mv_targets.get(j).copied().unwrap_or(0.0);
-    }
-    for i in 0..n_cv {
-        total_lp_cost += cv_lp_costs[i] * result.cv_targets.get(i).copied().unwrap_or(0.0);
     }
 
     SsSimSnapshot {
@@ -331,18 +328,24 @@ pub fn show(
     }
 
     match state.sub_tab {
-        OptSubTab::Objectives => show_objectives(ui, &mut ctrl.master, tokens),
+        OptSubTab::Objectives => show_objectives(ui, ctrl, state, tokens),
         OptSubTab::PriorityLadder => show_priority_ladder(ui, &mut ctrl.master, tokens),
         OptSubTab::SteadyStateSim => show_steady_state_sim(ui, ctrl, state, tokens),
     }
 }
 
 // =========================================================================
-// SUB-TAB 1: OBJECTIVES (Per-MV Min Cost / Min Move / Target + CV Economics)
+// SUB-TAB 1: OBJECTIVES (Per-MV Min Cost / Min Move / Target + LP Cost Calculator + CV Economics)
 // =========================================================================
-fn show_objectives(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTokens) {
+fn show_objectives(
+    ui: &mut egui::Ui,
+    ctrl: &mut StudioController,
+    state: &mut OptTabState,
+    tokens: &ThemeTokens,
+) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         tokens.card_block(ui, |ui| {
+            let model = &mut ctrl.master;
             ui.horizontal(|ui| {
                 tokens.section_micro_label(
                     ui,
@@ -351,6 +354,16 @@ fn show_objectives(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTok
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     card_help_button(ui, HelpTopic::OptObjectives, tokens, tokens.accent_master);
+                    ui.add_space(6.0);
+                    if tokens
+                        .accent_button(ui, "LP Cost Calculator...", tokens.warn)
+                        .on_hover_text(
+                            "Open modal calculator to project priced CV / utility costs onto MVs using live Master Model gains",
+                        )
+                        .clicked()
+                    {
+                        state.lp_calc_open = true;
+                    }
                 });
             });
             ui.label(
@@ -449,10 +462,11 @@ fn show_objectives(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTok
         ui.add_space(10.0);
 
         tokens.card_block(ui, |ui| {
+            let model = &mut ctrl.master;
             ui.horizontal(|ui| {
                 tokens.section_micro_label(
                     ui,
-                    &format!("CV Economics & Integrating Flags ({})", model.cvs.len()),
+                    &format!("CV Integrating & Ramp Balance ({})", model.cvs.len()),
                     tokens.info,
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -469,11 +483,10 @@ fn show_objectives(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTok
                 .column(Column::initial(135.0))
                 .column(Column::initial(55.0))
                 .column(Column::initial(85.0))
-                .column(Column::initial(85.0))
                 .column(Column::initial(95.0))
                 .column(Column::remainder().at_least(120.0))
                 .header(22.0, |mut h| {
-                    for title in ["CV", "Units", "LP Cost", "Integrating", "Ramp Max Imb", "Description"] {
+                    for title in ["CV", "Units", "Integrating", "Ramp Max Imb", "Description"] {
                         h.col(|ui| {
                             ui.label(RichText::new(title).small().strong().color(tokens.text_muted));
                         });
@@ -487,13 +500,6 @@ fn show_objectives(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTok
                             });
                             row.col(|ui| {
                                 ui.label(RichText::new(&cv.units).small().color(tokens.text_secondary));
-                            });
-                            row.col(|ui| {
-                                num_f64(ui, &mut cv.lp_cost)
-                                    .width(74.0)
-                                    .decimals(4)
-                                    .show()
-                                    .on_hover_text("< 0 maximizes CV, > 0 minimizes CV, 0 = zone/setpoint only");
                             });
                             row.col(|ui| {
                                 let ramp_lbl = if cv.is_integrating { "Ramp" } else { "Stable" };
@@ -515,6 +521,277 @@ fn show_objectives(ui: &mut egui::Ui, model: &mut StudioModel, tokens: &ThemeTok
                 });
         });
     });
+
+    if state.lp_calc_open {
+        show_lp_cost_calculator_modal(ui.ctx(), ctrl, state, tokens);
+    }
+}
+
+fn show_lp_cost_calculator_modal(
+    ctx: &egui::Context,
+    ctrl: &mut StudioController,
+    state: &mut OptTabState,
+    tokens: &ThemeTokens,
+) {
+    let mut open = state.lp_calc_open;
+    let mut close_now = false;
+
+    egui::Window::new("LP Cost Calculator")
+        .id(egui::Id::new("authrity_lp_cost_calc_modal"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size(egui::vec2(660.0, 360.0))
+        .min_size(egui::vec2(480.0, 240.0))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(
+                        "Project monetary Cost (+) or Value (−) from priced CVs onto MVs using live Master Model gains.",
+                    )
+                    .small()
+                    .color(tokens.text_secondary),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    card_help_button(ui, HelpTopic::OptLpCostCalc, tokens, tokens.warn);
+                });
+            });
+            ui.add_space(6.0);
+
+            // Priced CV picker bar
+            let avail_cvs: Vec<(usize, String, String)> = ctrl
+                .master
+                .cvs
+                .iter()
+                .enumerate()
+                .filter(|(_, cv)| !ctrl.lp_cost_calc.priced_cvs.iter().any(|p| p.cv_name == cv.name))
+                .map(|(i, cv)| (i, cv.name.clone(), cv.units.clone()))
+                .collect();
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Add Priced CV:").small().strong().color(tokens.info));
+                if !avail_cvs.is_empty() {
+                    if state.lp_calc_add_cv_idx >= avail_cvs.len() {
+                        state.lp_calc_add_cv_idx = 0;
+                    }
+                    let sel_lbl = if avail_cvs[state.lp_calc_add_cv_idx].2.is_empty() {
+                        avail_cvs[state.lp_calc_add_cv_idx].1.clone()
+                    } else {
+                        format!(
+                            "{} ({})",
+                            avail_cvs[state.lp_calc_add_cv_idx].1, avail_cvs[state.lp_calc_add_cv_idx].2
+                        )
+                    };
+                    egui::ComboBox::from_id_salt("lp_calc_modal_add_cv_cb")
+                        .width(185.0)
+                        .selected_text(sel_lbl)
+                        .show_ui(ui, |ui| {
+                            for (idx, (_, name, units)) in avail_cvs.iter().enumerate() {
+                                let lbl = if units.is_empty() {
+                                    name.clone()
+                                } else {
+                                    format!("{} ({})", name, units)
+                                };
+                                ui.selectable_value(&mut state.lp_calc_add_cv_idx, idx, lbl);
+                            }
+                        });
+                    if tokens.accent_button(ui, "+ Add", tokens.info).clicked() {
+                        let name = avail_cvs[state.lp_calc_add_cv_idx].1.clone();
+                        ctrl.lp_cost_calc.priced_cvs.push(PricedCvItem {
+                            cv_name: name,
+                            cost_per_unit: 0.0,
+                            gain_scale: 1.0,
+                        });
+                    }
+                } else {
+                    ui.label(RichText::new("All Master CVs added").small().color(tokens.text_muted));
+                }
+            });
+
+            if ctrl.lp_cost_calc.priced_cvs.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Tip: Pick any CV representing a utility or product stream above to add its column, or enter Direct Cost directly on MVs below.",
+                    )
+                    .small()
+                    .italics()
+                    .color(tokens.text_muted),
+                );
+            }
+
+            ui.add_space(8.0);
+
+            // Single unified table: Cost/Scale headers + Live Model Gains + Total LP Cost
+            let eval_now = ctrl.lp_cost_calc.evaluate(&ctrl.master);
+            let cv_units: std::collections::HashMap<String, String> = ctrl
+                .master
+                .cvs
+                .iter()
+                .map(|c| (c.name.clone(), c.units.clone()))
+                .collect();
+            let mut rm_cv_idx: Option<usize> = None;
+
+            egui::ScrollArea::both()
+                .id_salt("lp_calc_modal_scroll")
+                .max_height(ui.available_height().max(120.0) - 42.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("lp_calc_single_table")
+                        .striped(true)
+                        .spacing([12.0, 5.0])
+                        .show(ui, |ui| {
+                            // Header row: MV | Direct Cost | [Priced CVs + units...] | Total LP Cost
+                            ui.label(RichText::new("MV").small().strong().color(tokens.text_muted));
+                            ui.label(RichText::new("Direct Cost").small().strong().color(tokens.text_muted));
+                            for (k, item) in ctrl.lp_cost_calc.priced_cvs.iter().enumerate() {
+                                let u = cv_units.get(&item.cv_name).map(|s| s.as_str()).unwrap_or("");
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(&item.cv_name).small().strong().color(tokens.info));
+                                        if ui.small_button("x").on_hover_text("Remove priced CV").clicked() {
+                                            rm_cv_idx = Some(k);
+                                        }
+                                    });
+                                    if !u.is_empty() {
+                                        ui.label(RichText::new(u).size(9.5).color(tokens.text_muted));
+                                    }
+                                });
+                            }
+                            ui.label(RichText::new("Total LP Cost").small().strong().color(tokens.warn));
+                            ui.end_row();
+
+                            // Row 1: Cost (+) / Value (-) per priced CV
+                            ui.label(RichText::new("Cost (+) / Value (-)").small().strong().color(tokens.text_secondary));
+                            ui.label(RichText::new("—").small().color(tokens.text_muted));
+                            for item in &mut ctrl.lp_cost_calc.priced_cvs {
+                                num_f64(ui, &mut item.cost_per_unit)
+                                    .width(74.0)
+                                    .decimals(3)
+                                    .show()
+                                    .on_hover_text("Monetary cost (+) or product value (-) per unit");
+                            }
+                            ui.label("");
+                            ui.end_row();
+
+                            // Row 2: Optional Gain Scale (e.g. 0.5 for %OP -> Flow)
+                            ui.label(RichText::new("Gain Scale").small().color(tokens.text_muted))
+                                .on_hover_text("Optional conversion factor multiplied by model gain (e.g. 0.5 to convert %OP into flow; default 1.0)");
+                            ui.label(RichText::new("—").small().color(tokens.text_muted));
+                            for item in &mut ctrl.lp_cost_calc.priced_cvs {
+                                num_f64(ui, &mut item.gain_scale)
+                                    .width(74.0)
+                                    .decimals(4)
+                                    .show()
+                                    .on_hover_text("Multiplier on Master Model gain (default 1.0)");
+                            }
+                            ui.label("");
+                            ui.end_row();
+
+                            // Divider cue row
+                            ui.label(RichText::new("Model Gains (× Scale)").size(10.0).strong().color(tokens.accent_master));
+                            ui.label("");
+                            for _ in &ctrl.lp_cost_calc.priced_cvs {
+                                ui.label("");
+                            }
+                            ui.label(RichText::new("Direct + Indirect").size(10.0).color(tokens.text_muted));
+                            ui.end_row();
+
+                            // MV rows: Direct Cost | Effective Gains | Total LP Cost
+                            for (j, mv) in ctrl.master.mvs.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&mv.name).strong().color(tokens.text_primary));
+                                    if !mv.units.is_empty() {
+                                        ui.label(RichText::new(format!("({})", mv.units)).size(9.5).color(tokens.text_muted));
+                                    }
+                                });
+                                let direct_entry = ctrl
+                                    .lp_cost_calc
+                                    .direct_mv_costs
+                                    .entry(mv.name.clone())
+                                    .or_insert(0.0);
+                                num_f64(ui, direct_entry)
+                                    .width(74.0)
+                                    .decimals(3)
+                                    .show()
+                                    .on_hover_text("Direct monetary cost (+) or value (-) per unit MV");
+
+                                let (_, ref breakdown, total) = eval_now[j];
+                                for (k, &(eff_gain, indirect)) in breakdown.iter().enumerate() {
+                                    let g_col = if eff_gain.abs() < 1e-6 {
+                                        tokens.text_muted
+                                    } else if eff_gain > 0.0 {
+                                        tokens.ok
+                                    } else {
+                                        tokens.danger
+                                    };
+                                    let cv_cost = ctrl.lp_cost_calc.priced_cvs[k].cost_per_unit;
+                                    ui.label(
+                                        RichText::new(format!("{:+.3}", eff_gain))
+                                            .monospace()
+                                            .color(g_col),
+                                    )
+                                    .on_hover_text(format!(
+                                        "Effective Gain = {:+.4}\nIndirect Cost = {:+.4} × {:+.3} = {:+.3}",
+                                        eff_gain, eff_gain, cv_cost, indirect
+                                    ));
+                                }
+
+                                let tot_col = if total.abs() < 1e-6 {
+                                    tokens.text_muted
+                                } else if total < 0.0 {
+                                    tokens.ok
+                                } else {
+                                    tokens.warn
+                                };
+                                ui.label(
+                                    RichText::new(format!("{:+.3}", total))
+                                        .monospace()
+                                        .strong()
+                                        .color(tot_col),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
+
+            if let Some(idx) = rm_cv_idx {
+                ctrl.lp_cost_calc.priced_cvs.remove(idx);
+            }
+
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(4.0);
+
+            // Footer actions
+            let eval_apply = ctrl.lp_cost_calc.evaluate(&ctrl.master);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        close_now = true;
+                    }
+                    if tokens
+                        .accent_button(ui, "Apply to MVs & Close", tokens.ok)
+                        .clicked()
+                    {
+                        for (j, (_, _, total)) in eval_apply.iter().enumerate() {
+                            if let Some(mv) = ctrl.master.mvs.get_mut(j) {
+                                let rounded = (*total * 10000.0).round() / 10000.0;
+                                mv.lp_cost = rounded;
+                                if rounded.abs() > 1e-6 {
+                                    mv.opt_type = MvOptType::MinCost;
+                                }
+                            }
+                        }
+                        close_now = true;
+                    }
+                });
+            });
+        });
+
+    if close_now {
+        open = false;
+    }
+    state.lp_calc_open = open;
 }
 
 // =========================================================================

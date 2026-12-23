@@ -1,132 +1,70 @@
-# APC Engine Overview (MPC/DMC)
+# APC Engine Overview (Two-Stage DMC)
 
-This document explains how `apc_engine` implements DMC/MPC at runtime.
+This document explains how `apc_engine` executes Two-Stage Dynamic Matrix Control (DMC) at runtime over OPC UA.
 
-## Why this exists
-
-- `DCS_ADAPTER_GUIDE.md` explains integration and mode mapping.
-- This file explains the control concept and how the engine executes it each scan.
+- For DCS mode mapping and tag handshake details, see [DCS_ADAPTER_GUIDE.md](DCS_ADAPTER_GUIDE.md).
+- For the complete JSON & OPC UA parameter contract, see Section 6 of [model_studio/ARCHITECTURE_INDEX.md](../model_studio/ARCHITECTURE_INDEX.md).
 
 ---
 
-## MPC/DMC in one page
+## Two-Stage Receding-Horizon Architecture
 
-DMC (Dynamic Matrix Control) is a model-predictive control method.
+At every scan interval $T_s$, `apc_engine` solves a two-stage constrained optimization (`clarabel`) and applies **only the first move** $\Delta u[0]$:
 
-At each control scan, the controller:
-1. Predicts future CV behavior over a **prediction horizon** ($P$).
-2. Optimizes a sequence of MV moves over a **control horizon** ($M$), with constraints and weights.
-3. Applies **only the first move** to the plant.
-4. Repeats next scan with fresh measurements.
+### Stage 1 — Lexicographic Ranked Steady-State LP/QP (`steady_state.rs`)
+1. **Priority-ordered constraint feasibility**: Solves active CV `[Low, High]` steady-state limits strictly in ascending priority rank (`1` = highest, split `rank` / `rank_low`; `9999` or `SS ECE >= 1e6` = disabled / indication-only). Conflicts within the same rank tier are balanced by Steady-State Equal Concern Error (`ece_high` / `ece_low`).
+2. **Integrating / ramp CVs**: Balances the open-loop tail ramp slope to zero net steady-state ramp rate (or a corrective slope toward `[Low, High]` over `ramp_horizon_min`, capped by `ramp_max_imbalance`).
+3. **Economic & resting-value optimization**: Within the feasible steady-state space, optimizes MV objectives according to each MV's `optimization_mode`:
+   - `MinCost`: minimizes linear `lp_cost * Δu_ss` (negative = maximize MV, positive = minimize MV) with small quadratic tie-breaker `lp_quad_cost`.
+   - `MinMove`: ignores `lp_cost` and minimizes movement needed to hold CV constraints.
+   - `Target`: tracks an Ideal Resting Value (`target`, weighted by `target_weight`).
+4. Respects MV limits, RCAS availability, directional anti-windup clamps, and steady-state travel limit (`max_ss_move`).
 
-This is called **receding horizon control**.
-
----
-
-## Receding horizon: “optimize many, apply one”
-
-- The optimizer computes a future MV plan (multiple steps).
-- The engine sends only the first control action to the DCS/PLC.
-- Next scan, it re-solves with updated PV/MV/DV/mode/limit values.
-
-Why this is correct:
-- New disturbances and model mismatch are handled every scan.
-- Constraint handling remains consistent with latest plant state.
-- The future plan is useful for visualization but is not fully pre-committed to actuation.
+### Stage 2 — Sparse Constrained Dynamic QP (`dmc.rs`)
+1. **Prediction & Control Horizons**: Predicts CVs over $P$ scans and optimizes $M$ MV move degrees of freedom. With `move_blocking = true` (default), $M$ non-uniform increasing-spacing blocks span ~75% of $P$ (first 3 scans exact 1-scan moves) with exact $R / L$ scaling and $L \cdot \text{MaxMove}$ block limits, then expands into a per-scan `future_plan`.
+2. **Setpoint vs. Zone CVs**:
+   - **Setpoint CV** (`Low == High`): smoothly tracks Stage-1's rank-feasible target weighted solely by `1 / dyn_ece²` (never double-penalized by L1/L2 zone slacks, so `R` and `Robustness` damp moves cleanly).
+   - **Zone CV** (`Low < High`): zero tracking penalty inside `[Low, High]`; ranked L1+L2 soft-constraint slacks (`dyn_ece_high` / `dyn_ece_low` across all active rank tiers) activate only outside `[Low, High]`.
+   - **Prediction Start Window (`P_start`)**: skips Stage-2 slacks and weights before `prediction_start_min` (auto-detected from minimum active MV deadtime when `0`), preventing over-kicking during unavoidable deadtime or inverse-response dips.
+3. **MV Move Suppression & Limits**: Live MV `Weight` ($R$) scaled by the master `Robustness` dial (`R × 10^(0.2 · robustness)`), asymmetric per-scan rate limits (`MaxUp` / `MaxDn`), directional anti-windup clamps (`Free | High | Low | Both`), and `min_move` valve deadband.
 
 ---
 
-## What `apc_engine` does each scan
+## Disturbance Observers & Signal Conditioning
 
-High-level runtime sequence:
-
-1. Read live data from OPC UA:
-   - CV PV/Target
-   - MV feedback and mode nodes
-   - DV values
-   - Dynamic limits and tuning nodes
-   - Operating mode
-2. If mode is not Idle, validate inputs and call `DmcController::next_move(...)`.
-3. Validate MV mode gates (Remote Cascade policy) and limits.
-4. If engage mode, write first MV setpoint move.
-5. Publish diagnostics:
-   - predictions
-   - future plan
-   - solver status
-   - heartbeat / execution timing
+- **Per-CV Kalman Disturbance Observers**:
+  - `OutputStep`: classic constant output-step bias feedback (damped by `bias_filter` and `Robustness`).
+  - `InputDisturbance`: 2-state DARE Kalman observer modeling slow unmeasured input loads (auto-estimated $\tau_d$ from step-response lag or explicit `disturbance_tau_min`).
+  - `OutputRamp`: 2-state damped-ramp Kalman observer for persistent unmeasured drift.
+- **Deadtime-Compensated Analyzer Bias (`analyzer_delay_min`)**: Compares delayed analyzer measurements against the synchronized prediction from $d$ scans ago to prevent double-correction hunting.
+- **Intermittent Analyzers (`is_intermittent`)**: Holds bias between fresh lab/GC updates until `intermittent_timeout_min`.
+- **Nonlinear Transforms (`VariableTransform`)**: Monotonic Piecewise-Linear (PWL) and Log transforms applied consistently across predictions and bounds, with outputs inverted back to raw engineering units.
 
 ---
 
-## Modes and write behavior
+## Runtime Scan Loop & Write Gating (`main.rs`)
 
-System operating mode is evaluated each scan.
-
-- Mode `0` (Idle): no control action.
-- Mode `1` (Monitor): compute/predict, but do not write MV setpoints.
-- Mode `2` (Engage): compute and apply first MV move (subject to MV mode and safety checks).
-
-Important implementation detail:
-- In Monitor mode, the controller runs with `commit = false`, so internal prediction state is intentionally cleared each scan (cold-start behavior next scan).
-- In Engage mode, the controller runs with `commit = true`, so prediction memory is retained and shifted forward scan-to-scan.
-
-Per-MV write gating is also enforced:
-- MPC setpoint writes are intended for Remote Cascade operation.
-- Bumpless transfer setpoint is only sent in Engage mode when `ModeTarget == 3` but actual mode is not yet `3`.
-
-Failure handling in runtime loop:
-- Invalid inputs (NaN/Inf or out-of-range critical checks) skip the scan and set solver status to input error.
-- If solver status is infeasible/timeout, MV writes are skipped for that scan.
-- Repeated failures auto-demote OperatingMode (Engage → Monitor, then Monitor/Engage → Idle at higher failure count).
+Each scan:
+1. **Read live OPC UA state**: CV PVs/limits, MV PV/SP/OP/Mode/limits/weights, DV PVs, `OperatingMode`, and `Robustness`. Consecutive read failures are counted against `watchdog.max_missed_cycles`; exceeding the threshold sheds `OperatingMode` to `0` (Idle), writes `WhyOff`, and triggers reconnection.
+2. **Validate & detect windup**: Checks NaN/Inf, instrument `validity_low`/`validity_high` bounds, minimum good CV/MV watchdog counts (`min_good_cvs`, `min_good_mvs`), and directional anti-windup (`OP >= 99.5%` / `<= 0.5%` or `|PV - SP| > mv_pv_tol`).
+3. **Solve**:
+   - Mode `0` (**Idle**): skips solve; echoes `SP_Target = SP` on every MV.
+   - Mode `1` (**Monitor**): solves with `commit = false` (preview only); publishes predictions and diagnostics while echoing `SP_Target = SP`.
+   - Mode `2` (**Engage**): solves with `commit = true`; updates open-loop prediction memory and writes `SP_Target = SP + Δu[0]` for each MV in native DCS RCAS (`Mode == 3`) within `[LowLowLimit, HighHighLimit]`. Any MV not in RCAS (or tripped) gets `SP_Target = SP` for bumpless transfer and is frozen at $\Delta u = 0$ inside the QP so active MVs compensate.
+4. **Publish diagnostics & heartbeat**: Writes CV predictions / steady-state / bias / `Status`, MV `FuturePlan` / `SteadyState` / `LastMove` / `WhyOff`, and controller `ControllerStatus` / `WhyOff` / `LastRunTime` / `SolverStatus` / `Feasible` / `ActiveConstraints` / `ExecutionTimeMs` / `NextRun`. Updates `Heartbeat` every `watchdog.heartbeat_sec` seconds (including during the scan countdown wait).
+5. **Failure shedding**: Consecutive solver failures exceeding `watchdog.max_consecutive_solver_failures` auto-shed from Engage to Monitor/Idle with an explicit `WhyOff` reason.
 
 ---
 
-## Prediction horizon vs control horizon
+## Model Format
 
-- **Prediction horizon (`P`)**: how far ahead CVs are predicted.
-- **Control horizon (`M`)**: how many future MV increments are optimized.
-- Typical MPC pattern: $P \ge M$.
-
-The engine stores/publishes both:
-- First move used for real actuation.
-- Future plan and CV predictions for operator/engineer visibility.
+`apc_engine` loads **pure `step_response` models only** (`metadata.model_type == "step_response"` with explicit `physics.step_coefficients` and `physics.dv_coefficients`). Legacy parametric FOPDT models must be converted to step-response coefficients before deployment (see [virtual_plant/MIGRATION_NOTES.md](../virtual_plant/MIGRATION_NOTES.md)).
 
 ---
 
-## Constraint and weighting behavior
+## Related Docs
 
-The optimization includes practical bounds and penalties:
-- MV absolute limits
-- MV move-size/rate limits
-- CV error weighting
-- MV move suppression weighting
-
-Live OPC values are treated as runtime truth for limits/tuning where configured, enabling online retuning without rebuilding binaries.
-
----
-
-## Model types supported
-
-`apc_engine` supports:
-- `parametric`: step response generated from FOPDT-style parameters.
-- `step_response`: explicit coefficient arrays from model data.
-
-Both feed the same scan-by-scan receding-horizon optimization behavior.
-
----
-
-## Common misconception
-
-**“Why compute many moves if only one is applied?”**
-
-Because the first move is only optimal relative to anticipated future behavior and constraints. The rest of the plan provides that context. On the next scan, the full optimization is recalculated with new measurements.
-
-That is the core MPC mechanism.
-
----
-
-## Related docs
-
-- `apc_engine/DCS_ADAPTER_GUIDE.md`
-- `SYSTEM_OVERVIEW.md`
-- `apc_engine/src/dmc.rs`
-- `apc_engine/src/main.rs`
+- [apc_engine/DCS_ADAPTER_GUIDE.md](DCS_ADAPTER_GUIDE.md)
+- [SYSTEM_OVERVIEW.md](../SYSTEM_OVERVIEW.md)
+- [model_studio/ARCHITECTURE_INDEX.md](../model_studio/ARCHITECTURE_INDEX.md)
+- [apc_engine/src/dmc.rs](src/dmc.rs) · [apc_engine/src/steady_state.rs](src/steady_state.rs) · [apc_engine/src/main.rs](src/main.rs)

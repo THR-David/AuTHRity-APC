@@ -27,6 +27,32 @@ fn get_field(node_id: &str) -> Option<&str> {
     node_id.split_once(':').map(|(_, field)| field)
 }
 
+/// Returns `true` for internal/high-churn/array tags that should never be stored in QuestDB
+/// (`Prediction` / `FuturePlan` trajectories, `NextRun` countdowns, `Heartbeat`, `LastRunTime`,
+/// `AvailableModels`, and any JSON array payloads).
+fn should_skip_historian_node(node_id: &str, value: &serde_json::Value) -> bool {
+    if node_id.starts_with('_') || node_id.starts_with("System:") {
+        return true;
+    }
+    if matches!(value, serde_json::Value::Array(_)) {
+        return true;
+    }
+    if let Some(field) = get_field(node_id) {
+        if matches!(
+            field,
+            "Prediction"
+                | "FuturePlan"
+                | "NextRun"
+                | "Heartbeat"
+                | "LastRunTime"
+                | "AvailableModels"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
 fn logged_value_from_json(value: &serde_json::Value) -> LoggedValue {
     match value {
         serde_json::Value::Number(n) => {
@@ -151,8 +177,8 @@ pub async fn run_historian(
         tokio::select! {
             // Receive OPC UA updates
             Ok(update) = rx.recv() => {
-                // Skip internal metadata nodes
-                if update.node_id.starts_with("_") || update.node_id.starts_with("System:") {
+                // Skip internal metadata, high-churn countdown/heartbeat, and trajectory array nodes
+                if should_skip_historian_node(&update.node_id, &update.value) {
                     continue;
                 }
 
@@ -311,21 +337,36 @@ fn format_sample_by_interval(bucket_ms: u64) -> String {
     format!("{}s", seconds)
 }
 
+/// Strict allowlist validation for QuestDB table/tag/field identifiers (blocks SQL injection).
+fn is_valid_sql_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
+}
+
 fn build_raw_query(
     table_name: &str,
     tag: &str,
     field: &str,
     start_time: DateTime<Utc>,
     end_time: DateTime<Utc>,
-) -> String {
-    format!(
+) -> Result<String> {
+    if !is_valid_sql_identifier(table_name)
+        || !is_valid_sql_identifier(tag)
+        || !is_valid_sql_identifier(field)
+    {
+        return Err(anyhow::anyhow!("Rejected invalid QuestDB identifier in query"));
+    }
+    Ok(format!(
         "SELECT timestamp, value FROM {} WHERE tag = '{}' AND field = '{}' AND timestamp >= '{}' AND timestamp < '{}' ORDER BY timestamp",
         table_name,
         tag,
         field,
         start_time.format("%Y-%m-%dT%H:%M:%S%.3fZ"),
         end_time.format("%Y-%m-%dT%H:%M:%S%.3fZ")
-    )
+    ))
 }
 
 fn build_aggregated_query(
@@ -335,10 +376,16 @@ fn build_aggregated_query(
     start_time: DateTime<Utc>,
     end_time: DateTime<Utc>,
     bucket_ms: u64,
-) -> String {
+) -> Result<String> {
+    if !is_valid_sql_identifier(table_name)
+        || !is_valid_sql_identifier(tag)
+        || !is_valid_sql_identifier(field)
+    {
+        return Err(anyhow::anyhow!("Rejected invalid QuestDB identifier in query"));
+    }
     let sample_by = format_sample_by_interval(bucket_ms);
     // Keep syntax broadly compatible across QuestDB versions.
-    format!(
+    Ok(format!(
         "SELECT timestamp, avg(value) FROM {} WHERE tag = '{}' AND field = '{}' AND timestamp >= '{}' AND timestamp < '{}' SAMPLE BY {}",
         table_name,
         tag,
@@ -346,7 +393,7 @@ fn build_aggregated_query(
         start_time.format("%Y-%m-%dT%H:%M:%S%.3fZ"),
         end_time.format("%Y-%m-%dT%H:%M:%S%.3fZ"),
         sample_by,
-    )
+    ))
 }
 
 fn round_questdb_value(value: f64) -> f64 {
@@ -380,27 +427,30 @@ pub async fn query_historical_data(
             continue;
         };
 
-        let aggregated_query = options
-            .bucket_ms
-            .filter(|v| *v > 0)
-            .map(|bucket_ms| {
-                build_aggregated_query(
-                    &config.table_name,
-                    tag,
-                    field,
-                    start_time,
-                    end_time,
-                    bucket_ms,
-                )
-            });
+        let aggregated_query = match options.bucket_ms.filter(|v| *v > 0) {
+            Some(bucket_ms) => match build_aggregated_query(
+                &config.table_name,
+                tag,
+                field,
+                start_time,
+                end_time,
+                bucket_ms,
+            ) {
+                Ok(q) => Some(q),
+                Err(_) => continue,
+            },
+            None => None,
+        };
 
-        let raw_query = build_raw_query(
+        let Ok(raw_query) = build_raw_query(
             &config.table_name,
             tag,
             field,
             start_time,
             end_time,
-        );
+        ) else {
+            continue;
+        };
 
         let query = aggregated_query.clone().unwrap_or_else(|| raw_query.clone());
 
@@ -507,38 +557,32 @@ pub async fn query_historical_data(
     Ok(results)
 }
 
-/// Get available tags from QuestDB (for UI dropdowns)
-pub async fn get_available_tags(config: &HistorianConfig) -> Result<Vec<String>> {
-    if !config.enabled {
-        return Ok(vec![]);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn questdb_query_rejects_sql_injection_payloads() {
+        let now = Utc::now();
+        assert!(build_raw_query("process_data", "FC1_Bias", "PV", now, now).is_ok());
+        assert!(build_raw_query("process_data", "FC1' OR '1'='1", "PV", now, now).is_err());
+        assert!(build_raw_query("process_data", "FC1", "PV; DROP TABLE process_data--", now, now).is_err());
+        assert!(build_aggregated_query("process_data; --", "FC1", "PV", now, now, 60_000).is_err());
     }
 
-    let client = reqwest::Client::new();
-    let query = format!(
-        "SELECT DISTINCT tag FROM {} ORDER BY tag",
-        config.table_name
-    );
-
-    let url = format!("http://{}:{}/exec", config.host, config.rest_port);
-    let response = client
-        .get(&url)
-        .query(&[("query", &query)])
-        .send()
-        .await?;
-
-    let json: serde_json::Value = response.json().await?;
-    let mut tags = Vec::new();
-
-    if let Some(dataset) = json["dataset"].as_array() {
-        for row in dataset {
-            if let Some(arr) = row.as_array() {
-                if let Some(tag) = arr.get(0).and_then(|v| v.as_str()) {
-                    tags.push(tag.to_string());
-                }
-            }
-        }
+    #[test]
+    fn historian_skips_junk_and_array_nodes_but_keeps_scalar_process_tags() {
+        assert!(should_skip_historian_node("VP_Splitter:NextRun", &serde_json::json!(19)));
+        assert!(should_skip_historian_node("VP_Splitter:Heartbeat", &serde_json::json!(42)));
+        assert!(should_skip_historian_node("VP_Splitter:LastRunTime", &serde_json::json!("2026-12-23T00:00:00Z")));
+        assert!(should_skip_historian_node("AI_TOP_C4:Prediction", &serde_json::json!([2.0, 2.1])));
+        assert!(should_skip_historian_node("FC_FEED_SP:FuturePlan", &serde_json::json!([100.0, 101.0])));
+        assert!(should_skip_historian_node("AnyTag:CustomArray", &serde_json::json!([1, 2, 3])));
+        assert!(!should_skip_historian_node("AI_TOP_C4:PV", &serde_json::json!(2.01)));
+        assert!(!should_skip_historian_node("FC_FEED_SP:SP", &serde_json::json!(124.2)));
+        assert!(!should_skip_historian_node("FC_FEED_SP:SP_Target", &serde_json::json!(124.5)));
+        assert!(!should_skip_historian_node("LI_DRUM_PV:SteadyState", &serde_json::json!(50.2)));
+        assert!(!should_skip_historian_node("VP_Splitter:ObjectiveFunction", &serde_json::json!(-12.5)));
     }
-
-    Ok(tags)
 }
 
