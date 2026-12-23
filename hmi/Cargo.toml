@@ -31,7 +31,7 @@ chrono = { workspace = true, features = ["serde"] }
 async-opcua = { workspace = true, features = ["client"] }
 
 # 6. Time-Series Database & HTTP Client
-questdb-rs = "6.1"
+questdb-rs = "7.3"
 reqwest = { workspace = true, default-features = true, features = ["json", "multipart"] }
 
 # 7. Error Handling & Logging
