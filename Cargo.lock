@@ -5884,14 +5884,15 @@ dependencies = [
 
 [[package]]
 name = "tokio-process-stream"
-version = "0.1.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5dc5369954dbf01c52e60c1cc62509cb3677310430cdfadfbbba3aee55a7f611"
+checksum = "a0e450910f9b9b6ec970e872eb4b4264e4294e25b4d1e087a78d26ab86b67790"
 dependencies = [
- "anyhow",
+ "futures",
  "pin-project-lite",
  "tokio",
  "tokio-stream",
+ "tokio-util",
 ]
 
 [[package]]
