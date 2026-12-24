@@ -1286,7 +1286,108 @@ impl eframe::App for ModelStudioApp {
     }
 }
 
+fn run_build_amsp_cli(args: &[String]) -> anyhow::Result<()> {
+    let mut out_path: Option<PathBuf> = None;
+    let mut project_name: Option<String> = None;
+    let mut model_paths: Vec<PathBuf> = Vec::new();
+    let mut dataset_paths: Vec<PathBuf> = Vec::new();
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--build-amsp" => {
+                i += 1;
+                out_path = Some(PathBuf::from(
+                    args.get(i).ok_or_else(|| anyhow::anyhow!("Missing value for --build-amsp"))?,
+                ));
+            }
+            "--name" => {
+                i += 1;
+                project_name = Some(
+                    args.get(i)
+                        .ok_or_else(|| anyhow::anyhow!("Missing value for --name"))?
+                        .clone(),
+                );
+            }
+            "--model" => {
+                i += 1;
+                model_paths.push(PathBuf::from(
+                    args.get(i).ok_or_else(|| anyhow::anyhow!("Missing value for --model"))?,
+                ));
+            }
+            "--dataset" => {
+                i += 1;
+                dataset_paths.push(PathBuf::from(
+                    args.get(i).ok_or_else(|| anyhow::anyhow!("Missing value for --dataset"))?,
+                ));
+            }
+            other => {
+                anyhow::bail!("Unknown CLI argument: {}", other);
+            }
+        }
+        i += 1;
+    }
+
+    let out_path = out_path.ok_or_else(|| anyhow::anyhow!("--build-amsp <path> is required"))?;
+    if model_paths.is_empty() {
+        anyhow::bail!("At least one --model <path.json> is required");
+    }
+
+    let mut proj = StudioProject::new_blank();
+    proj.controllers.clear();
+
+    for ds_path in &dataset_paths {
+        let ds = sysid::load_dataset_from_file(ds_path)
+            .map_err(|e| anyhow::anyhow!("Failed to load dataset {:?}: {}", ds_path, e))?;
+        proj.datasets.push(ds);
+    }
+
+    let ds_count = proj.datasets.len();
+    for m_path in &model_paths {
+        let m_str = m_path.to_string_lossy();
+        let unified = authrity_apc_engine::config::UnifiedModel::load(m_str.as_ref())
+            .map_err(|e| anyhow::anyhow!("Failed to load model {:?}: {}", m_path, e))?;
+        let master = model::StudioModel::from_unified_model(unified);
+        let mut ctrl = project::StudioController::new_blank(master.name.clone(), ds_count);
+        ctrl.master = master;
+        ctrl.sync_dimensions(ds_count);
+        proj.controllers.push(ctrl);
+    }
+
+    proj.project_name = project_name.unwrap_or_else(|| {
+        proj.controllers
+            .first()
+            .map(|c| c.master.name.clone())
+            .unwrap_or_else(|| "AuTHRity_Demo".to_string())
+    });
+    proj.active_controller = 0;
+    proj.sync_all();
+
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    proj.save_to_file(&out_path)?;
+    println!(
+        "Built {} ({} controller(s), {} dataset(s))",
+        out_path.display(),
+        proj.controllers.len(),
+        proj.datasets.len()
+    );
+    Ok(())
+}
+
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--build-amsp") {
+        if let Err(e) = run_build_amsp_cli(&args) {
+            eprintln!("Error: {:#}", e);
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1460.0, 900.0])

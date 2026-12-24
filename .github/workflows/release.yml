@@ -105,11 +105,18 @@ jobs:
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path dist-packages | Out-Null
 
-          # 1. Standalone Model Studio bundle
+          # 1. Standalone Model Studio bundle (with sample step-test datasets & ready-to-open .amsp demo projects)
           $msDir = "staging/AuTHRity-ModelStudio-$env:VERSION-$env:TARGET"
-          New-Item -ItemType Directory -Force -Path $msDir | Out-Null
+          New-Item -ItemType Directory -Force -Path "$msDir/sample_datasets", "$msDir/sample_projects" | Out-Null
           Copy-Item "target/release/authrity-model-studio.exe" "$msDir/"
           Copy-Item "LICENSE", "README.md" "$msDir/"
+          Copy-Item "virtual_plant/datasets/VP_*.csv" "$msDir/sample_datasets/"
+          & "target/release/authrity-model-studio.exe" --build-amsp "$msDir/sample_projects/VP_PassBalancing.amsp" --name "VP_PassBalancing" --model "controller_host/models/VP_PassBalancing/VP_PassBalancing.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "target/release/authrity-model-studio.exe" --build-amsp "$msDir/sample_projects/VP_Splitter.amsp" --name "VP_Splitter" --model "controller_host/models/VP_Splitter/VP_Splitter.json" --dataset "virtual_plant/datasets/VP_Splitter_steptest.csv"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "target/release/authrity-model-studio.exe" --build-amsp "$msDir/sample_projects/VP_HeavyOilFractionator.amsp" --name "VP_HeavyOilFractionator" --model "controller_host/models/VP_HeavyOilFractionator/VP_HeavyOilFractionator.json" --dataset "virtual_plant/datasets/VP_HeavyOilFractionator_steptest.csv"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path $msDir -DestinationPath "dist-packages/AuTHRity-ModelStudio-$env:VERSION-$env:TARGET.zip"
 
           # 2. Full Runtime Suite bundle (OPC UA Server, Controller Host, APC Engine, HMI, Virtual Plant)
@@ -156,11 +163,15 @@ jobs:
           set -euo pipefail
           mkdir -p dist-packages
 
-          # 1. Standalone Model Studio bundle
+          # 1. Standalone Model Studio bundle (with sample step-test datasets & ready-to-open .amsp demo projects)
           MS_NAME="AuTHRity-ModelStudio-${VERSION}-${TARGET}"
           MS_DIR="staging/${MS_NAME}"
-          mkdir -p "${MS_DIR}"
+          mkdir -p "${MS_DIR}/sample_datasets" "${MS_DIR}/sample_projects"
           cp target/release/authrity-model-studio LICENSE README.md "${MS_DIR}/"
+          cp virtual_plant/datasets/VP_*.csv "${MS_DIR}/sample_datasets/"
+          ./target/release/authrity-model-studio --build-amsp "${MS_DIR}/sample_projects/VP_PassBalancing.amsp" --name "VP_PassBalancing" --model "controller_host/models/VP_PassBalancing/VP_PassBalancing.json"
+          ./target/release/authrity-model-studio --build-amsp "${MS_DIR}/sample_projects/VP_Splitter.amsp" --name "VP_Splitter" --model "controller_host/models/VP_Splitter/VP_Splitter.json" --dataset "virtual_plant/datasets/VP_Splitter_steptest.csv"
+          ./target/release/authrity-model-studio --build-amsp "${MS_DIR}/sample_projects/VP_HeavyOilFractionator.amsp" --name "VP_HeavyOilFractionator" --model "controller_host/models/VP_HeavyOilFractionator/VP_HeavyOilFractionator.json" --dataset "virtual_plant/datasets/VP_HeavyOilFractionator_steptest.csv"
           tar -C staging -czf "dist-packages/${MS_NAME}.tar.gz" "${MS_NAME}"
 
           # 2. Full Runtime Suite bundle
