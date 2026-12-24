@@ -23,5 +23,5 @@ anyhow.workspace = true
 chrono.workspace = true
 
 # Native File Dialogs & Optional HTTP (QuestDB / Deploy)
-rfd = "0.15"
+rfd = "0.18"
 reqwest = { workspace = true, default-features = false, features = ["blocking", "json", "multipart", "rustls-tls"] }
