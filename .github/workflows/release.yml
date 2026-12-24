@@ -1,0 +1,241 @@
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version_label:
+        description: "Label for test-build artifacts (does not publish a GitHub Release)"
+        required: false
+        default: "dev"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-frontend:
+    name: Build HMI Frontend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hmi/frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: hmi/frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Upload HMI frontend dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: hmi-frontend-dist
+          path: hmi/frontend/dist
+          retention-days: 1
+
+  build-binaries:
+    name: Build (${{ matrix.target }})
+    needs: build-frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x64
+            ext: ".exe"
+            archive: zip
+          - os: ubuntu-latest
+            target: linux-x64
+            ext: ""
+            archive: tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libssl-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libx11-dev \
+            libgl1-mesa-dev
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build all workspace binaries (release)
+        run: cargo build --release --workspace
+
+      - name: Download HMI frontend dist
+        uses: actions/download-artifact@v4
+        with:
+          name: hmi-frontend-dist
+          path: hmi/frontend/dist
+
+      - name: Package Windows bundles
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version_label || 'dev' }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist-packages | Out-Null
+
+          # 1. Standalone Model Studio bundle
+          $msDir = "staging/AuTHRity-ModelStudio-$env:VERSION-$env:TARGET"
+          New-Item -ItemType Directory -Force -Path $msDir | Out-Null
+          Copy-Item "target/release/authrity-model-studio.exe" "$msDir/"
+          Copy-Item "LICENSE", "README.md" "$msDir/"
+          Compress-Archive -Path $msDir -DestinationPath "dist-packages/AuTHRity-ModelStudio-$env:VERSION-$env:TARGET.zip"
+
+          # 2. Full Runtime Suite bundle (OPC UA Server, Controller Host, APC Engine, HMI, Virtual Plant)
+          $rtDir = "staging/AuTHRity-Runtime-$env:VERSION-$env:TARGET"
+          New-Item -ItemType Directory -Force -Path `
+            "$rtDir/opcua_server/config", `
+            "$rtDir/opcua_server/models", `
+            "$rtDir/controller_host/models", `
+            "$rtDir/hmi/config", `
+            "$rtDir/hmi/frontend", `
+            "$rtDir/virtual_plant/config" | Out-Null
+
+          Copy-Item "LICENSE", "README.md" "$rtDir/"
+
+          # opcua_server
+          Copy-Item "target/release/authrity-opcua-server.exe" "$rtDir/opcua_server/"
+          Copy-Item "opcua_server/config/config.toml", "opcua_server/config/serversettings.env.sample" "$rtDir/opcua_server/config/"
+          Copy-Item "opcua_server/models/VP_*.yaml" "$rtDir/opcua_server/models/"
+
+          # controller_host + apc_engine side-by-side (auto-discovered by controller_host)
+          Copy-Item "target/release/controller_host.exe" "$rtDir/controller_host/"
+          Copy-Item "target/release/authrity-apc-engine.exe" "$rtDir/controller_host/"
+          Copy-Item -Recurse "controller_host/models/VP_*" "$rtDir/controller_host/models/"
+
+          # hmi + compiled frontend/dist
+          Copy-Item "target/release/authrity-hmi.exe" "$rtDir/hmi/"
+          Copy-Item "hmi/config/settings.toml", "hmi/config/hosts.json" "$rtDir/hmi/config/"
+          Copy-Item -Recurse "hmi/frontend/dist" "$rtDir/hmi/frontend/dist"
+
+          # virtual_plant
+          Copy-Item "target/release/authrity-virtual-plant.exe" "$rtDir/virtual_plant/"
+          Copy-Item "virtual_plant/config/settings.toml" "$rtDir/virtual_plant/config/"
+
+          Compress-Archive -Path $rtDir -DestinationPath "dist-packages/AuTHRity-Runtime-$env:VERSION-$env:TARGET.zip"
+
+      - name: Package Linux bundles
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version_label || 'dev' }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-packages
+
+          # 1. Standalone Model Studio bundle
+          MS_NAME="AuTHRity-ModelStudio-${VERSION}-${TARGET}"
+          MS_DIR="staging/${MS_NAME}"
+          mkdir -p "${MS_DIR}"
+          cp target/release/authrity-model-studio LICENSE README.md "${MS_DIR}/"
+          tar -C staging -czf "dist-packages/${MS_NAME}.tar.gz" "${MS_NAME}"
+
+          # 2. Full Runtime Suite bundle
+          RT_NAME="AuTHRity-Runtime-${VERSION}-${TARGET}"
+          RT_DIR="staging/${RT_NAME}"
+          mkdir -p \
+            "${RT_DIR}/opcua_server/config" \
+            "${RT_DIR}/opcua_server/models" \
+            "${RT_DIR}/controller_host/models" \
+            "${RT_DIR}/hmi/config" \
+            "${RT_DIR}/hmi/frontend" \
+            "${RT_DIR}/virtual_plant/config"
+
+          cp LICENSE README.md "${RT_DIR}/"
+
+          # opcua_server
+          cp target/release/authrity-opcua-server "${RT_DIR}/opcua_server/"
+          cp opcua_server/config/config.toml opcua_server/config/serversettings.env.sample "${RT_DIR}/opcua_server/config/"
+          cp opcua_server/models/VP_*.yaml "${RT_DIR}/opcua_server/models/"
+
+          # controller_host + apc_engine side-by-side (auto-discovered by controller_host)
+          cp target/release/controller_host target/release/authrity-apc-engine "${RT_DIR}/controller_host/"
+          cp -r controller_host/models/VP_* "${RT_DIR}/controller_host/models/"
+
+          # hmi + compiled frontend/dist
+          cp target/release/authrity-hmi "${RT_DIR}/hmi/"
+          cp hmi/config/settings.toml hmi/config/hosts.json "${RT_DIR}/hmi/config/"
+          cp -r hmi/frontend/dist "${RT_DIR}/hmi/frontend/dist"
+
+          # virtual_plant
+          cp target/release/authrity-virtual-plant "${RT_DIR}/virtual_plant/"
+          cp virtual_plant/config/settings.toml "${RT_DIR}/virtual_plant/config/"
+
+          tar -C staging -czf "dist-packages/${RT_NAME}.tar.gz" "${RT_NAME}"
+
+      - name: Upload release archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist-packages/*
+          retention-days: 7
+
+  publish-release:
+    name: Create Draft GitHub Release
+    needs: build-binaries
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download all release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create Draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          PRERELEASE_FLAG=""
+          if [[ "$TAG" == *-* || "$TAG" == v0.* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          gh release create "$TAG" release-assets/* \
+            --draft \
+            $PRERELEASE_FLAG \
+            --title "AuTHRity $TAG" \
+            --generate-notes
