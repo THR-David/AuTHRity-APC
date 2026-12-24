@@ -251,13 +251,22 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
                     }
 
                     // Highlighting for Steady State riding or violating active LP limits
+                    const isMvRow = tags[`${rowTag}:Mode`] !== undefined;
                     if (col.suffix === "SteadyState" && !isNaN(valNum) && !isSetpointRow && hasLimPair) {
                         if (valNum > highLim + limTol || valNum < lowLim - limTol) {
                             constraintStyle = "text-red-300 font-bold bg-red-950/50 border border-red-500/40 rounded px-1";
                             statusTitle = `Steady State violates ${valNum > highLim ? 'High' : 'Low'} Limit`;
                         } else if (Math.abs(valNum - highLim) <= limTol || Math.abs(valNum - lowLim) <= limTol) {
-                            constraintStyle = "text-amber-300 font-semibold bg-amber-950/40 border border-amber-500/30 rounded px-1";
-                            statusTitle = `Active LP constraint: Steady State at ${Math.abs(valNum - highLim) <= limTol ? 'High' : 'Low'} Limit`;
+                            const side = Math.abs(valNum - highLim) <= limTol ? 'High' : 'Low';
+                            if (isMvRow) {
+                                // MV sitting on a limit means operator bounds or tuning are restricting degrees of freedom
+                                constraintStyle = "text-amber-300 font-semibold bg-amber-950/40 border border-amber-500/30 rounded px-1";
+                                statusTitle = `MV limit reached: Steady State clamped at ${side} Limit`;
+                            } else {
+                                // CV driven to its limit is normal optimal DMC economic control
+                                constraintStyle = "text-emerald-300 font-semibold bg-emerald-950/40 border border-emerald-500/30 rounded px-1";
+                                statusTitle = `Optimal CV constraint: Steady State at ${side} Limit`;
+                            }
                         }
                     }
 
@@ -289,7 +298,7 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
                                             return 'text-orange-400 font-bold text-[11px] uppercase tracking-wide';
                                         }
                                         if (displayText === "SS HIGH" || displayText === "SS LOW") {
-                                            return 'text-amber-300 font-semibold text-[11px] uppercase tracking-wide';
+                                            return 'text-emerald-400 font-semibold text-[11px] uppercase tracking-wide';
                                         }
                                         if (displayText === "SETPOINT") return 'text-emerald-400 font-semibold text-[11px] uppercase tracking-wide';
                                         if (displayText === "ZONE OK") return 'text-sky-400 font-medium text-[11px] uppercase';
