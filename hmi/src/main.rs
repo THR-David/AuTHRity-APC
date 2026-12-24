@@ -25,37 +25,7 @@ async fn main() -> Result<()> {
     println!("⚙️ Loading settings...");
     let settings = AppSettings::load("config/settings.toml")?;
     
-    // 2. Create Channels
-    // A. Broadcast Channel (One-to-Many): Sends OPC updates to all connected browsers
-    let (tx, _rx) = broadcast::channel(5000);
-
-    // B. Command Channel (Many-to-One): Sends commands from Web to OPC Worker
-    let (cmd_tx, cmd_rx) = mpsc::channel(100); 
-
-    // 3. Spawn OPC Worker (Background Task)
-    let opc_settings = settings.clone();
-    let opc_tx = tx.clone();
-    
-    tokio::spawn(async move {
-        println!("🏭 Starting OPC UA Worker...");
-        // Now passing 'cmd_rx' to the worker so it can listen for commands
-        if let Err(e) = opc_worker::run_opc_worker(opc_settings, cmd_rx, opc_tx).await {
-            eprintln!("❌ OPC Worker Failed: {}", e);
-        }
-    });
-
-    // 3b. Spawn Historian (Background Task)
-    let historian_config = settings.historian.clone();
-    let historian_rx = tx.subscribe();
-    let historian_cmd_tx = cmd_tx.clone();
-    
-    tokio::spawn(async move {
-        if let Err(e) = historian::run_historian(historian_config, historian_rx, historian_cmd_tx).await {
-            eprintln!("❌ Historian Failed: {}", e);
-        }
-    });
-
-    // 4. Shared State for Axum
+    // 2. Initialize Auth & Seed Infrastructure DB before starting OPC worker
     let auth_service = auth::AuthService::new(&settings.hmi_auth.database_url).await?;
     let bootstrap_pw = std::env::var("AUTHRITY_ADMIN_PASSWORD")
         .ok()
@@ -70,6 +40,36 @@ async fn main() -> Result<()> {
         "config/hosts.json",
     )
     .await?;
+
+    // 3. Create Channels
+    // A. Broadcast Channel (One-to-Many): Sends OPC updates to all connected browsers
+    let (tx, _rx) = broadcast::channel(5000);
+
+    // B. Command Channel (Many-to-One): Sends commands from Web to OPC Worker
+    let (cmd_tx, cmd_rx) = mpsc::channel(100); 
+
+    // 4. Spawn OPC Worker (Background Task)
+    let opc_settings = settings.clone();
+    let opc_tx = tx.clone();
+    
+    tokio::spawn(async move {
+        println!("🏭 Starting OPC UA Worker...");
+        // Now passing 'cmd_rx' to the worker so it can listen for commands
+        if let Err(e) = opc_worker::run_opc_worker(opc_settings, cmd_rx, opc_tx).await {
+            eprintln!("❌ OPC Worker Failed: {}", e);
+        }
+    });
+
+    // 4b. Spawn Historian (Background Task)
+    let historian_config = settings.historian.clone();
+    let historian_rx = tx.subscribe();
+    let historian_cmd_tx = cmd_tx.clone();
+    
+    tokio::spawn(async move {
+        if let Err(e) = historian::run_historian(historian_config, historian_rx, historian_cmd_tx).await {
+            eprintln!("❌ Historian Failed: {}", e);
+        }
+    });
 
     let session_store = auth_service.session_store().await?;
 

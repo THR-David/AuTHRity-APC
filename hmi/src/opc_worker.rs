@@ -78,22 +78,23 @@ pub async fn run_opc_worker(
     tx: broadcast::Sender<OpcUpdate>,
 ) -> Result<()> {
     
+    let pki_dir = std::path::PathBuf::from(&settings.paths.pki_dir);
+    let _ = std::fs::create_dir_all(&pki_dir);
+
     let mut client_builder = ClientBuilder::new()
         .application_name(&settings.identity.app_name)
         .application_uri(&settings.identity.app_uri)
         .trust_server_certs(settings.identity.trust_server_certs)
         .create_sample_keypair(settings.identity.auto_create_keys) 
         .session_retry_limit(3)
-        .pki_dir(std::path::PathBuf::from(&settings.paths.pki_dir))
+        .pki_dir(pki_dir.clone())
         .certificate_path(&settings.paths.cert_path)
         .private_key_path(&settings.paths.key_path)
         .client()
         .map_err(|e| anyhow!("Failed to build client: {:?}", e))?;
 
-    let cert_bytes = std::fs::read(&settings.paths.cert_path)?;
-    let x509 = X509::from_der(&cert_bytes)?;
-    let key_bytes = std::fs::read(&settings.paths.key_path)?;
-    let private_key = PrivateKey::from_pem(&key_bytes)?;
+    let cert_fs_path = pki_dir.join(&settings.paths.cert_path);
+    let key_fs_path = pki_dir.join(&settings.paths.key_path);
 
     let mut heartbeat_counter = 0;
     let mut connect_failures: u32 = 0;
@@ -157,13 +158,32 @@ pub async fn run_opc_worker(
                     IdentityToken::UserName(target_username.clone(), target_password.clone().into()),
                 )
             }
-            _ => (
-                    UserTokenPolicy {
-                        token_type: opcua::types::UserTokenType::Certificate,
-                        ..Default::default()
-                    },
-                    IdentityToken::X509(Box::new(x509.clone()), Box::new(private_key.clone())),
-                ),
+            _ => {
+                let x509_res = std::fs::read(&cert_fs_path)
+                    .map_err(|e| anyhow!("Failed to read {}: {}", cert_fs_path.display(), e))
+                    .and_then(|bytes| X509::from_der(&bytes).map_err(|e| anyhow!("Invalid cert {}: {:?}", cert_fs_path.display(), e)));
+                let key_res = std::fs::read(&key_fs_path)
+                    .map_err(|e| anyhow!("Failed to read {}: {}", key_fs_path.display(), e))
+                    .and_then(|bytes| PrivateKey::from_pem(&bytes).map_err(|e| anyhow!("Invalid key {}: {:?}", key_fs_path.display(), e)));
+                match (x509_res, key_res) {
+                    (Ok(x509), Ok(private_key)) => (
+                        UserTokenPolicy {
+                            token_type: opcua::types::UserTokenType::Certificate,
+                            ..Default::default()
+                        },
+                        IdentityToken::X509(Box::new(x509), Box::new(private_key)),
+                    ),
+                    (Err(e), _) | (_, Err(e)) => {
+                        connect_failures = connect_failures.saturating_add(1);
+                        let delay = compute_retry_delay(base_retry, connect_failures, true);
+                        broadcast_sys(&tx, "PlcAuthError", 1);
+                        broadcast_sys_text(&tx, "PlcLastError", &e.to_string());
+                        println!("❌ X.509 identity load failed: {}. Retrying in {}s...", e, delay);
+                        let _ = wait_retry_or_reconnect(&mut cmd_rx, delay).await;
+                        continue;
+                    }
+                }
+            }
         };
 
         let session = match client_builder.connect_to_matching_endpoint(

@@ -311,26 +311,34 @@ async fn main() -> Result<()> {
 
     let project_root = PathBuf::from(".");
     let pki_dir = project_root.join(&settings.paths.pki_dir);
-    let cert_path = project_root.join(&settings.paths.cert_path);
-    let key_path = project_root.join(&settings.paths.key_path);
+    let _ = std::fs::create_dir_all(&pki_dir);
+    let cert_fs_path = pki_dir.join(&settings.paths.cert_path);
+    let key_fs_path = pki_dir.join(&settings.paths.key_path);
 
     let mut client_builder = ClientBuilder::new()
         .application_name(&settings.identity.app_name)
         .application_uri(&settings.identity.app_uri)
         .pki_dir(pki_dir)
-        .certificate_path(&cert_path)
-        .private_key_path(&key_path)
+        .certificate_path(&settings.paths.cert_path)
+        .private_key_path(&settings.paths.key_path)
         .create_sample_keypair(settings.identity.auto_create_keys)
         .trust_server_certs(settings.identity.trust_server_certs)
         .session_retry_limit(3)
         .client()
         .map_err(|e| anyhow!("Config error: {:?}", e))?;
 
-    let cert_bytes = std::fs::read(&cert_path).context("Read cert.der")?;
-    let x509 = X509::from_der(&cert_bytes).map_err(|e| anyhow!("Parse Cert: {:?}", e))?;
-    let key_bytes = std::fs::read(&key_path).context("Read private.pem")?;
-    let private_key =
-        PrivateKey::from_pem(&key_bytes).map_err(|e| anyhow!("Parse Key: {:?}", e))?;
+    let x509_identity = if settings.auth.mode == AuthMode::X509 {
+        let cert_bytes = std::fs::read(&cert_fs_path)
+            .with_context(|| format!("Read cert at {}", cert_fs_path.display()))?;
+        let x509 = X509::from_der(&cert_bytes).map_err(|e| anyhow!("Parse Cert: {:?}", e))?;
+        let key_bytes = std::fs::read(&key_fs_path)
+            .with_context(|| format!("Read key at {}", key_fs_path.display()))?;
+        let private_key =
+            PrivateKey::from_pem(&key_bytes).map_err(|e| anyhow!("Parse Key: {:?}", e))?;
+        Some((x509, private_key))
+    } else {
+        None
+    };
 
     let namespace = settings.opcua.namespace_index;
 
@@ -501,10 +509,15 @@ async fn main() -> Result<()> {
                 ),
                 UserTokenType::UserName,
             ),
-            AuthMode::X509 => (
-                IdentityToken::X509(Box::new(x509.clone()), Box::new(private_key.clone())),
-                UserTokenType::Certificate,
-            ),
+            AuthMode::X509 => {
+                let (x509, private_key) = x509_identity
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("X509 auth configured but identity was not loaded"))?;
+                (
+                    IdentityToken::X509(Box::new(x509.clone()), Box::new(private_key.clone())),
+                    UserTokenType::Certificate,
+                )
+            }
         };
 
         let connect_result = tokio::time::timeout(

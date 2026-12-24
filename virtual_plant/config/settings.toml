@@ -38,7 +38,7 @@ gain_mismatch = 1.0
 noise_amplitude = 0.0
 
 [paths]
-# Relative to executable
+# pki_dir is the OPC UA PKI root; cert_path and key_path are relative to pki_dir
 pki_dir = "pki"
-cert_path = "pki/own/cert.der"
-key_path = "pki/own/private.pem"
+cert_path = "own/cert.der"
+key_path = "own/private.pem"

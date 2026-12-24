@@ -391,8 +391,8 @@ async fn main() -> Result<()> {
         },
         paths: config::PathConfig {
             pki_dir: args.pki.clone(),
-            cert_path: pki_path.join("own/cert.der").to_string_lossy().to_string(),
-            key_path: pki_path.join("own/private.pem").to_string_lossy().to_string(),
+            cert_path: "own/cert.der".to_string(),
+            key_path: "own/private.pem".to_string(),
         }
     };
 
@@ -418,12 +418,7 @@ async fn main() -> Result<()> {
     println!("⚙️ Message Mode: {}", settings.opcua.message_mode);
 
     // 3. Security Config
-    let _project_root = PathBuf::from("."); // We use "." because the Arg overrides the path, but the PKI lib takes a base dir
-    // We need to ensure the PKI dir exists relative to CWD if using defaults
-    if !pki_path.exists() {
-        // If we are spawning from controller_host without setting CWD, this might fail unless passed absolute path
-        // We will assume controller_host sets CWD correctly or passes absolute path.
-    }
+    let _ = std::fs::create_dir_all(&pki_path);
 
     if settings.auth.mode == AuthMode::Username {
         let user = settings.auth.username.as_deref().map(str::trim);
@@ -436,7 +431,7 @@ async fn main() -> Result<()> {
     let mut client = ClientBuilder::new()
         .application_name(&settings.identity.app_name)
         .application_uri(&settings.identity.app_uri)
-        .pki_dir(PathBuf::from("."))
+        .pki_dir(pki_path.clone())
         .certificate_path(&settings.paths.cert_path)
         .private_key_path(&settings.paths.key_path)
 
@@ -447,12 +442,14 @@ async fn main() -> Result<()> {
         .map_err(|e| anyhow!("Failed to build client: {:?}", e))?;
 
     let x509_identity = if settings.auth.mode == AuthMode::X509 {
-        let cert_bytes = std::fs::read(&settings.paths.cert_path)
-            .context(format!("Failed to read cert: {}", settings.paths.cert_path))?;
+        let cert_fs_path = pki_path.join(&settings.paths.cert_path);
+        let key_fs_path = pki_path.join(&settings.paths.key_path);
+        let cert_bytes = std::fs::read(&cert_fs_path)
+            .context(format!("Failed to read cert: {}", cert_fs_path.display()))?;
         let x509 = X509::from_der(&cert_bytes).map_err(|e| anyhow!("Parse Cert Error: {:?}", e))?;
 
-        let key_bytes = std::fs::read(&settings.paths.key_path)
-            .context(format!("Failed to read key: {}", settings.paths.key_path))?;
+        let key_bytes = std::fs::read(&key_fs_path)
+            .context(format!("Failed to read key: {}", key_fs_path.display()))?;
         let private_key = PrivateKey::from_pem(&key_bytes).map_err(|e| anyhow!("Parse Key Error: {:?}", e))?;
 
         Some((x509, private_key))

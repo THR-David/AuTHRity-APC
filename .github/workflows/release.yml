@@ -123,6 +123,7 @@ jobs:
             "$rtDir/virtual_plant/config" | Out-Null
 
           Copy-Item "LICENSE", "README.md" "$rtDir/"
+          Copy-Item "deploy/demo/start-demo.bat", "deploy/demo/stop-demo.bat" "$rtDir/"
 
           # opcua_server
           Copy-Item "target/release/authrity-opcua-server.exe" "$rtDir/opcua_server/"
@@ -174,6 +175,8 @@ jobs:
             "${RT_DIR}/virtual_plant/config"
 
           cp LICENSE README.md "${RT_DIR}/"
+          cp deploy/demo/start-demo.sh "${RT_DIR}/"
+          chmod +x "${RT_DIR}/start-demo.sh"
 
           # opcua_server
           cp target/release/authrity-opcua-server "${RT_DIR}/opcua_server/"

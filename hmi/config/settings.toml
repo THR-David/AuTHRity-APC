@@ -24,10 +24,10 @@ supervisor_api_key = "secret-deploy-key"
 opc_hot_reload_url = "http://127.0.0.1:9090"
 
 [paths]
-# Relative to executable
+# pki_dir is the OPC UA PKI root; cert_path and key_path are relative to pki_dir
 pki_dir = "pki"
-cert_path = "pki/own/cert.der"
-key_path = "pki/own/private.pem"
+cert_path = "own/cert.der"
+key_path = "own/private.pem"
 
 [historian]
 enabled = true

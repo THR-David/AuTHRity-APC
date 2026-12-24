@@ -284,15 +284,20 @@ impl InfrastructureConfig {
             self.hmi_client.username_ref = Some("hmi_client_default".to_string());
         }
 
-        if let (Some(username), Some(password), Some(reference)) = (
-            self.hmi_client.username.clone(),
-            self.hmi_client.password.clone(),
-            self.hmi_client.username_ref.clone(),
-        ) {
-            if !username.trim().is_empty() && !password.trim().is_empty() {
-                self.username_secrets
-                    .insert(reference, UsernameSecret { username, password });
+        if let Some(reference) = self.hmi_client.username_ref.clone() {
+            if let (Some(username), Some(password)) = (
+                self.hmi_client.username.clone(),
+                self.hmi_client.password.clone(),
+            ) {
+                if !username.trim().is_empty() && !password.trim().is_empty() {
+                    self.username_secrets
+                        .insert(reference.clone(), UsernameSecret { username, password });
+                }
             }
+            self.username_secrets.entry(reference).or_insert_with(|| UsernameSecret {
+                username: "hmi".to_string(),
+                password: "password".to_string(),
+            });
         }
         self.hmi_client.username = None;
         self.hmi_client.password = None;
@@ -307,13 +312,6 @@ impl InfrastructureConfig {
             if opc.auth_mode.is_none() {
                 opc.auth_mode = Some(self.hmi_client.auth_mode.clone());
             }
-        }
-
-        if self.hmi_client.username.is_none() {
-            self.hmi_client.username = Some("hmi".to_string());
-        }
-        if self.hmi_client.password.is_none() {
-            self.hmi_client.password = Some("password".to_string());
         }
 
         let mut synced_clients: Vec<ControllerHostClientSettings> = Vec::with_capacity(self.supervisors.len());
@@ -353,15 +351,20 @@ impl InfrastructureConfig {
                 client.username_ref = Some(secret_ref_for_supervisor(&client.supervisor_id));
             }
 
-            if let (Some(username), Some(password), Some(reference)) = (
-                client.username.clone(),
-                client.password.clone(),
-                client.username_ref.clone(),
-            ) {
-                if !username.trim().is_empty() && !password.trim().is_empty() {
-                    self.username_secrets
-                        .insert(reference, UsernameSecret { username, password });
+            if let Some(reference) = client.username_ref.clone() {
+                if let (Some(username), Some(password)) = (
+                    client.username.clone(),
+                    client.password.clone(),
+                ) {
+                    if !username.trim().is_empty() && !password.trim().is_empty() {
+                        self.username_secrets
+                            .insert(reference.clone(), UsernameSecret { username, password });
+                    }
                 }
+                self.username_secrets.entry(reference).or_insert_with(|| UsernameSecret {
+                    username: "apc_engine".to_string(),
+                    password: "password".to_string(),
+                });
             }
 
             client.username = None;
@@ -453,7 +456,7 @@ impl Default for InfrastructureConfig {
                 (
                     "controller_host_default-sup".to_string(),
                     UsernameSecret {
-                        username: "hmi".to_string(),
+                        username: "apc_engine".to_string(),
                         password: "password".to_string(),
                     },
                 ),
@@ -509,5 +512,26 @@ mod tests {
         assert!(redacted.controller_host_clients.iter().all(|c| c.password.is_none()));
         let serialized = serde_json::to_string(&redacted).unwrap();
         assert!(!serialized.contains("\"password\""), "No password field may appear in API payload: {}", serialized);
+    }
+
+    #[test]
+    fn hosts_json_seed_populates_default_hmi_and_controller_host_credentials() {
+        let mut cfg: InfrastructureConfig = serde_json::from_str(
+            r#"{
+                "supervisors": [{ "id": "default-sup", "name": "Localhost Supervisor", "url": "http://127.0.0.1:8080" }],
+                "opc_servers": [{ "id": "default-opc", "name": "Localhost", "url": "http://localhost:9090", "opc_endpoint": "opc.tcp://localhost:4855" }]
+            }"#,
+        )
+        .expect("parse minimal hosts.json");
+        cfg.normalize_defaults();
+
+        assert_eq!(
+            cfg.resolve_hmi_username_password(),
+            (Some("hmi".to_string()), Some("password".to_string()))
+        );
+        assert_eq!(
+            cfg.resolve_controller_host_username_password("default-sup"),
+            (Some("apc_engine".to_string()), Some("password".to_string()))
+        );
     }
 }
