@@ -17,8 +17,8 @@ nodes:
     nodeClass: Variable
     browseName: "Heartbeat"
     displayName: "Heartbeat"
-    dataType: Double
-    initialValue: 0.0
+    dataType: Int32
+    initialValue: 0
 
   - nodeId: "VP_HeavyOilFractionator:SolverStatus"
     nodeClass: Variable

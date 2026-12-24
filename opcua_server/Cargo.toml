@@ -20,7 +20,5 @@ toml.workspace = true
 
 # Web API for Hot Reload
 axum = { workspace = true, features = ["multipart"] }
-tower-http = { workspace = true, features = ["cors", "trace", "fs", "limit"] }
 tracing.workspace = true
-tracing-subscriber = { workspace = true, features = ["env-filter"] }
 

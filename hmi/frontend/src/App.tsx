@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { ProcessTable } from './components/ProcessTable';
 import { Sidebar } from './components/Sidebar';
-import { ToggleSwitch } from './components/ToggleSwitch';
+import { ModeSelector, type OperatingMode } from './components/ModeSelector';
 import { TabNavigation } from './components/TabNavigation'; 
 import { PredictionGraph } from './components/PredictionGraph';
 import { NextRunDisplay } from './components/NextRunDisplay';
@@ -66,8 +66,7 @@ function App() {
   const [dvList, setDvList] = useState<string[]>([]);
 
   const [configLoaded, setConfigLoaded] = useState(false);
-  const [calcOn, setCalcOn] = useState(false);
-  const [controlEnable, setControlEnable] = useState(false);
+  const [operatingMode, setOperatingMode] = useState<OperatingMode>(0);
   const [systemPrefix, setSystemPrefix] = useState("");
   
   // Default active model
@@ -286,15 +285,40 @@ function App() {
     let reconnectAttempt = 0;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let rafId: number | null = null;
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
     let pendingBatch: OpcUpdate[] = [];
 
     const flushBatch = () => {
-      rafId = null;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
       if (pendingBatch.length === 0) return;
       const batch = pendingBatch;
       pendingBatch = [];
       updateTags(batch);
     };
+
+    const scheduleFlush = () => {
+      if (document.hidden) {
+        if (flushTimer === null) {
+          flushTimer = setTimeout(flushBatch, 250);
+        }
+      } else if (rafId === null) {
+        rafId = window.requestAnimationFrame(flushBatch);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        flushBatch();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     const connect = () => {
       if (disposed) return;
@@ -333,17 +357,14 @@ function App() {
         try {
           const msg: OpcUpdate = JSON.parse(event.data);
           pendingBatch.push(msg);
-          if (rafId === null) {
-            rafId = window.requestAnimationFrame(flushBatch);
-          }
+          scheduleFlush();
 
           if (msg.node_id.endsWith(':OperatingMode')) {
             const msgPrefix = msg.node_id.replace(':OperatingMode', '');
             const currentPrefix = useTagStore.getState().tags['_systemPrefix']?.value;
             if (currentPrefix && msgPrefix === currentPrefix) {
               const mode = Number(msg.value);
-              setCalcOn(mode >= 1);
-              setControlEnable(mode === 2);
+              setOperatingMode(mode === 2 ? 2 : mode === 1 ? 1 : 0);
             }
           }
         } catch (e) {
@@ -356,8 +377,10 @@ function App() {
 
     return () => {
       disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (flushTimer !== null) clearTimeout(flushTimer);
       pendingBatch = [];
       if (ws.current) {
         ws.current.close();
@@ -376,23 +399,36 @@ function App() {
     
     if (opModeValue !== undefined) {
       const mode = Number(opModeValue);
-      setCalcOn(mode >= 1);
-      setControlEnable(mode === 2);
-      console.log(`🔄 Synced toggles from OPC UA: mode=${mode}, calcOn=${mode >= 1}, controlEnable=${mode === 2}`);
+      const normalized: OperatingMode = mode === 2 ? 2 : mode === 1 ? 1 : 0;
+      setOperatingMode(normalized);
+      console.log(`🔄 Synced mode from OPC UA: mode=${normalized}`);
     }
   }, [systemPrefix]); // Only run when systemPrefix changes (model switch)
 
   // 4. CONTROLLER LIVENESS CHECK
   useEffect(() => {
-    if (!systemPrefix) return;
-    
-    // Check controller signal freshness every 5 seconds.
-    const interval = setInterval(() => {
-        const liveness = getControllerLiveness();
-        setDataStale(!liveness.isFresh);
-    }, 5000);
+    if (!systemPrefix) {
+      setDataStale(false);
+      return;
+    }
 
-    return () => clearInterval(interval);
+    const checkLiveness = () => {
+      const liveness = getControllerLiveness();
+      setDataStale(!liveness.isFresh);
+    };
+
+    // Evaluate immediately on controller switch, then poll every 2s.
+    checkLiveness();
+    const interval = setInterval(checkLiveness, 2000);
+    const onVisible = () => {
+      if (!document.hidden) checkLiveness();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [systemPrefix]);
 
     // 5. CONTROLLER RUNNING STATUS (from /api/prox/controllers)
@@ -417,6 +453,7 @@ function App() {
         };
 
         let isCancelled = false;
+        let sampleTimeFetchedFor: string | null = null;
 
         const refreshControllerState = async () => {
             try {
@@ -439,17 +476,26 @@ function App() {
                 setControllerRunning(parseIsRunning(target.state));
                 setControllerSummary(target);
 
-                // Fetch sample_time once for accurate PredictionGraph time axis
-                try {
-                    const modelRes = await fetch(`/api/controller/model?controller_id=${encodeURIComponent(target.id)}`);
-                    if (modelRes.ok) {
-                        const modelData = await modelRes.json();
-                        const ts = modelData?.tuning?.sample_time ?? modelData?.sample_time;
-                        if (typeof ts === 'number' && ts > 0 && !isCancelled) {
-                            setModelSampleTime(ts);
+                // Prefer live OPC UA SampleTime; otherwise fetch model JSON once per controller switch.
+                const opcSampleTime = systemPrefix
+                    ? useTagStore.getState().tags[`${systemPrefix}:SampleTime`]?.value
+                    : undefined;
+                if (typeof opcSampleTime === 'number' && opcSampleTime > 0) {
+                    setModelSampleTime(opcSampleTime);
+                    sampleTimeFetchedFor = target.id;
+                } else if (sampleTimeFetchedFor !== target.id) {
+                    sampleTimeFetchedFor = target.id;
+                    try {
+                        const modelRes = await fetch(`/api/controller/model?controller_id=${encodeURIComponent(target.id)}`);
+                        if (modelRes.ok) {
+                            const modelData = await modelRes.json();
+                            const ts = modelData?.tuning?.sample_time ?? modelData?.sample_time;
+                            if (typeof ts === 'number' && ts > 0 && !isCancelled) {
+                                setModelSampleTime(ts);
+                            }
                         }
+                    } catch {
                     }
-                } catch {
                 }
             } catch {
             }
@@ -517,14 +563,10 @@ function App() {
       return "Connecting to PLC...";
   };
 
-  const handleToggleMode = (isCalc: boolean, isControl: boolean) => {
+  const handleSelectMode = (newMode: OperatingMode) => {
       if (!hasRoleAtLeast(role, 'operator')) return;
       if (!systemPrefix) return;
-      let newMode = 0;
-      if (isCalc && !isControl) newMode = 1;
-      if (isCalc && isControl) newMode = 2;
-      setCalcOn(isCalc);
-      setControlEnable(isControl);
+      setOperatingMode(newMode);
       const nodeId = `${systemPrefix}:OperatingMode`;
       console.log(`📩 Web Command: Write ${newMode} to ${nodeId}`);
       handleWrite(nodeId, newMode);
@@ -697,25 +739,9 @@ function App() {
                     <div className="flex items-center gap-6 py-2">
                         <NextRunDisplay systemPrefix={systemPrefix} />
                         <div className="w-px h-8 bg-slate-700/50"></div>
-                        <ToggleSwitch 
-                            label="Calculator"  
-                            enabled={calcOn} 
-                            onToggle={(val) => {
-                                if (!val) handleToggleMode(false, false);
-                                else handleToggleMode(true, controlEnable);
-                            }} 
-                            colorOn="bg-blue-500"
-                            disabled={!canOperate || !systemPrefix}
-                        />
-                        <div className="w-px h-8 bg-slate-700/50"></div>
-                        <ToggleSwitch 
-                            label="Control Action" 
-                            enabled={controlEnable} 
-                            onToggle={(val) => {
-                                if (val) handleToggleMode(true, true);
-                                else handleToggleMode(calcOn, false);
-                            }} 
-                            colorOn="bg-emerald-500"
+                        <ModeSelector
+                            mode={operatingMode}
+                            onSelect={handleSelectMode}
                             disabled={!canOperate || !systemPrefix}
                         />
                     </div>

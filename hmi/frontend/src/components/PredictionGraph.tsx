@@ -646,7 +646,7 @@ export const PredictionGraph: React.FC<PredictionGraphProps> = React.memo(({
         {/* CONTENT AREA */}
         {overlayData.length === 0 ? (
           <div className="h-56 flex items-center justify-center text-slate-500 text-sm bg-[#12171f] rounded-lg border border-slate-800">
-            No prediction data available. Enable Calculator mode to see predictions.
+            No prediction data available. Switch to Open Loop or Closed Loop mode to see predictions.
           </div>
         ) : viewMode === 'overlay' ? (
           <div className="flex flex-col h-[500px] bg-[#12171f] rounded-lg border border-slate-800 p-2">

@@ -20,8 +20,8 @@ nodes:
     description: "Dynamic detuning dial (0..10)"
   - nodeId: "VP_PassBalancing:NextRun"
     nodeClass: "Variable"
-    dataType: "Int32"
-    initialValue: 0
+    dataType: "Double"
+    initialValue: 10.0
     description: "Countdown seconds to next scan"
   - nodeId: "VP_PassBalancing:ExecutionTimeMs"
     nodeClass: "Variable"
@@ -55,9 +55,9 @@ nodes:
     description: "Stage-1 feasibility flag"
   - nodeId: "VP_PassBalancing:ActiveConstraints"
     nodeClass: "Variable"
-    dataType: "String"
-    initialValue: ""
-    description: "Binding CV/MV limits"
+    dataType: "Int32"
+    initialValue: 0
+    description: "Number of active or binding CV/MV limits"
   - nodeId: "VP_PassBalancing:ObjectiveFunction"
     nodeClass: "Variable"
     dataType: "Double"
@@ -76,7 +76,7 @@ nodes:
   - nodeId: "VP_PassBalancing:SampleTime"
     nodeClass: "Variable"
     dataType: "Double"
-    initialValue: 20.0
+    initialValue: 10.0
     description: "Controller execution sample time (seconds, read-only from model)"
   - nodeId: "VP_PassBalancing:ModelSelect"
     nodeClass: "Variable"

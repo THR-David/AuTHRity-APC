@@ -157,8 +157,8 @@ pub fn generate_opcua_yaml_from_model_json(doc: &Value) -> Result<(String, Strin
     push_var(
         &mut out,
         &sys_node("next_run", "NextRun"),
-        "Int32",
-        "0",
+        "Double",
+        "0.0",
         Some("Countdown seconds to next scan"),
         Some("s"),
     );
@@ -213,9 +213,9 @@ pub fn generate_opcua_yaml_from_model_json(doc: &Value) -> Result<(String, Strin
     push_var(
         &mut out,
         &sys_node("active_constraints", "ActiveConstraints"),
-        "String",
-        "\"\"",
-        Some("Comma-separated binding CV/MV limits"),
+        "Int32",
+        "0",
+        Some("Number of active or binding CV/MV limits"),
         None,
     );
     push_var(

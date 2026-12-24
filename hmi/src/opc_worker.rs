@@ -42,11 +42,12 @@ pub struct NodesFile {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct NodeSpec {
-    #[serde(alias = "NodeId", alias = "nodeId")]
+    #[serde(rename(deserialize = "nodeId"))]
     pub node_id: String,
-    #[serde(alias = "NodeClass", alias = "nodeClass")]
+    #[serde(rename(deserialize = "nodeClass"))]
     pub node_class: Option<String>,
-    #[serde(alias = "Description", alias = "description")]
+    #[serde(rename(deserialize = "dataType"))]
+    pub data_type: Option<String>,
     pub description: Option<String>,
 }
 
@@ -229,7 +230,8 @@ pub async fn run_opc_worker(
 
         // --- SUBSCRIBE & COLLECT TAGS ---
         let ns = settings.opcua.namespace_index;
-        let mut all_monitored_nodes: Vec<NodeId> = Vec::new(); 
+        let mut all_monitored_nodes: Vec<NodeId> = Vec::new();
+        let mut node_data_types: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         // Discover nodes from remote OPC management API only.
         if let Ok(infra) = InfrastructureConfig::load_from_db(&settings.hmi_auth.database_url).await {
             if let Some(opc_srv) = infra.opc_servers.first() {
@@ -249,6 +251,11 @@ pub async fn run_opc_worker(
                                 if let Ok(resp) = client.get(&model_url).send().await {
                                     if let Ok(content) = resp.text().await {
                                         if let Ok(nodes_file) = serde_yaml::from_str::<NodesFile>(&content) {
+                                            for spec in &nodes_file.nodes {
+                                                if let Some(dt) = &spec.data_type {
+                                                    node_data_types.insert(spec.node_id.clone(), dt.clone());
+                                                }
+                                            }
                                             println!("   -> Subscribing to model: {}", model_id);
                                             match subscribe_to_nodes(&session, ns, nodes_file, tx.clone()).await {
                                                 Ok(nodes) => {
@@ -275,10 +282,15 @@ pub async fn run_opc_worker(
                 Some(cmd) = cmd_rx.recv() => {
                     match cmd {
                         OpcCommand::WriteNumber(node_id, value) => {
-                            println!("📝 Writing number {} to {}", value, node_id);
-                            let node_to_write = NodeId::new(ns, node_id.clone()); 
-                            let write_value = opcua::types::DataValue::new_now(opcua::types::Variant::Double(value));
-                            
+                            let variant = numeric_variant_for_node(
+                                &node_id,
+                                node_data_types.get(&node_id).map(String::as_str),
+                                value,
+                            );
+                            println!("📝 Writing {:?} to {}", variant, node_id);
+                            let node_to_write = NodeId::new(ns, node_id.clone());
+                            let write_value = opcua::types::DataValue::new_now(variant);
+
                             let write_req = opcua::types::WriteValue {
                                 node_id: node_to_write,
                                 attribute_id: AttributeId::Value as u32,
@@ -286,16 +298,21 @@ pub async fn run_opc_worker(
                                 value: write_value,
                             };
 
-                            if let Err(e) = session.write(&[write_req]).await {
-                                println!("❌ Write Transport Error: {}", e);
+                            match session.write(&[write_req]).await {
+                                Ok(results) => {
+                                    if let Some(code) = results.first().filter(|c| c.is_bad()) {
+                                        println!("❌ OPC UA server rejected write to {}: {}", node_id, code);
+                                    }
+                                }
+                                Err(e) => println!("❌ Write Transport Error on {}: {}", node_id, e),
                             }
                         },
-                        
+
                         OpcCommand::WriteString(node_id, value) => {
                             println!("📝 Writing string '{}' to {}", value, node_id);
                             let node_to_write = NodeId::new(ns, node_id.clone());
                             let write_value = opcua::types::DataValue::new_now(opcua::types::Variant::String(value.into()));
-                            
+
                             let write_req = opcua::types::WriteValue {
                                 node_id: node_to_write,
                                 attribute_id: AttributeId::Value as u32,
@@ -303,16 +320,21 @@ pub async fn run_opc_worker(
                                 value: write_value,
                             };
 
-                            if let Err(e) = session.write(&[write_req]).await {
-                                println!("❌ Write Transport Error: {}", e);
+                            match session.write(&[write_req]).await {
+                                Ok(results) => {
+                                    if let Some(code) = results.first().filter(|c| c.is_bad()) {
+                                        println!("❌ OPC UA server rejected string write to {}: {}", node_id, code);
+                                    }
+                                }
+                                Err(e) => println!("❌ Write Transport Error on {}: {}", node_id, e),
                             }
                         },
-                        
+
                         OpcCommand::WriteBool(node_id, value) => {
                             println!("📝 Writing bool {} to {}", value, node_id);
                             let node_to_write = NodeId::new(ns, node_id.clone());
                             let write_value = opcua::types::DataValue::new_now(opcua::types::Variant::Boolean(value));
-                            
+
                             let write_req = opcua::types::WriteValue {
                                 node_id: node_to_write,
                                 attribute_id: AttributeId::Value as u32,
@@ -320,8 +342,13 @@ pub async fn run_opc_worker(
                                 value: write_value,
                             };
 
-                            if let Err(e) = session.write(&[write_req]).await {
-                                println!("❌ Write Transport Error: {}", e);
+                            match session.write(&[write_req]).await {
+                                Ok(results) => {
+                                    if let Some(code) = results.first().filter(|c| c.is_bad()) {
+                                        println!("❌ OPC UA server rejected bool write to {}: {}", node_id, code);
+                                    }
+                                }
+                                Err(e) => println!("❌ Write Transport Error on {}: {}", node_id, e),
                             }
                         },
                         
@@ -595,4 +622,84 @@ async fn validate_session_connection(session: &Arc<Session>) -> std::result::Res
     } else {
         last_error
     })
+}
+
+/// Choose the exact OPC UA Variant type matching the server node's declared `dataType`
+/// (with suffix-based fallback for standard AuTHRity Int32 control/tuning nodes).
+fn numeric_variant_for_node(node_id: &str, declared_type: Option<&str>, value: f64) -> Variant {
+    match declared_type.map(|t| t.trim().to_ascii_lowercase()).as_deref() {
+        Some("int32") => Variant::Int32(value.round() as i32),
+        Some("int64") => Variant::Int64(value.round() as i64),
+        Some("uint32") => Variant::UInt32(value.round().max(0.0) as u32),
+        Some("uint64") => Variant::UInt64(value.round().max(0.0) as u64),
+        Some("float") => Variant::Float(value as f32),
+        Some("double") => Variant::Double(value),
+        _ => {
+            let suffix = node_id.rsplit(':').next().unwrap_or("");
+            if matches!(
+                suffix,
+                "OperatingMode"
+                    | "Heartbeat"
+                    | "Mode"
+                    | "RankHigh"
+                    | "RankLow"
+                    | "SolverStatus"
+                    | "PredictionHorizon"
+                    | "ControlHorizon"
+                    | "ActiveConstraints"
+            ) {
+                Variant::Int32(value.round() as i32)
+            } else {
+                Variant::Double(value)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_variant_matches_declared_and_known_int32_nodes() {
+        assert_eq!(
+            numeric_variant_for_node("VP_Splitter:OperatingMode", Some("Int32"), 1.0),
+            Variant::Int32(1)
+        );
+        assert_eq!(
+            numeric_variant_for_node("VP_Splitter:OperatingMode", None, 2.0),
+            Variant::Int32(2)
+        );
+        assert_eq!(
+            numeric_variant_for_node("AI_TOP_C4:RankHigh", None, 30.0),
+            Variant::Int32(30)
+        );
+        assert_eq!(
+            numeric_variant_for_node("AI_TOP_C4:HighLimit", Some("Double"), 3.2),
+            Variant::Double(3.2)
+        );
+    }
+
+    #[test]
+    fn nodes_file_deserializes_camel_case_yaml_and_serializes_snake_case_json() {
+        let yaml = r#"
+nodes:
+  - nodeId: "VP_Splitter:ControlNodes"
+    nodeClass: Object
+    description: "Splitter System"
+  - nodeId: "VP_Splitter:OperatingMode"
+    nodeClass: Variable
+    dataType: Int32
+"#;
+        let parsed: NodesFile = serde_yaml::from_str(yaml).expect("parse YAML");
+        assert_eq!(parsed.nodes.len(), 2);
+        assert_eq!(parsed.nodes[0].node_id, "VP_Splitter:ControlNodes");
+        assert_eq!(parsed.nodes[0].node_class.as_deref(), Some("Object"));
+        assert_eq!(parsed.nodes[1].data_type.as_deref(), Some("Int32"));
+
+        let json = serde_json::to_value(&parsed).expect("serialize JSON");
+        assert_eq!(json["nodes"][0]["node_id"], "VP_Splitter:ControlNodes");
+        assert_eq!(json["nodes"][0]["node_class"], "Object");
+        assert_eq!(json["nodes"][1]["data_type"], "Int32");
+    }
 }

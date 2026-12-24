@@ -1209,7 +1209,7 @@ impl SplitterPlant {
         let sys_obj = "VP_Splitter:ControlNodes";
         push_obj(&mut lines, sys_obj, "VP_Splitter System", "VP_Splitter Controller System & Diagnostics");
         push_var(&mut lines, "VP_Splitter:OperatingMode", sys_obj, "OperatingMode", "Int32", "0");
-        push_var(&mut lines, "VP_Splitter:Heartbeat", sys_obj, "Heartbeat", "Double", "0.0");
+        push_var(&mut lines, "VP_Splitter:Heartbeat", sys_obj, "Heartbeat", "Int32", "0");
         push_var(&mut lines, "VP_Splitter:SolverStatus", sys_obj, "SolverStatus", "Int32", "0");
         push_var(&mut lines, "VP_Splitter:ExecutionTimeMs", sys_obj, "ExecutionTimeMs", "Double", "0.0");
         push_var(&mut lines, "VP_Splitter:NextRun", sys_obj, "NextRun", "Double", "20.0");

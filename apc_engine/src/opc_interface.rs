@@ -61,6 +61,7 @@ pub async fn write_single(session: &Session, node_id: &NodeId, value: f64) -> Re
     // Check if the server accepted the write
     if let Some(code) = results.first() {
         if code.is_bad() {
+            eprintln!("⚠️ OPC UA server rejected Double write to {:?}: {}", node_id, code);
             return Err(anyhow!("Server rejected write to {:?}: {}", node_id, code));
         }
     }
@@ -85,7 +86,10 @@ pub async fn write_array(
     let results = session.write(&[write_value]).await.map_err(|_| StatusCode::BadUnexpectedError)?;
     
     if let Some(code) = results.first() {
-        if code.is_bad() { return Err(*code); }
+        if code.is_bad() {
+            eprintln!("⚠️ OPC UA server rejected DoubleArray write to {:?}: {}", node_id, code);
+            return Err(*code);
+        }
     }
     Ok(())
 }
@@ -134,6 +138,7 @@ pub async fn write_string(session: &Session, node_id: &NodeId, value: &str) -> R
 
     if let Some(code) = results.first() {
         if code.is_bad() {
+            eprintln!("⚠️ OPC UA server rejected String write to {:?}: {}", node_id, code);
             return Err(anyhow!("Server rejected write to {:?}: {}", node_id, code));
         }
     }
@@ -206,6 +211,7 @@ pub async fn write_bool(session: &Session, node_id: &NodeId, value: bool) -> Res
 
     if let Some(code) = results.first() {
         if code.is_bad() {
+            eprintln!("⚠️ OPC UA server rejected Boolean write to {:?}: {}", node_id, code);
             return Err(anyhow!("Server rejected write to {:?}: {}", node_id, code));
         }
     }
@@ -226,6 +232,7 @@ pub async fn write_int32(session: &Session, node_id: &NodeId, value: i32) -> Res
 
     if let Some(code) = results.first() {
         if code.is_bad() {
+            eprintln!("⚠️ OPC UA server rejected Int32 write to {:?}: {}", node_id, code);
             return Err(anyhow!("Server rejected write to {:?}: {}", node_id, code));
         }
     }

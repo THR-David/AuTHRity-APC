@@ -363,7 +363,7 @@ async fn main() -> Result<()> {
     
     // Construct AppSettings from Args (Migration from settings.toml)
     let pki_path = PathBuf::from(&args.pki);
-    let mut settings = AppSettings {
+    let settings = AppSettings {
         opcua: config::OpcuaConfig {
             endpoint_url: args.opc.clone(),
             security_policy: args.security_policy.clone(),
@@ -372,7 +372,11 @@ async fn main() -> Result<()> {
         },
         identity: config::IdentityConfig {
             app_name: "AuTHRity APC Engine".to_string(),
-            app_uri: "urn:authrity:engine:generic".to_string(), // Will be updated after ID determination
+            // Shared stable Application URI matching the single PKI certificate in `--pki`.
+            // All worker processes launched by controller_host share this client certificate,
+            // so OPC UA servers only need to trust one `apc_engine` certificate (and strict
+            // OPC UA X.509 URI validation passes for every controller).
+            app_uri: "urn:authrity:apc-engine".to_string(),
             auto_create_keys: true,
             trust_server_certs: true,
         },
@@ -406,10 +410,8 @@ async fn main() -> Result<()> {
             .to_string()
     };
 
-    // Update Identity URI based on Engine ID
-    settings.identity.app_uri = format!("urn:authrity:engine:{}", engine_id);
-
     println!("⚙️ Engine ID: {}", engine_id);
+    println!("⚙️ App URI: {}", settings.identity.app_uri);
     println!("⚙️ Model Path: {}", settings.runtime.model_path);
     println!("⚙️ Target OPC: {}", settings.opcua.endpoint_url);
     println!("⚙️ Security Policy: {}", settings.opcua.security_policy);
@@ -1014,7 +1016,7 @@ async fn main() -> Result<()> {
                                 let _ = opc_interface::write_single(&session, &mv_sp_target_nodes[i], u_cur).await;
                             }
                         }
-                        let _ = opc_interface::write_single(&session, &node_solver_status, 0.0).await;
+                        let _ = opc_interface::write_int32(&session, &node_solver_status, 0).await;
                         let _ = opc_interface::write_string(&session, &node_ctrl_status, "Off").await;
                         let _ = opc_interface::write_string(&session, &node_why_off, "Operator Off (Mode 0)").await;
                         let _ = opc_interface::write_string(&session, &node_last_run_time, &chrono::Utc::now().to_rfc3339()).await;
@@ -1150,7 +1152,7 @@ async fn main() -> Result<()> {
                             }
                             println!("🛑 SKIPPING control scan due to invalid inputs.");
                             println!("   Controller will retry in {} seconds.", model.tuning.sample_time);
-                            let _ = opc_interface::write_single(&session, &node_solver_status, 99.0).await; // Status 99 = Input Error
+                            let _ = opc_interface::write_int32(&session, &node_solver_status, 99).await; // Status 99 = Input Error
                             let _ = opc_interface::write_string(&session, &node_ctrl_status, "Fault").await;
                             let _ = opc_interface::write_string(&session, &node_why_off, &fault_reason).await;
                             let _ = opc_interface::write_bool(&session, &node_feasible, false).await;
@@ -1239,7 +1241,7 @@ async fn main() -> Result<()> {
                                 good_cvs, wd.min_good_cvs, good_mvs, wd.min_good_mvs
                             );
                             println!("🚨 {} — switching to MONITOR.", reason);
-                            let _ = opc_interface::write_single(&session, &node_op_mode, 1.0).await;
+                            let _ = opc_interface::write_int32(&session, &node_op_mode, 1).await;
                             let _ = opc_interface::write_string(&session, &node_ctrl_status, "Shed").await;
                             let _ = opc_interface::write_string(&session, &node_why_off, &reason).await;
                             watchdog_shed_reason = Some(reason);
@@ -1270,23 +1272,23 @@ async fn main() -> Result<()> {
                         let _ = opc_interface::write_single(&session, &node_exec_time, exec_ms).await;
                         
                         // Map solver status to numeric code
-                        let status_code = match dmc_result.status {
-                            clarabel::solver::SolverStatus::Solved => 0.0,
-                            clarabel::solver::SolverStatus::AlmostSolved => 1.0,
-                            clarabel::solver::SolverStatus::PrimalInfeasible => 2.0,
-                            clarabel::solver::SolverStatus::DualInfeasible => 3.0,
-                            clarabel::solver::SolverStatus::MaxIterations => 4.0,
-                            clarabel::solver::SolverStatus::MaxTime => 5.0,
-                            _ => 99.0,
+                        let status_code: i32 = match dmc_result.status {
+                            clarabel::solver::SolverStatus::Solved => 0,
+                            clarabel::solver::SolverStatus::AlmostSolved => 1,
+                            clarabel::solver::SolverStatus::PrimalInfeasible => 2,
+                            clarabel::solver::SolverStatus::DualInfeasible => 3,
+                            clarabel::solver::SolverStatus::MaxIterations => 4,
+                            clarabel::solver::SolverStatus::MaxTime => 5,
+                            _ => 99,
                         };
-                        let _ = opc_interface::write_single(&session, &node_solver_status, status_code).await;
+                        let _ = opc_interface::write_int32(&session, &node_solver_status, status_code).await;
 
                         // ✅ CHECK SOLVER STATUS - Only write if solved successfully
-                        if status_code >= 2.0 {
+                        if status_code >= 2 {
                             // SOLVER FAILED - Increment failure counter
                             consecutive_failures += 1;
                             
-                            let status_name = match status_code as i32 {
+                            let status_name = match status_code {
                                 2 => "PrimalInfeasible (constraints conflict)",
                                 3 => "DualInfeasible (unbounded)",
                                 4 => "MaxIterations (timeout)",
@@ -1305,7 +1307,7 @@ async fn main() -> Result<()> {
                                 println!("   Auto-switching to IDLE mode (Mode 0).");
                                 println!("   Reason: Model or constraints likely invalid.");
                                 println!("   Operator action required: Review model, constraints, or operating conditions.");
-                                let _ = opc_interface::write_single(&session, &node_op_mode, 0.0).await;
+                                let _ = opc_interface::write_int32(&session, &node_op_mode, 0).await;
                             }
                             // SAFETY MODE: Multiple failures - switch to MONITOR
                             else if consecutive_failures >= MAX_FAILURES_BEFORE_MONITOR && operating_mode == 2 {
@@ -1313,7 +1315,7 @@ async fn main() -> Result<()> {
                                 println!("   Auto-switching to MONITOR mode (Mode 1).");
                                 println!("   Reason: Allows solver to stabilize without sending commands.");
                                 println!("   Solver will continue calculating - operator can re-engage when status recovers.");
-                                let _ = opc_interface::write_single(&session, &node_op_mode, 1.0).await;
+                                let _ = opc_interface::write_int32(&session, &node_op_mode, 1).await;
                             }
                             
                             let _ = opc_interface::write_string(&session, &node_ctrl_status, "Fault").await;
@@ -1514,7 +1516,7 @@ async fn main() -> Result<()> {
                             consecutive_missed_cycles
                         );
                         println!("🔴 {} — shedding to OFF (Mode 0) and reconnecting.", reason);
-                        let _ = opc_interface::write_single(&session, &node_op_mode, 0.0).await;
+                        let _ = opc_interface::write_int32(&session, &node_op_mode, 0).await;
                         let _ = opc_interface::write_string(&session, &node_ctrl_status, "Fault").await;
                         let _ = opc_interface::write_string(&session, &node_why_off, &reason).await;
                         break; // Trigger Reconnect
@@ -1525,7 +1527,7 @@ async fn main() -> Result<()> {
             // ✅ SYSTEM HEARTBEAT (Honors configured `watchdog.heartbeat_sec` even on long scan cycles!)
             if last_heartbeat.elapsed() >= heartbeat_period {
                 heartbeat_counter += 1;
-                let _ = opc_interface::write_single(&session, &node_heartbeat, heartbeat_counter as f64).await;
+                let _ = opc_interface::write_int32(&session, &node_heartbeat, heartbeat_counter as i32).await;
                 last_heartbeat = tokio::time::Instant::now();
             }
 
@@ -1540,7 +1542,7 @@ async fn main() -> Result<()> {
 
                 if last_heartbeat.elapsed() >= heartbeat_period {
                     heartbeat_counter += 1;
-                    let _ = opc_interface::write_single(&session, &node_heartbeat, heartbeat_counter as f64).await;
+                    let _ = opc_interface::write_int32(&session, &node_heartbeat, heartbeat_counter as i32).await;
                     last_heartbeat = tokio::time::Instant::now();
                 }
 

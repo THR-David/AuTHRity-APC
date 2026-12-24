@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useTagStore } from '../store/tagStore';
-import { ToggleSwitch } from './ToggleSwitch';
+import { ModeSelector, type OperatingMode } from './ModeSelector';
 import { NextRunDisplay } from './NextRunDisplay';
 import { hasRoleAtLeast, type UserRole } from '../lib/api';
 
@@ -59,30 +59,7 @@ export const PlantOverview: React.FC<PlantOverviewProps> = ({ wsRef, onSelectMod
     wsRef.current.send(JSON.stringify({ type: "WRITE", nodeId, value }));
   };
 
-  const handleToggle = (prefix: string, currentMode: number, isControlToggle: boolean, isCalcToggle: boolean) => {
-      // Determine new mode based on toggle clicked
-      // Mode 0: Idle
-      // Mode 1: Minitor (Calc On, Control Off)
-      // Mode 2: Engage (Calc On, Control On)
-      
-      let newMode = currentMode;
-      const calcOn = currentMode >= 1;
-      const controlOn = currentMode === 2;
-
-      if (isCalcToggle) {
-          // User clicked "Calculator"
-          // If turning ON: Go to Monitor (1)
-          // If turning OFF: Go to Idle (0)
-          if (!calcOn) newMode = 1; // 0 -> 1
-          else newMode = 0;         // 1/2 -> 0
-      } else if (isControlToggle) {
-           // User clicked "Control Action"
-           // If turning ON: Go to Engage (2) (Must have calc on implicit)
-           // If turning OFF: Go to Monitor (1)
-           if (!controlOn) newMode = 2; // 1 -> 2
-           else newMode = 1;            // 2 -> 1
-      }
-
+  const handleSelectMode = (prefix: string, newMode: OperatingMode) => {
       handleWrite(`${prefix}:OperatingMode`, newMode);
   };
 
@@ -98,7 +75,7 @@ export const PlantOverview: React.FC<PlantOverviewProps> = ({ wsRef, onSelectMod
             key={model.name} 
             model={model} 
             canOperate={canOperate}
-            onToggle={handleToggle}
+            onSelectMode={handleSelectMode}
             onSelect={() => onSelectModel(model.name)}
           />
         ))}
@@ -108,20 +85,18 @@ export const PlantOverview: React.FC<PlantOverviewProps> = ({ wsRef, onSelectMod
 };
 
 // --- SUB-COMPONENT FOR INDIVIDUAL CARD ---
-const ModelCard = ({ model, canOperate, onToggle, onSelect }: { 
+const ModelCard = ({ model, canOperate, onSelectMode, onSelect }: { 
     model: ModelInfo, 
     canOperate: boolean,
-    onToggle: (p: string, m: number, c: boolean, k: boolean) => void,
+    onSelectMode: (prefix: string, mode: OperatingMode) => void,
     onSelect: () => void
 }) => {
     // Subscribe to specific mode & diagnostics tags
     const opModeVal = useTagStore(state => state.tags[`${model.prefix}:OperatingMode`]?.value);
     const ctrlStatus = useTagStore(state => state.tags[`${model.prefix}:ControllerStatus`]?.value);
     const whyOff = useTagStore(state => state.tags[`${model.prefix}:WhyOff`]?.value);
-    const mode = typeof opModeVal === 'number' ? opModeVal : 0;
-    
-    const calcOn = mode >= 1;
-    const controlOn = mode === 2;
+    const rawMode = typeof opModeVal === 'number' ? opModeVal : 0;
+    const mode: OperatingMode = rawMode === 2 ? 2 : rawMode === 1 ? 1 : 0;
 
     return (
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg hover:border-indigo-500/30 transition-colors">
@@ -157,47 +132,12 @@ const ModelCard = ({ model, canOperate, onToggle, onSelect }: {
 
             <div className="h-px bg-slate-800 my-4"></div>
 
-            <div className="flex items-center justify-between gap-4">
-                {/* Calculator Toggle */}
-                <div className="flex flex-col items-center">
-                    <ToggleSwitch 
-                        label="Calculator"
-                        enabled={calcOn}
-                        disabled={!canOperate}
-                        onToggle={() => onToggle(model.prefix, mode, false, true)}
-                        colorOn="bg-blue-500"
-                    />
-                    <span className={`text-[10px] mt-2 font-bold uppercase tracking-wider ${calcOn ? 'text-blue-400' : 'text-slate-600'}`}>
-                        {calcOn ? "Running" : "Idle"}
-                    </span>
-                </div>
-
-                {/* Status Indicator */}
-                <div className="flex-1 flex flex-col items-center justify-center">
-                    <div className={`w-3 h-3 rounded-full mb-1 ${
-                        mode === 2 ? "bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.5)]" : 
-                        mode === 1 ? "bg-blue-500 shadow-[0_0_10px_rgba(59,130,246,0.5)]" : 
-                        "bg-slate-700"
-                    }`}></div>
-                    <span className="text-[9px] text-slate-500 font-mono">
-                         {mode === 2 ? "ENGAGED" : mode === 1 ? "MONITOR" : "OFFLINE"}
-                    </span>
-                </div>
-
-                {/* Control Toggle */}
-                <div className="flex flex-col items-center">
-                    <ToggleSwitch 
-                        label="Control"
-                        enabled={controlOn}
-                        disabled={!canOperate || !calcOn}
-                        onToggle={() => onToggle(model.prefix, mode, true, false)}
-                        colorOn="bg-emerald-500"
-                    />
-                     <span className={`text-[10px] mt-2 font-bold uppercase tracking-wider ${controlOn ? 'text-emerald-400' : 'text-slate-600'}`}>
-                        {controlOn ? "Active" : "Disabled"}
-                    </span>
-                </div>
-            </div>
+            <ModeSelector
+                mode={mode}
+                onSelect={(nextMode) => onSelectMode(model.prefix, nextMode)}
+                disabled={!canOperate}
+                compact
+            />
         </div>
     );
 };

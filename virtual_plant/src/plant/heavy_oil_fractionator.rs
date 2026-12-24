@@ -688,7 +688,7 @@ impl HeavyOilFractionatorPlant {
             "Heavy Oil Fractionator Controller System, Diagnostics & Uncertainty Dials",
         );
         push_var(&mut lines, "VP_HeavyOilFractionator:OperatingMode", sys_obj, "OperatingMode", "Int32", "0");
-        push_var(&mut lines, "VP_HeavyOilFractionator:Heartbeat", sys_obj, "Heartbeat", "Double", "0.0");
+        push_var(&mut lines, "VP_HeavyOilFractionator:Heartbeat", sys_obj, "Heartbeat", "Int32", "0");
         push_var(&mut lines, "VP_HeavyOilFractionator:SolverStatus", sys_obj, "SolverStatus", "Int32", "0");
         push_var(&mut lines, "VP_HeavyOilFractionator:ExecutionTimeMs", sys_obj, "ExecutionTimeMs", "Double", "0.0");
         push_var(&mut lines, "VP_HeavyOilFractionator:NextRun", sys_obj, "NextRun", "Double", "60.0");
