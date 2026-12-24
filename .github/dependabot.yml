@@ -8,7 +8,7 @@ updates:
       day: "monday"
       time: "07:00"
       timezone: "Europe/Stockholm"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 2
     groups:
       rust-dependencies:
         patterns:
@@ -16,19 +16,25 @@ updates:
         update-types:
           - "minor"
           - "patch"
-    # Keep core math solvers and rapid-churn GUI crates intentional (major/minor done manually).
+    # Keep breaking major upgrades (and heavy/low-ROI 0.x minor bumps) intentional.
     # Note: GitHub still opens security PRs immediately if an actual CVE affects any crate.
     ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
       - dependency-name: "clarabel"
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+        update-types: ["version-update:semver-minor"]
       - dependency-name: "nalgebra"
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+        update-types: ["version-update:semver-minor"]
       - dependency-name: "eframe"
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+        update-types: ["version-update:semver-minor"]
       - dependency-name: "egui_plot"
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+        update-types: ["version-update:semver-minor"]
       - dependency-name: "egui_extras"
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "reqwest"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "argon2"
+        update-types: ["version-update:semver-minor"]
 
   # 2. HMI React / TypeScript Frontend
   - package-ecosystem: "npm"
@@ -38,7 +44,7 @@ updates:
       day: "monday"
       time: "07:00"
       timezone: "Europe/Stockholm"
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 1
     groups:
       frontend-dependencies:
         patterns:
@@ -46,6 +52,9 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   # 3. GitHub Actions workflow versions
   - package-ecosystem: "github-actions"
@@ -55,7 +64,7 @@ updates:
       day: "monday"
       time: "07:00"
       timezone: "Europe/Stockholm"
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 1
     groups:
       github-actions:
         patterns:

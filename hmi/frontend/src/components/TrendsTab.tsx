@@ -89,10 +89,10 @@ interface SavedPrefs {
 }
 
 interface CustomTooltipEntry {
-  dataKey?: string | number;
-  value?: number;
+  dataKey?: unknown;
+  value?: unknown;
   color?: string;
-  name?: string;
+  name?: string | number;
   payload?: Record<string, unknown>;
 }
 
