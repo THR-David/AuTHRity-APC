@@ -46,6 +46,22 @@ AuTHRity separates offline engineering, real-time control execution, supervision
 
 ---
 
+## Download & Run Pre-Built Releases (Windows & Linux)
+
+Pre-built binaries are attached to [GitHub Releases](../../releases) — no Rust or Node.js toolchain required:
+
+- **Model Studio (`AuTHRity-ModelStudio-<version>-<os>-x64`)**
+  1. Unzip and launch `authrity-model-studio` (or `authrity-model-studio.exe`).
+  2. Open one of the bundled demo projects in `sample_projects/` (`VP_Splitter.amsp`, `VP_HeavyOilFractionator.amsp`, or `VP_PassBalancing.amsp`) to explore the Master Model Matrix, Visual RGA, LP Cost Calculator, and Dynamic Simulator immediately — or import raw CSVs from `sample_datasets/` to run step-test identification from scratch.
+- **Full Runtime Demo (`AuTHRity-Runtime-<version>-<os>-x64`)**
+  1. Unzip and run `./start-demo.sh` (Linux) or double-click `start-demo.bat` (Windows; use `stop-demo.bat` to stop).
+  2. Open `http://localhost:3000` in your browser and sign in with the default admin credentials (`admin` / `password` — you will be prompted to change it on first login).
+  3. Open a controller (`VP_PassBalancing`, `VP_Splitter`, or `VP_HeavyOilFractionator`), start it under **Manage**, and switch the header mode selector from **OFF** → **OPEN LOOP** → **CLOSED LOOP**.
+
+*(Windows note: pre-release `.exe` binaries are currently unsigned, so Windows SmartScreen may ask you to click **More info → Run anyway**.)*
+
+---
+
 ## Included Virtual Plants & Step-Test Datasets
 
 AuTHRity ships with three distinct, 100% original virtual plants and ready-to-import step-test CSV datasets so you can test the entire workflow from raw data to closed-loop control out of the box:
@@ -53,11 +69,11 @@ AuTHRity ships with three distinct, 100% original virtual plants and ready-to-im
 ![VP_PassBalancing Prediction & Control Horizon](assets/prediction_control.png)
 *Live `VP_PassBalancing` closed-loop prediction and move plan in the AuTHRity Web HMI (`T1_Dev..T6_Dev` equalization with `Sum_Bias` Rank-1 constraint).*
 
-| Plant | Process | Dimensions | Shipped Step-Test CSV | What It Showcases |
+| Plant | Process | Dimensions | Sample Project / Step-Test CSV | What It Showcases |
 |---|---|---|---|---|
-| **`VP_PassBalancing`** | 6-Pass Fired Heater | 6 MV × 7 CV (`Ts = 10s`) | — *(fast live demo)* | Rapid 2-minute live pass equalization, Rank-1 zero-sum bias constraint, cyclic coking disturbances |
-| **`VP_Splitter`** | Nonlinear 31-Stage C3/C4 Splitter (tray-by-tray VLE + Francis weir hydraulics) | 5 MV (`FC_FEED_SP` MV/DV-switchable) × 1 DV (`TI_FEED_PV`) × 9 CV (`Ts = 20s`) | [VP_Splitter_steptest.csv](virtual_plant/datasets/VP_Splitter_steptest.csv) *(120 h @ 15 s)* | Feed maximization, floating pressure vs. flooding ΔP, integrating drum level (Ramp CV), GC deadtime, valve saturation, and logarithmic purity nonlinearity |
-| **`VP_HeavyOilFractionator`** | Prett & Morari (1987) Heavy Oil Fractionator Benchmark | 3 MV × 2 DV × 7 CV (`Ts = 60s`) | [VP_HeavyOilFractionator_steptest.csv](virtual_plant/datasets/VP_HeavyOilFractionator_steptest.csv) *(160 h @ 30 s)* | 27–28 min deadtimes, high-RGA coupling, bottoms duty minimization, and live parametric gain-uncertainty dials (`Eps1..Eps3`) |
+| **`VP_PassBalancing`** | 6-Pass Fired Heater | 6 MV × 7 CV (`Ts = 10s`) | [VP_PassBalancing.amsp](model_studio/sample_projects/VP_PassBalancing.amsp) | Rapid 2-minute live pass equalization, Rank-1 zero-sum bias constraint, cyclic coking disturbances |
+| **`VP_Splitter`** | Nonlinear 31-Stage C3/C4 Splitter (tray-by-tray VLE + Francis weir hydraulics) | 5 MV (`FC_FEED_SP` MV/DV-switchable) × 1 DV (`TI_FEED_PV`) × 9 CV (`Ts = 20s`) | [VP_Splitter.amsp](model_studio/sample_projects/VP_Splitter.amsp) · [VP_Splitter_steptest.csv](virtual_plant/datasets/VP_Splitter_steptest.csv) *(120 h @ 15 s)* | Feed maximization, floating pressure vs. flooding ΔP, integrating drum level (Ramp CV), GC deadtime, valve saturation, and logarithmic purity nonlinearity |
+| **`VP_HeavyOilFractionator`** | Prett & Morari (1987) Heavy Oil Fractionator Benchmark | 3 MV × 2 DV × 7 CV (`Ts = 60s`) | [VP_HeavyOilFractionator.amsp](model_studio/sample_projects/VP_HeavyOilFractionator.amsp) · [VP_HeavyOilFractionator_steptest.csv](virtual_plant/datasets/VP_HeavyOilFractionator_steptest.csv) *(160 h @ 30 s)* | 27–28 min deadtimes, high-RGA coupling, bottoms duty minimization, and live parametric gain-uncertainty dials (`Eps1..Eps3`) |
 | **`[generic_plant]`** | Any Local `step_response` JSON | Any | Custom | Point `virtual_plant/config/settings.toml` at any private local `model.json` to simulate it live over OPC UA |
 
 ---
