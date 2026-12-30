@@ -32,7 +32,7 @@ Focused roadmap for the real-time WebSocket HMI (`hmi/` Rust Axum backend + Reac
 ### 1.2 Native Windows Service & Linux `systemd` Auto-Start
 - [ ] **Executable-Relative / `--data-dir` Path Resolution**: Resolve `config/`, `pki/`, `frontend/dist/`, and `logs/` relative to `--data-dir` (defaulting to the executable's directory instead of `cwd`, since Windows SCM launches services from `C:\Windows\System32`).
 - [ ] **Native Windows Service Mode (`windows-service` crate, `#[cfg(windows)]`)**: Add `--service` flag to `authrity-hmi.exe` so it runs natively under Windows Service Control Manager (`services.msc`, Automatic Delayed Start, Recovery = Restart on failure, zero unsigned third-party wrappers) with a PowerShell installer (`deploy/windows/install-services.ps1`).
-- [ ] **Linux `systemd` Unit (`deploy/systemd/authrity-hmi.service`)**: Companion unit file (`Restart=on-failure`, `After=network-online.target questdb.service`) for Proxmox/Linux servers.
+- [x] **Linux `systemd` Unit (`deploy/systemd/authrity-hmi.service`)**: Companion unit file (`Restart=on-failure`, `After=network-online.target`) plus `authrity-update`, `install-linux.sh`, and `proxmox-create-lxc.sh` for Proxmox/Linux servers.
 - [x] **Persistent SQLite Session Store**: SQLite-backed `tower-sessions` store (`hmi_sessions` in `config/hmi.db`) with 7-day sliding inactivity window so active operator sessions survive Windows Updates / service restarts cleanly.
 - [ ] **Daily Rotating File Logs**: Write structured service logs to `<data-dir>/logs/hmi.log` (and Windows Event Log for fatal startup errors) since Windows Services have no stdout console.
 

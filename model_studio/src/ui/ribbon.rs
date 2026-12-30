@@ -324,7 +324,20 @@ impl ModelStudioApp {
                                 self.project_status = self.deploy_state.status_message.clone();
                             }
                             ui.separator();
-                            if ui.button("Open Model JSON...").clicked() {
+                            if ui
+                                .button("Import Snapshot (.json)...")
+                                .on_hover_text("Import a saved snapshot or model JSON as a new sibling controller in this .amsp workspace")
+                                .clicked()
+                            {
+                                self.deploy_state.trigger_import_offline_snapshot(&mut self.project);
+                                self.project.sync_all();
+                                self.project_status = self.deploy_state.status_message.clone();
+                            }
+                            if ui
+                                .button("Replace Active from JSON...")
+                                .on_hover_text("Overwrite the active controller's Master Model from a JSON file")
+                                .clicked()
+                            {
                                 self.deploy_state.trigger_open_json(&mut self.project.ctrl_mut().master);
                                 self.project.sync_all();
                                 self.project_status = self.deploy_state.status_message.clone();

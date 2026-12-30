@@ -244,7 +244,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           PRERELEASE_FLAG=""
-          if [[ "$TAG" == *-* || "$TAG" == v0.* ]]; then
+          if [[ "$TAG" == *-* ]]; then
             PRERELEASE_FLAG="--prerelease"
           fi
 

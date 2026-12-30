@@ -21,7 +21,76 @@ use egui_plot::{HLine, Line, LineStyle, Plot, PlotBounds, PlotPoints};
 pub struct CurveClipboard {
     pub source_label: String,
     pub base_curve: Vec<f64>,
+    pub dt_sec: f64,
+    pub is_integrating: bool,
     pub ops: Vec<CurveOpStep>,
+}
+
+/// Apply a `CurveClipboard` payload onto a target Master Model `(cv_i, in_j, is_dv)` cell,
+/// automatically time-resampling if the copied curve's `(dt_sec, len)` differs from the Master Model.
+/// Returns `false` if the target cell is locked or indices are out of bounds.
+pub fn paste_clipboard_into_master_cell(
+    ctrl: &mut StudioController,
+    cv_i: usize,
+    in_j: usize,
+    is_dv: bool,
+    cb: &CurveClipboard,
+) -> bool {
+    if cv_i >= ctrl.master.cvs.len() {
+        return false;
+    }
+    if is_dv {
+        if in_j >= ctrl.master.dvs.len() {
+            return false;
+        }
+    } else if in_j >= ctrl.master.mvs.len() {
+        return false;
+    }
+
+    if ctrl.master.kind == ModelKind::Parametric {
+        ctrl.master.materialize_fopdt_to_step_coefficients();
+        ctrl.master.kind = ModelKind::StepResponse;
+    }
+    ctrl.master.sync_dimensions();
+
+    let locked = if is_dv {
+        ctrl.master.dv_cell_meta[cv_i][in_j].locked
+    } else {
+        ctrl.master.mv_cell_meta[cv_i][in_j].locked
+    };
+    if locked {
+        return false;
+    }
+
+    let master_ts = ctrl.master.sample_time.max(0.1);
+    let master_p = ctrl.master.prediction_horizon.max(1);
+    let src_dt = if cb.dt_sec > 0.05 { cb.dt_sec } else { master_ts };
+    let is_ramp = cb.is_integrating || ctrl.master.cvs[cv_i].is_integrating;
+
+    let resampled_base =
+        if (src_dt - master_ts).abs() > 1e-6 || cb.base_curve.len() != master_p {
+            crate::model::resample_step_curve(&cb.base_curve, src_dt, master_ts, master_p, is_ramp)
+        } else {
+            cb.base_curve.clone()
+        };
+
+    if is_dv {
+        let m = &mut ctrl.master.dv_cell_meta[cv_i][in_j];
+        m.base_curve = resampled_base;
+        m.ops = cb.ops.clone();
+        if cv_i < ctrl.dv_provenance.len() && in_j < ctrl.dv_provenance[cv_i].len() {
+            ctrl.dv_provenance[cv_i][in_j] = format!("Pasted ({})", cb.source_label);
+        }
+    } else {
+        let m = &mut ctrl.master.mv_cell_meta[cv_i][in_j];
+        m.base_curve = resampled_base;
+        m.ops = cb.ops.clone();
+        if cv_i < ctrl.mv_provenance.len() && in_j < ctrl.mv_provenance[cv_i].len() {
+            ctrl.mv_provenance[cv_i][in_j] = format!("Pasted ({})", cb.source_label);
+        }
+    }
+    ctrl.master.recompute_cell_curve(cv_i, in_j, is_dv);
+    true
 }
 
 pub struct MatrixTabState {
@@ -805,7 +874,19 @@ pub fn show(
                                     pending_action = Some(CellAction::Copy(cv_i, r.idx, r.is_dv));
                                     ui.close();
                                 }
-                                if ui.add_enabled(has_clipboard, egui::Button::new("Paste Curve")).clicked() {
+                                let paste_lbl = if let Some(cb) = &state.clipboard {
+                                    format!("Paste Curve ({})", cb.source_label)
+                                } else {
+                                    "Paste Curve".to_string()
+                                };
+                                let paste_btn = ui
+                                    .add_enabled(has_clipboard && !is_locked, egui::Button::new(paste_lbl))
+                                    .on_disabled_hover_text(if is_locked {
+                                        "Unlock this curve before pasting"
+                                    } else {
+                                        "Right-click any Master or Case curve and choose 'Copy Curve' first"
+                                    });
+                                if paste_btn.clicked() {
                                     pending_action = Some(CellAction::Paste(cv_i, r.idx, r.is_dv));
                                     ui.close();
                                 }
@@ -1034,27 +1115,14 @@ pub fn show(
                 state.clipboard = Some(CurveClipboard {
                     source_label: format!("{} <- {}", ctrl.master.cvs[cv_i].name, in_name),
                     base_curve: meta.base_curve.clone(),
+                    dt_sec: ctrl.master.sample_time,
+                    is_integrating: ctrl.master.cvs[cv_i].is_integrating,
                     ops: meta.ops.clone(),
                 });
             }
             CellAction::Paste(cv_i, in_j, is_dv) => {
                 if let Some(cb) = state.clipboard.clone() {
-                    if ctrl.master.kind == ModelKind::Parametric {
-                        ctrl.master.materialize_fopdt_to_step_coefficients();
-                        ctrl.master.kind = ModelKind::StepResponse;
-                    }
-                    if is_dv {
-                        let m = &mut ctrl.master.dv_cell_meta[cv_i][in_j];
-                        m.base_curve = cb.base_curve;
-                        m.ops = cb.ops;
-                        ctrl.dv_provenance[cv_i][in_j] = format!("Pasted ({})", cb.source_label);
-                    } else {
-                        let m = &mut ctrl.master.mv_cell_meta[cv_i][in_j];
-                        m.base_curve = cb.base_curve;
-                        m.ops = cb.ops;
-                        ctrl.mv_provenance[cv_i][in_j] = format!("Pasted ({})", cb.source_label);
-                    }
-                    ctrl.master.recompute_cell_curve(cv_i, in_j, is_dv);
+                    paste_clipboard_into_master_cell(ctrl, cv_i, in_j, is_dv, &cb);
                 }
             }
             CellAction::ResetToBase(cv_i, in_j, is_dv) => {

@@ -1972,6 +1972,28 @@ impl StudioProject {
         idx
     }
 
+    /// Import an external `StudioModel` (e.g. a live controller or HMI-saved timestamped snapshot)
+    /// as a brand-new sibling `StudioController` in this workspace without overwriting the
+    /// active Master Model, Cases, Datasets, or CurveOp history.
+    /// Returns the index of the newly appended sibling controller.
+    pub fn import_controller_model(&mut self, mut model: StudioModel, label_hint: &str) -> usize {
+        let base = if !label_hint.trim().is_empty() {
+            label_hint.trim().to_string()
+        } else if !model.name.trim().is_empty() {
+            model.name.trim().to_string()
+        } else {
+            "Imported_Snapshot".to_string()
+        };
+        let unique_name = self.unique_controller_name(&base);
+        model.name = unique_name.clone();
+        let ds_count = self.datasets.len();
+        let mut ctrl = StudioController::new_blank(unique_name, ds_count);
+        ctrl.master = model;
+        ctrl.sync_dimensions(ds_count);
+        self.controllers.push(ctrl);
+        self.controllers.len() - 1
+    }
+
     /// Deep-clone an existing Controller (Master Model, Cases, Folders, Results & Provenance)
     /// into a new Controller in the same project, and make it active.
     pub fn duplicate_controller(&mut self, src_idx: usize) -> Option<usize> {

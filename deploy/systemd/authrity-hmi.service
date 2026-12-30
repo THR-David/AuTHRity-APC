@@ -1,0 +1,14 @@
+[Unit]
+Description=AuTHRity Web HMI
+After=network-online.target authrity-opcua.service authrity-controller-host.service
+Wants=authrity-opcua.service authrity-controller-host.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/authrity/hmi
+ExecStart=/opt/authrity/hmi/authrity-hmi
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

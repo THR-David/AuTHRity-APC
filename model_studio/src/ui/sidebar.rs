@@ -917,7 +917,7 @@ impl ModelStudioApp {
                         self.project_status = "Created new controller".to_string();
                     }
                     if let Some(ci) = ctrl_to_switch {
-                        self.switch_active_controller(ci);
+                        self.request_switch_active_controller(ui.ctx(), ci);
                     }
                     if let Some(ci) = ctrl_to_duplicate {
                         if let Some(new_ci) = self.project.duplicate_controller(ci) {

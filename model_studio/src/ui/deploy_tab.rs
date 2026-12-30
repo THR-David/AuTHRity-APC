@@ -9,11 +9,21 @@ use crate::bundle::build_release_bundle;
 use crate::model::{
     DeployCheckSeverity, IoCategory, IoDirection, IoRow, StudioModel,
 };
+use crate::project::StudioProject;
 use crate::theme::ThemeTokens;
 use authrity_apc_engine::config::UnifiedModel;
 use eframe::egui::{self, Color32, RichText, Stroke};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeployNavAction {
+    /// Stay on active Master Model, jump to Master Matrix, and open Reference Controller Diff against `idx`.
+    CompareWithController(usize),
+    /// Switch active controller in the workspace to the newly imported controller `idx`.
+    SwitchToController(usize),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeploySubTab {
@@ -79,6 +89,12 @@ enum DeployAsyncResult {
         controller_id: String,
         live_model: Option<Box<StudioModel>>,
     },
+    SnapshotImported {
+        ok: bool,
+        message: String,
+        label_hint: String,
+        model: Option<Box<StudioModel>>,
+    },
 }
 
 pub struct DeployTabState {
@@ -91,7 +107,9 @@ pub struct DeployTabState {
     pub status_is_error: bool,
     pub preview_mode: PreviewKind,
     pub remote_controllers: Vec<RemoteControllerSummary>,
+    pub selected_remote_version: HashMap<String, String>,
     pub live_diff_target: Option<(String, StudioModel)>,
+    pub last_imported_controller: Option<(usize, String)>,
     pending_http: Option<Receiver<DeployAsyncResult>>,
     pending_label: String,
 }
@@ -108,7 +126,9 @@ impl Default for DeployTabState {
             status_is_error: false,
             preview_mode: PreviewKind::Json,
             remote_controllers: Vec::new(),
+            selected_remote_version: HashMap::new(),
             live_diff_target: None,
+            last_imported_controller: None,
             pending_http: None,
             pending_label: String::new(),
         }
@@ -120,7 +140,7 @@ impl DeployTabState {
         self.pending_http.is_some()
     }
 
-    pub fn poll_background(&mut self, ctx: &egui::Context) {
+    pub fn poll_background(&mut self, ctx: &egui::Context, project: &mut StudioProject) {
         let mut auto_refresh = false;
         if let Some(rx) = &self.pending_http {
             match rx.try_recv() {
@@ -141,6 +161,21 @@ impl DeployTabState {
                             self.status_message = message;
                             self.status_is_error = !ok;
                             if ok {
+                                for rc in &list {
+                                    let entry = self
+                                        .selected_remote_version
+                                        .entry(rc.id.clone())
+                                        .or_default();
+                                    let still_valid =
+                                        !entry.is_empty() && rc.models.iter().any(|m| m == entry);
+                                    if !still_valid {
+                                        *entry = rc
+                                            .active_model
+                                            .clone()
+                                            .or_else(|| rc.models.first().cloned())
+                                            .unwrap_or_default();
+                                    }
+                                }
                                 self.remote_controllers = list;
                             }
                         }
@@ -154,6 +189,25 @@ impl DeployTabState {
                             self.status_is_error = !ok;
                             if let Some(m) = live_model {
                                 self.live_diff_target = Some((controller_id, *m));
+                            }
+                        }
+                        DeployAsyncResult::SnapshotImported {
+                            ok,
+                            message,
+                            label_hint,
+                            model,
+                        } => {
+                            self.status_is_error = !ok;
+                            if let Some(m) = model {
+                                let new_idx = project.import_controller_model(*m, &label_hint);
+                                let imported_name = project.controllers[new_idx].master.name.clone();
+                                self.last_imported_controller = Some((new_idx, imported_name.clone()));
+                                self.status_message = format!(
+                                    "{} -> Imported as sibling controller '{}'.",
+                                    message, imported_name
+                                );
+                            } else {
+                                self.status_message = message;
                             }
                         }
                     }
@@ -182,6 +236,39 @@ impl DeployTabState {
                 }
                 res
             });
+        }
+    }
+
+    /// Import an offline `.json` model/snapshot file from disk as a brand-new sibling controller
+    /// inside `project`, preserving the active Master Model, Cases, Datasets, and CurveOp history.
+    pub fn trigger_import_offline_snapshot(&mut self, project: &mut StudioProject) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("AuTHRity Model / Snapshot JSON", &["json"])
+            .pick_file()
+        {
+            match UnifiedModel::load(path.to_string_lossy().as_ref()) {
+                Ok(u) => {
+                    let stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&u.metadata.name)
+                        .to_string();
+                    let studio_model = StudioModel::from_unified_model(u);
+                    let new_idx = project.import_controller_model(studio_model, &stem);
+                    let imported_name = project.controllers[new_idx].master.name.clone();
+                    self.last_imported_controller = Some((new_idx, imported_name.clone()));
+                    self.status_message = format!(
+                        "Imported offline snapshot '{}' as sibling controller '{}' (active Master untouched).",
+                        path.display(),
+                        imported_name
+                    );
+                    self.status_is_error = false;
+                }
+                Err(e) => {
+                    self.status_message = format!("Error importing snapshot JSON: {}", e);
+                    self.status_is_error = true;
+                }
+            }
         }
     }
 
@@ -291,15 +378,18 @@ impl DeployTabState {
 
 pub fn show(
     ui: &mut egui::Ui,
-    model: &mut StudioModel,
+    project: &mut StudioProject,
     state: &mut DeployTabState,
     tokens: &ThemeTokens,
-) {
-    state.poll_background(ui.ctx());
+) -> Option<DeployNavAction> {
+    state.poll_background(ui.ctx(), project);
 
     match state.sub_tab {
-        DeploySubTab::IoAndSystemTags => show_io_and_system_tags(ui, model, state, tokens),
-        DeploySubTab::DeployAndExport => show_deploy_and_export(ui, model, state, tokens),
+        DeploySubTab::IoAndSystemTags => {
+            show_io_and_system_tags(ui, &mut project.ctrl_mut().master, state, tokens);
+            None
+        }
+        DeploySubTab::DeployAndExport => show_deploy_and_export(ui, project, state, tokens),
     }
 }
 
@@ -723,11 +813,12 @@ fn show_io_and_system_tags(
 
 fn show_deploy_and_export(
     ui: &mut egui::Ui,
-    model: &mut StudioModel,
+    project: &mut StudioProject,
     state: &mut DeployTabState,
     tokens: &ThemeTokens,
-) {
-    let checks = model.pre_deploy_checks();
+) -> Option<DeployNavAction> {
+    let mut nav_action: Option<DeployNavAction> = None;
+    let checks = project.ctrl().master.pre_deploy_checks();
     let err_count = checks
         .iter()
         .filter(|c| c.severity == DeployCheckSeverity::Error)
@@ -883,8 +974,8 @@ fn show_deploy_and_export(
                         "Deployment request already in progress."
                     });
                     if deploy_btn.clicked() {
-                        let json_res = model.to_json_pretty();
-                        let clean = model.clean_name();
+                        let json_res = project.ctrl().master.to_json_pretty();
+                        let clean = project.ctrl().master.clean_name();
                         let sup = state.supervisor_url.clone();
                         let key = state.supervisor_api_key.clone();
                         state.spawn_http("Deploying model & syncing OPC UA", move || {
@@ -899,7 +990,17 @@ fn show_deploy_and_export(
                         )
                         .clicked()
                     {
-                        state.trigger_save_release_bundle(model);
+                        state.trigger_save_release_bundle(&project.ctrl().master);
+                    }
+
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Import Snapshot (.json)..."))
+                        .on_hover_text(
+                            "Import an offline model or HMI-saved snapshot .json as a new sibling controller in this .amsp workspace (preserves active Master, Cases, and Datasets)",
+                        )
+                        .clicked()
+                    {
+                        state.trigger_import_offline_snapshot(project);
                     }
                 });
 
@@ -915,6 +1016,60 @@ fn show_deploy_and_export(
                         .color(status_color),
                 );
 
+                // --- Immediate Post-Import Action Banner (Compare in Ref Diff or Switch) ---
+                let mut dismiss_import_banner = false;
+                if let Some((imp_idx, imp_name)) = state.last_imported_controller.clone() {
+                    if imp_idx < project.controllers.len() {
+                        ui.add_space(6.0);
+                        let fill = Color32::from_rgba_unmultiplied(
+                            tokens.teal.r(),
+                            tokens.teal.g(),
+                            tokens.teal.b(),
+                            24,
+                        );
+                        egui::Frame::new()
+                            .fill(fill)
+                            .stroke(Stroke::new(1.0_f32, tokens.teal))
+                            .corner_radius(4.0)
+                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Imported sibling controller '{}' — ready for side-by-side comparison:",
+                                            imp_name
+                                        ))
+                                        .size(11.5)
+                                        .strong()
+                                        .color(tokens.teal),
+                                    );
+                                    if tokens
+                                        .accent_button(ui, "Compare in Master Matrix (Ref Diff)", tokens.teal)
+                                        .on_hover_text("Open Master Matrix with this imported snapshot overlaid as Reference Controller + Tuning Diff drawer")
+                                        .clicked()
+                                    {
+                                        nav_action = Some(DeployNavAction::CompareWithController(imp_idx));
+                                    }
+                                    if ui
+                                        .button("Switch to Imported")
+                                        .on_hover_text("Make the imported snapshot controller active in the workspace")
+                                        .clicked()
+                                    {
+                                        nav_action = Some(DeployNavAction::SwitchToController(imp_idx));
+                                    }
+                                    if ui.small_button("Dismiss").clicked() {
+                                        dismiss_import_banner = true;
+                                    }
+                                });
+                            });
+                    } else {
+                        dismiss_import_banner = true;
+                    }
+                }
+                if dismiss_import_banner {
+                    state.last_imported_controller = None;
+                }
+
                 // --- Live Controllers on Controller Host ---
                 if !state.remote_controllers.is_empty() {
                     ui.add_space(8.0);
@@ -923,7 +1078,7 @@ fn show_deploy_and_export(
                     tokens.section_micro_label(
                         ui,
                         &format!(
-                            "Controllers on Host ({})",
+                            "Controllers & Snapshots on Host ({})",
                             state.remote_controllers.len()
                         ),
                         tokens.teal,
@@ -931,18 +1086,19 @@ fn show_deploy_and_export(
                     ui.add_space(4.0);
 
                     let mut diff_req: Option<String> = None;
+                    let mut import_req: Option<(String, Option<String>)> = None;
                     let mut start_req: Option<(String, String)> = None;
                     let mut stop_req: Option<String> = None;
-                    let active_clean = model.clean_name();
+                    let active_clean = project.ctrl().master.clean_name();
 
                     egui::Grid::new("remote_controllers_grid")
                         .striped(true)
-                        .spacing([14.0, 4.0])
+                        .spacing([12.0, 4.0])
                         .show(ui, |ui| {
                             for hdr in [
                                 "Controller",
                                 "State",
-                                "Active / Latest Model",
+                                "Active / Snapshot Version",
                                 "Versions",
                                 "Actions",
                             ] {
@@ -987,17 +1143,52 @@ fn show_deploy_and_export(
                                     }
                                 }
 
-                                let shown_model = rc
-                                    .active_model
-                                    .as_deref()
-                                    .or_else(|| rc.models.first().map(|s| s.as_str()))
-                                    .unwrap_or("—");
-                                ui.label(
-                                    RichText::new(shown_model)
-                                        .size(11.0)
-                                        .monospace()
-                                        .color(tokens.text_secondary),
-                                );
+                                let selected_ver = state
+                                    .selected_remote_version
+                                    .entry(rc.id.clone())
+                                    .or_insert_with(|| {
+                                        rc.active_model
+                                            .clone()
+                                            .or_else(|| rc.models.first().cloned())
+                                            .unwrap_or_default()
+                                    });
+                                if rc.models.is_empty() {
+                                    ui.label(
+                                        RichText::new("—")
+                                            .size(11.0)
+                                            .monospace()
+                                            .color(tokens.text_muted),
+                                    );
+                                } else {
+                                    let active_fname = rc.active_model.as_deref();
+                                    let format_ver = |fname: &str| -> String {
+                                        if active_fname == Some(fname) {
+                                            format!("{} (active)", fname)
+                                        } else {
+                                            fname.to_string()
+                                        }
+                                    };
+                                    egui::ComboBox::from_id_salt(("remote_ver_combo", &rc.id))
+                                        .width(230.0)
+                                        .selected_text(
+                                            RichText::new(format_ver(selected_ver))
+                                                .size(11.0)
+                                                .monospace(),
+                                        )
+                                        .show_ui(ui, |ui| {
+                                            for m in &rc.models {
+                                                ui.selectable_value(
+                                                    selected_ver,
+                                                    m.clone(),
+                                                    RichText::new(format_ver(m))
+                                                        .size(11.0)
+                                                        .monospace(),
+                                                );
+                                            }
+                                        });
+                                }
+                                let chosen_ver = selected_ver.clone();
+
                                 ui.label(
                                     RichText::new(rc.models.len().to_string())
                                         .size(11.0)
@@ -1005,6 +1196,20 @@ fn show_deploy_and_export(
                                 );
 
                                 ui.horizontal(|ui| {
+                                    if ui
+                                        .add_enabled(!busy, egui::Button::new("Import Snapshot").small())
+                                        .on_hover_text(
+                                            "Pull the selected live/snapshot JSON from Controller Host and add it as a new sibling controller in this .amsp workspace",
+                                        )
+                                        .clicked()
+                                    {
+                                        let fname = if chosen_ver.is_empty() {
+                                            None
+                                        } else {
+                                            Some(chosen_ver.clone())
+                                        };
+                                        import_req = Some((rc.id.clone(), fname));
+                                    }
                                     if ui
                                         .add_enabled(!busy, egui::Button::new("Diff vs. Live").small())
                                         .on_hover_text("Fetch live/latest model JSON and diff against current Master Model")
@@ -1019,13 +1224,13 @@ fn show_deploy_and_export(
                                         {
                                             stop_req = Some(rc.id.clone());
                                         }
-                                    } else if let Some(latest) = rc.models.first() {
+                                    } else if !chosen_ver.is_empty() {
                                         if ui
-                                            .add_enabled(!busy, egui::Button::new("Start Latest").small())
-                                            .on_hover_text(format!("Start controller with {}", latest))
+                                            .add_enabled(!busy, egui::Button::new("Start").small())
+                                            .on_hover_text(format!("Start controller with {}", chosen_ver))
                                             .clicked()
                                         {
-                                            start_req = Some((rc.id.clone(), latest.clone()));
+                                            start_req = Some((rc.id.clone(), chosen_ver));
                                         }
                                     }
                                 });
@@ -1033,7 +1238,17 @@ fn show_deploy_and_export(
                             }
                         });
 
-                    if let Some(cid) = diff_req {
+                    if let Some((cid, fname)) = import_req {
+                        let sup = state.supervisor_url.clone();
+                        let key = state.supervisor_api_key.clone();
+                        let lbl = match &fname {
+                            Some(f) => format!("Importing '{}/{}'", cid, f),
+                            None => format!("Importing live '{}'", cid),
+                        };
+                        state.spawn_http(&lbl, move || {
+                            fetch_remote_snapshot_for_import(&sup, &key, &cid, fname.as_deref())
+                        });
+                    } else if let Some(cid) = diff_req {
                         let sup = state.supervisor_url.clone();
                         let key = state.supervisor_api_key.clone();
                         state.spawn_http(&format!("Fetching live model '{}'", cid), move || {
@@ -1057,9 +1272,10 @@ fn show_deploy_and_export(
 
             // --- 3. Pre-Deploy Diff vs. Live Controller (when fetched) ---
             let mut clear_diff = false;
+            let mut import_live_diff = false;
             if let Some((live_id, live_model)) = &state.live_diff_target {
                 ui.add_space(8.0);
-                let diff = model.diff_against(live_model);
+                let diff = project.ctrl().master.diff_against(live_model);
                 let total = diff.total_changes();
                 tokens.card_block(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -1077,6 +1293,13 @@ fn show_deploy_and_export(
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("Close Diff").clicked() {
                                 clear_diff = true;
+                            }
+                            if ui
+                                .small_button("Import Live as Sibling Controller")
+                                .on_hover_text("Add this fetched live model as a new sibling controller in the .amsp workspace")
+                                .clicked()
+                            {
+                                import_live_diff = true;
                             }
                         });
                     });
@@ -1152,6 +1375,19 @@ fn show_deploy_and_export(
                     }
                 });
             }
+            if import_live_diff {
+                if let Some((live_id, live_model)) = state.live_diff_target.clone() {
+                    let hint = format!("{}_Live", live_id);
+                    let new_idx = project.import_controller_model(live_model, &hint);
+                    let imported_name = project.controllers[new_idx].master.name.clone();
+                    state.last_imported_controller = Some((new_idx, imported_name.clone()));
+                    state.status_message = format!(
+                        "Imported live '{}' as sibling controller '{}' (active Master untouched).",
+                        live_id, imported_name
+                    );
+                    state.status_is_error = false;
+                }
+            }
             if clear_diff {
                 state.live_diff_target = None;
             }
@@ -1160,12 +1396,13 @@ fn show_deploy_and_export(
 
             // --- 4. Live Artifact Preview Card (Model JSON | DCS IO CSV | Release Manifest) ---
             tokens.card_block(ui, |ui| {
+                let active_model = &project.ctrl().master;
                 let preview_text = match state.preview_mode {
-                    PreviewKind::Json => model
+                    PreviewKind::Json => active_model
                         .to_json_pretty()
                         .unwrap_or_else(|e| format!("Error: {}", e)),
-                    PreviewKind::Csv => model.to_dcs_io_csv(),
-                    PreviewKind::Manifest => build_release_bundle(model)
+                    PreviewKind::Csv => active_model.to_dcs_io_csv(),
+                    PreviewKind::Manifest => build_release_bundle(active_model)
                         .map(|(m, _)| m)
                         .unwrap_or_else(|e| format!("Error: {}", e)),
                 };
@@ -1218,6 +1455,104 @@ fn show_deploy_and_export(
                     });
             });
         });
+
+    nav_action
+}
+
+fn fetch_remote_snapshot_for_import(
+    base_url: &str,
+    api_key: &str,
+    controller_id: &str,
+    filename: Option<&str>,
+) -> DeployAsyncResult {
+    let client = match build_http_client(8) {
+        Ok(c) => c,
+        Err(e) => {
+            return DeployAsyncResult::SnapshotImported {
+                ok: false,
+                message: e,
+                label_hint: controller_id.to_string(),
+                model: None,
+            }
+        }
+    };
+
+    let (url, label_hint, display_src) = match filename.filter(|f| !f.trim().is_empty()) {
+        Some(fname) => {
+            let stem = std::path::Path::new(fname)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(controller_id)
+                .to_string();
+            (
+                format!(
+                    "{}/api/controllers/{}/models/{}",
+                    base_url.trim_end_matches('/'),
+                    controller_id,
+                    fname
+                ),
+                stem,
+                format!("{}/{}", controller_id, fname),
+            )
+        }
+        None => (
+            format!(
+                "{}/api/controllers/{}/config",
+                base_url.trim_end_matches('/'),
+                controller_id
+            ),
+            format!("{}_Live", controller_id),
+            format!("{} (live)", controller_id),
+        ),
+    };
+
+    let mut req = client.get(&url);
+    if !api_key.trim().is_empty() {
+        req = req.header("x-api-key", api_key.trim());
+    }
+    match req.send() {
+        Ok(resp) => {
+            let code = resp.status();
+            let text = resp.text().unwrap_or_default();
+            if code.is_success() {
+                match serde_json::from_str::<UnifiedModel>(&text) {
+                    Ok(u) => DeployAsyncResult::SnapshotImported {
+                        ok: true,
+                        message: format!("Fetched snapshot '{}'", display_src),
+                        label_hint,
+                        model: Some(Box::new(StudioModel::from_unified_model(u))),
+                    },
+                    Err(e) => DeployAsyncResult::SnapshotImported {
+                        ok: false,
+                        message: format!(
+                            "Snapshot '{}' uses incompatible/legacy schema ({}).",
+                            display_src, e
+                        ),
+                        label_hint,
+                        model: None,
+                    },
+                }
+            } else {
+                DeployAsyncResult::SnapshotImported {
+                    ok: false,
+                    message: format!(
+                        "Failed to fetch snapshot '{}' (HTTP {}): {}",
+                        display_src,
+                        code.as_u16(),
+                        text
+                    ),
+                    label_hint,
+                    model: None,
+                }
+            }
+        }
+        Err(e) => DeployAsyncResult::SnapshotImported {
+            ok: false,
+            message: format!("Failed to reach {}: {}", url, e),
+            label_hint,
+            model: None,
+        },
+    }
 }
 
 fn build_http_client(secs: u64) -> Result<reqwest::blocking::Client, String> {

@@ -1,0 +1,14 @@
+[Unit]
+Description=AuTHRity Virtual Plant Simulator
+After=network-online.target authrity-opcua.service
+Wants=authrity-opcua.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/authrity/virtual_plant
+ExecStart=/opt/authrity/virtual_plant/authrity-virtual-plant
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

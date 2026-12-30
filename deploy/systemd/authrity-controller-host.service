@@ -1,0 +1,15 @@
+[Unit]
+Description=AuTHRity Controller Host Supervisor
+After=network-online.target authrity-opcua.service
+Wants=authrity-opcua.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/authrity/controller_host
+ExecStart=/opt/authrity/controller_host/controller_host
+KillMode=control-group
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

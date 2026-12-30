@@ -186,6 +186,7 @@ pub fn show(
     ui: &mut egui::Ui,
     project: &mut StudioProject,
     state: &mut CasesTabState,
+    curve_clipboard: &mut Option<crate::ui::matrix::CurveClipboard>,
     tokens: &ThemeTokens,
 ) {
     if project.ctrl_mut().cases.is_empty() {
@@ -215,6 +216,7 @@ pub fn show(
             project,
             case_idx,
             state,
+            curve_clipboard,
             tokens,
             trigger_run,
             promote_all,
@@ -354,7 +356,15 @@ pub fn show(
         }
         CaseSubTab::Models => {
             let mut run_from_empty = false;
-            show_models_subtab(ui, project, case_idx, state, tokens, &mut run_from_empty);
+            show_models_subtab(
+                ui,
+                project,
+                case_idx,
+                state,
+                curve_clipboard,
+                tokens,
+                &mut run_from_empty,
+            );
             if run_from_empty && !state.is_running() {
                 start_case_identification_bg(project, case_idx, state, ui.ctx().clone());
             }
@@ -1194,6 +1204,7 @@ fn show_models_subtab(
     project: &mut StudioProject,
     case_idx: usize,
     state: &mut CasesTabState,
+    curve_clipboard: &mut Option<crate::ui::matrix::CurveClipboard>,
     tokens: &ThemeTokens,
     run_requested: &mut bool,
 ) {
@@ -1225,6 +1236,7 @@ fn show_models_subtab(
     let mut promote_col_cv: Option<usize> = None;
     let mut sync_master_ttss: Option<f64> = None;
     let mut single_cell_promote: Option<(usize, String, Option<bool>)> = None;
+    let mut copy_cell_req: Option<(usize, String)> = None;
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         tokens.card_block(ui, |ui| {
@@ -1533,7 +1545,7 @@ fn show_models_subtab(
             tokens.section_micro_label(
                 ui,
                 &format!(
-                    "Overlaid Step-Response Matrix (Inputs × Outputs) — Highlighted: {}  (Thick Solid = Selected · Dashed = Unconstrained · Dotted = Master)",
+                    "Overlaid Step-Response Matrix (Inputs × Outputs) — Highlighted: {}  (Thick Solid = Selected · Dashed = Unconstrained · Dotted = Master · Right-click cell -> Copy Curve)",
                     focused_cand_lbl
                 ),
                 tokens.accent_master,
@@ -1745,7 +1757,7 @@ fn show_models_subtab(
                                                 plot = plot.legend(Legend::default());
                                             }
 
-                                            plot.show(ui, |plot_ui| {
+                                            let plot_resp = plot.show(ui, |plot_ui| {
                                                 plot_ui.hline(
                                                     HLine::new("", 0.0)
                                                         .color(tokens.border_strong.gamma_multiply(0.6))
@@ -1813,6 +1825,46 @@ fn show_models_subtab(
                                                         [global_t_max, shared_y_lim],
                                                     ));
                                                 }
+                                            }).response;
+
+                                            plot_resp.context_menu(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!("{} <- {}", b.cv_name, in_name))
+                                                        .small()
+                                                        .strong()
+                                                        .color(tokens.accent_cases),
+                                                );
+                                                ui.label(
+                                                    RichText::new(format!("Active: {}", sel_cand.label))
+                                                        .size(10.5)
+                                                        .color(tokens.text_muted),
+                                                );
+                                                ui.separator();
+                                                if ui
+                                                    .button("Copy Curve (for Master Paste)")
+                                                    .on_hover_text("Copy this step curve to clipboard — right-click any Master Model cell -> Paste Curve")
+                                                    .clicked()
+                                                {
+                                                    copy_cell_req = Some((cv_slot, in_name.clone()));
+                                                    ui.close();
+                                                }
+                                                ui.separator();
+                                                if in_master_mv || in_master_dv {
+                                                    let lbl = if in_master_dv { "Promote to Master (DV)" } else { "Promote to Master (MV)" };
+                                                    if ui.button(lbl).clicked() {
+                                                        single_cell_promote = Some((cv_slot, in_name.clone(), None));
+                                                        ui.close();
+                                                    }
+                                                } else {
+                                                    if ui.button("Promote -> Master MV").clicked() {
+                                                        single_cell_promote = Some((cv_slot, in_name.clone(), Some(false)));
+                                                        ui.close();
+                                                    }
+                                                    if ui.button("Promote -> Master DV").clicked() {
+                                                        single_cell_promote = Some((cv_slot, in_name.clone(), Some(true)));
+                                                        ui.close();
+                                                    }
+                                                }
                                             });
                                         });
                                     });
@@ -1860,6 +1912,29 @@ fn show_models_subtab(
                 cand.curves.len(),
                 cand.label
             );
+        }
+    }
+
+    if let Some((cv_slot, in_name)) = copy_cell_req {
+        let master_ts = project.ctrl().master.sample_time.max(0.1);
+        let case_name = project.ctrl().cases[case_idx].name.clone();
+        let bank = project.ctrl().cases[case_idx].results[cv_slot].clone();
+        if let Some(cand) = bank.candidates.get(bank.selected_candidate) {
+            if let Some(curve) = cand.curves.iter().find(|c| c.input_name == in_name) {
+                let dt_sec = if cand.dt_sec > 0.05 { cand.dt_sec } else { master_ts };
+                let src_lbl = format!("{}: {} <- {} [{}]", case_name, bank.cv_name, curve.input_name, cand.label);
+                *curve_clipboard = Some(crate::ui::matrix::CurveClipboard {
+                    source_label: src_lbl.clone(),
+                    base_curve: curve.step_curve.clone(),
+                    dt_sec,
+                    is_integrating: curve.is_integrating,
+                    ops: Vec::new(),
+                });
+                project.ctrl_mut().cases[case_idx].last_status = format!(
+                    "Copied curve '{}' — right-click any Master Model cell -> Paste Curve.",
+                    src_lbl
+                );
+            }
         }
     }
 

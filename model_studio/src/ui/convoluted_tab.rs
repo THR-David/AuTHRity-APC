@@ -45,6 +45,7 @@ pub fn show(
     project: &mut StudioProject,
     case_idx: usize,
     state: &mut CasesTabState,
+    curve_clipboard: &mut Option<crate::ui::matrix::CurveClipboard>,
     tokens: &ThemeTokens,
     trigger_run: bool,
     promote_all: bool,
@@ -191,7 +192,7 @@ pub fn show(
             }
         }
         _ => {
-            show_synthesis_subtab(ui, project, case_idx, state, tokens, &mut run_now);
+            show_synthesis_subtab(ui, project, case_idx, state, curve_clipboard, tokens, &mut run_now);
         }
     }
 
@@ -245,6 +246,7 @@ fn show_synthesis_subtab(
     project: &mut StudioProject,
     case_idx: usize,
     state: &mut CasesTabState,
+    curve_clipboard: &mut Option<crate::ui::matrix::CurveClipboard>,
     tokens: &ThemeTokens,
     run_now: &mut bool,
 ) {
@@ -286,6 +288,7 @@ fn show_synthesis_subtab(
 
     let mut promote_col_cv: Option<usize> = None;
     let mut single_cell_promote: Option<(usize, String, Option<bool>)> = None;
+    let mut copy_cell_req: Option<(usize, String)> = None;
 
     egui::ScrollArea::vertical()
         .id_salt(("conv_main_scroll", case_idx))
@@ -734,7 +737,11 @@ fn show_synthesis_subtab(
 
             tokens.card_block(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    tokens.section_micro_label(ui, "Synthesized Step-Response Matrix", tokens.teal);
+                    tokens.section_micro_label(
+                        ui,
+                        "Synthesized Step-Response Matrix (Right-click cell -> Copy Curve)",
+                        tokens.teal,
+                    );
                     ui.separator();
                     ui.checkbox(&mut state.show_master_overlay, "Master Overlay")
                         .on_hover_text("Overlay existing Master Model curve (dotted gray) for direct comparison");
@@ -980,7 +987,7 @@ fn show_synthesis_subtab(
                                                     plot = plot.legend(Legend::default());
                                                 }
 
-                                                plot.show(ui, |plot_ui| {
+                                                let plot_resp = plot.show(ui, |plot_ui| {
                                                     plot_ui.hline(
                                                         HLine::new("", 0.0)
                                                             .color(tokens.border_strong.gamma_multiply(0.6))
@@ -1064,6 +1071,40 @@ fn show_synthesis_subtab(
                                                             [global_t_max, shared_y_lim],
                                                         ));
                                                     }
+                                                }).response;
+
+                                                plot_resp.context_menu(|ui| {
+                                                    ui.label(
+                                                        RichText::new(format!("{} <- {}", bank.cv_name, in_name))
+                                                            .small()
+                                                            .strong()
+                                                            .color(tokens.teal),
+                                                    );
+                                                    ui.separator();
+                                                    if ui
+                                                        .button("Copy Curve (for Master Paste)")
+                                                        .on_hover_text("Copy this synthesized curve — right-click any Master Model cell -> Paste Curve")
+                                                        .clicked()
+                                                    {
+                                                        copy_cell_req = Some((cv_slot, in_name.clone()));
+                                                        ui.close();
+                                                    }
+                                                    ui.separator();
+                                                    if existing_role.is_some() {
+                                                        if ui.button("Promote to Master").clicked() {
+                                                            single_cell_promote = Some((cv_slot, in_name.clone(), None));
+                                                            ui.close();
+                                                        }
+                                                    } else {
+                                                        if ui.button("Promote -> Master MV").clicked() {
+                                                            single_cell_promote = Some((cv_slot, in_name.clone(), Some(false)));
+                                                            ui.close();
+                                                        }
+                                                        if ui.button("Promote -> Master DV").clicked() {
+                                                            single_cell_promote = Some((cv_slot, in_name.clone(), Some(true)));
+                                                            ui.close();
+                                                        }
+                                                    }
                                                 });
                                             });
                                         });
@@ -1098,6 +1139,29 @@ fn show_synthesis_subtab(
                 "Promoted {} ({} curves) from Convoluted Case '{}' -> Master Model.",
                 bank.cv_name, promoted, case_name
             );
+        }
+    }
+
+    if let Some((cv_slot, in_name)) = copy_cell_req {
+        let master_ts = project.ctrl().master.sample_time.max(0.1);
+        let case_name = project.ctrl().cases[case_idx].name.clone();
+        let bank = project.ctrl().cases[case_idx].results[cv_slot].clone();
+        if let Some(cand) = bank.candidates.get(bank.selected_candidate) {
+            if let Some(curve) = cand.curves.iter().find(|c| c.input_name == in_name) {
+                let dt_sec = if cand.dt_sec > 0.05 { cand.dt_sec } else { master_ts };
+                let src_lbl = format!("{}: {} <- {} [Conv]", case_name, bank.cv_name, curve.input_name);
+                *curve_clipboard = Some(crate::ui::matrix::CurveClipboard {
+                    source_label: src_lbl.clone(),
+                    base_curve: curve.step_curve.clone(),
+                    dt_sec,
+                    is_integrating: curve.is_integrating,
+                    ops: Vec::new(),
+                });
+                project.ctrl_mut().cases[case_idx].last_status = format!(
+                    "Copied synthesized curve '{}' — right-click any Master Model cell -> Paste Curve.",
+                    src_lbl
+                );
+            }
         }
     }
 

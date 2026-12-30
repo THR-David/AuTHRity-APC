@@ -138,6 +138,7 @@ pub(crate) struct ModelStudioApp {
     pub(crate) rename_target: Option<RenameTarget>,
     pub(crate) rename_buf: String,
     pub(crate) rename_focus_next: bool,
+    pub(crate) pending_controller_switch: Option<usize>,
 }
 
 impl Default for ModelStudioApp {
@@ -180,6 +181,7 @@ impl Default for ModelStudioApp {
             rename_target: None,
             rename_buf: String::new(),
             rename_focus_next: false,
+            pending_controller_switch: None,
         }
     }
 }
@@ -420,6 +422,19 @@ impl ModelStudioApp {
         self.active_view = ActiveView::CaseWorkbench;
         self.sidebar_section = SidebarSection::Controller;
         self.project_status = format!("Created Convoluted Case '{}'", name);
+    }
+
+    /// Queue a controller switch for right after the CentralPanel finishes this frame.
+    /// Surrendering focus lets any active numeric/text input on the *current* controller
+    /// see `lost_focus()` and commit to the right controller before switching.
+    pub(crate) fn request_switch_active_controller(&mut self, ctx: &egui::Context, idx: usize) {
+        if idx >= self.project.controllers.len() || self.project.active_controller == idx {
+            return;
+        }
+        if let Some(focused) = ctx.memory(|m| m.focused()) {
+            ctx.memory_mut(|m| m.surrender_focus(focused));
+        }
+        self.pending_controller_switch = Some(idx);
     }
 
     pub(crate) fn switch_active_controller(&mut self, idx: usize) {
@@ -1118,6 +1133,7 @@ impl eframe::App for ModelStudioApp {
         // =====================================================================
         // 5. MAIN VIEWPORT CANVAS
         // =====================================================================
+        let ctrl_scope = self.project.active_controller_idx();
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
@@ -1132,28 +1148,77 @@ impl eframe::App for ModelStudioApp {
                     ui::datasets_tab::show(ui, &mut self.project, &mut self.datasets_state, &tokens);
                 }
                 ActiveView::MasterVariables => {
-                    ui::variables::show(ui, self.project.ctrl_mut(), &tokens);
+                    ui.push_id(("ctrl_scope", ctrl_scope), |ui| {
+                        ui::variables::show(ui, self.project.ctrl_mut(), &tokens);
+                    });
                     self.project.sync_all();
                 }
                 ActiveView::MasterMatrix => {
-                    ui::matrix::show(ui, &mut self.project, &mut self.matrix_state, &tokens);
+                    ui.push_id(("ctrl_scope", ctrl_scope), |ui| {
+                        ui::matrix::show(ui, &mut self.project, &mut self.matrix_state, &tokens);
+                    });
                 }
                 ActiveView::CaseWorkbench => {
-                    ui::cases_tab::show(ui, &mut self.project, &mut self.cases_state, &tokens);
+                    ui.push_id(("ctrl_scope", ctrl_scope), |ui| {
+                        ui::cases_tab::show(
+                            ui,
+                            &mut self.project,
+                            &mut self.cases_state,
+                            &mut self.matrix_state.clipboard,
+                            &tokens,
+                        );
+                    });
                 }
                 ActiveView::Optimization => {
-                    ui::opt_tab::show(ui, self.project.ctrl_mut(), &mut self.opt_state, &tokens);
+                    ui.push_id(("ctrl_scope", ctrl_scope), |ui| {
+                        ui::opt_tab::show(ui, self.project.ctrl_mut(), &mut self.opt_state, &tokens);
+                    });
                     self.project.sync_all();
                 }
                 ActiveView::Simulator => {
-                    ui::sim_tab::show(ui, self.project.ctrl_mut(), &mut self.sim_state, &tokens);
+                    ui.push_id(("ctrl_scope", ctrl_scope), |ui| {
+                        ui::sim_tab::show(ui, self.project.ctrl_mut(), &mut self.sim_state, &tokens);
+                    });
                     self.project.sync_all();
                 }
                 ActiveView::Deploy => {
-                    ui::deploy_tab::show(ui, &mut self.project.ctrl_mut().master, &mut self.deploy_state, &tokens);
+                    let nav = ui
+                        .push_id(("ctrl_scope", ctrl_scope), |ui| {
+                            ui::deploy_tab::show(
+                                ui,
+                                &mut self.project,
+                                &mut self.deploy_state,
+                                &tokens,
+                            )
+                        })
+                        .inner;
+                    if let Some(nav) = nav {
+                        match nav {
+                            ui::deploy_tab::DeployNavAction::CompareWithController(idx) => {
+                                if idx < self.project.controllers.len() {
+                                    self.matrix_state.compare_controller = Some(idx);
+                                    self.matrix_state.show_diff_drawer = true;
+                                    self.active_view = ActiveView::MasterMatrix;
+                                }
+                            }
+                            ui::deploy_tab::DeployNavAction::SwitchToController(idx) => {
+                                if idx < self.project.controllers.len() {
+                                    self.switch_active_controller(idx);
+                                    self.active_view = ActiveView::MasterMatrix;
+                                }
+                            }
+                        }
+                    }
                     self.project.sync_all();
                 }
             });
+
+        // Apply any queued controller switch *after* CentralPanel has committed lost-focus edits
+        // to the previous controller (prevents cross-controller edit leakage!).
+        if let Some(next_idx) = self.pending_controller_switch.take() {
+            self.switch_active_controller(next_idx);
+            ctx.request_repaint();
+        }
 
         // Native Multi-Monitor Pop-Out Dynamic Trend Wall (stays live even while editing Config/Opt on Monitor 1!)
         if self.sim_state.popout_open {
@@ -2980,5 +3045,106 @@ mod tests {
         proj.ctrl_mut().master.cvs[0].high = orig_high + 25.0;
         assert!(history.record_if_changed(&proj));
         assert!(!history.can_redo());
+    }
+
+    #[test]
+    fn test_import_snapshot_as_sibling_controller_preserves_workspace_and_diffs() {
+        let mut proj = StudioProject::new_blank();
+        proj.datasets.push(generate_coupled_mimo_dataset(60.0));
+        proj.ctrl_mut().master = model::StudioModel::default();
+        proj.ctrl_mut().master.name = "Unit_A".to_string();
+        proj.sync_all();
+
+        let orig_active = proj.active_controller;
+        let orig_cv_high = proj.ctrl().master.cvs[0].high;
+        let orig_mv_r = proj.ctrl().master.mvs[0].weight_r;
+        let orig_case_count = proj.ctrl().cases.len();
+        let orig_ds_count = proj.datasets.len();
+
+        // Simulate an HMI-saved snapshot where operator raised CV[0] HighLimit and tuned MV[0] Weight
+        let mut snap_model = proj.ctrl().master.clone();
+        snap_model.cvs[0].high = orig_cv_high + 5.0;
+        snap_model.mvs[0].weight_r = orig_mv_r * 2.0;
+        let snap_json = snap_model.to_json_pretty().expect("serialize snapshot JSON");
+        let parsed_unified: authrity_apc_engine::config::UnifiedModel =
+            serde_json::from_str(&snap_json).expect("parse snapshot JSON");
+        let imported_studio = model::StudioModel::from_unified_model(parsed_unified);
+
+        let snap_idx = proj.import_controller_model(imported_studio, "Unit_A_20261230_140000");
+
+        // Active Master, Cases, and Datasets must remain untouched
+        assert_eq!(proj.active_controller, orig_active);
+        assert_eq!(proj.controllers.len(), 2);
+        assert_eq!(snap_idx, 1);
+        assert_eq!(proj.controllers[snap_idx].master.name, "Unit_A_20261230_140000");
+        assert!((proj.ctrl().master.cvs[0].high - orig_cv_high).abs() < 1e-9);
+        assert_eq!(proj.ctrl().cases.len(), orig_case_count);
+        assert_eq!(proj.datasets.len(), orig_ds_count);
+
+        // Reference Controller Tuning Diff immediately catches the HMI changes
+        let diff = proj.ctrl().master.diff_against(&proj.controllers[snap_idx].master);
+        assert!(diff.total_changes() >= 2, "Expected >=2 tuning diffs, got {}", diff.total_changes());
+        assert!(diff.tuning_diffs.iter().any(|d| d.parameter.contains("High")));
+        assert!(diff.tuning_diffs.iter().any(|d| d.parameter.contains("Weight") || d.parameter.contains("R")));
+
+        // Importing the same label again auto-deduplicates cleanly
+        let snap_idx_2 = proj.import_controller_model(snap_model, "Unit_A_20261230_140000");
+        assert_eq!(proj.controllers[snap_idx_2].master.name, "Unit_A_20261230_140000_2");
+    }
+
+    #[test]
+    fn test_case_curve_copy_and_paste_into_master_resamples_and_respects_lock() {
+        use crate::model::fopdt_curve;
+        use crate::ui::matrix::{paste_clipboard_into_master_cell, CurveClipboard};
+
+        let mut proj = StudioProject::new_blank();
+        proj.ctrl_mut().master = model::StudioModel::default();
+        proj.ctrl_mut().master.sample_time = 60.0;
+        proj.ctrl_mut().master.prediction_horizon = 60;
+        proj.sync_all();
+
+        // Case identified a curve on a coarser cadence (dt = 120s, 30 steps = 60 min) with K = +2.5
+        let case_curve = fopdt_curve(2.5, 480.0, 120.0, 120.0, 30);
+        let cb = CurveClipboard {
+            source_label: "Case_Calc: CV_Calc <- MV_Calc [Subspace 60m]".to_string(),
+            base_curve: case_curve.clone(),
+            dt_sec: 120.0,
+            is_integrating: false,
+            ops: Vec::new(),
+        };
+
+        let ok = paste_clipboard_into_master_cell(proj.ctrl_mut(), 0, 0, false, &cb);
+        assert!(ok, "Expected unlocked Master cell paste to succeed");
+
+        let pasted = &proj.ctrl().master.step_coefficients[0][0];
+        assert_eq!(pasted.len(), 60, "Pasted curve must resample cleanly to Master horizon P=60");
+        let last_src = *case_curve.last().unwrap();
+        let last_dst = *pasted.last().unwrap();
+        assert!(
+            (last_dst - last_src).abs() < 0.05,
+            "Resampled tail gain should match source ({} vs {})",
+            last_dst,
+            last_src
+        );
+        assert!(
+            proj.ctrl().mv_provenance[0][0].contains("Pasted (Case_Calc: CV_Calc <- MV_Calc"),
+            "Provenance should record pasted source: {}",
+            proj.ctrl().mv_provenance[0][0]
+        );
+
+        // Locked cell must refuse paste and preserve existing curve
+        proj.ctrl_mut().master.mv_cell_meta[0][0].locked = true;
+        let locked_cb = CurveClipboard {
+            source_label: "Other".to_string(),
+            base_curve: vec![99.0; 60],
+            dt_sec: 60.0,
+            is_integrating: false,
+            ops: Vec::new(),
+        };
+        assert!(!paste_clipboard_into_master_cell(proj.ctrl_mut(), 0, 0, false, &locked_cb));
+        assert!(
+            (proj.ctrl().master.step_coefficients[0][0][59] - last_dst).abs() < 1e-9,
+            "Locked cell curve must not change on paste"
+        );
     }
 }

@@ -28,7 +28,7 @@ Goal: When a Windows Server (e.g., after Windows Updates / power cycle) or Linux
 - [ ] **Native Windows Service Mode (`windows-service` crate, `#[cfg(windows)]`)**:
   - Add `--service` flag to `opcua_server.exe`, `controller_host.exe` (and optional `virtual_plant.exe`) so all services run natively under Windows Service Control Manager (`services.msc`, Automatic Delayed Start, Recovery = Restart on failure) with zero unsigned third-party wrappers (no NSSM required).
   - Ship PowerShell install/uninstall/status scripts (`deploy/windows/install-services.ps1`) configuring `sc.exe`, service dependencies, Windows Firewall rules, and service account permissions on `C:\ProgramData\AuTHRity\`.
-- [ ] **Companion Linux `systemd` Units (`deploy/systemd/`)**: Ship `authrity-opcua.service`, `authrity-controller-host.service`, and optional `authrity-virtual-plant.service` for Proxmox/Linux servers.
+- [x] **Companion Linux `systemd` Units (`deploy/systemd/`)**: Shipped `authrity-opcua.service`, `authrity-controller-host.service`, `authrity-hmi.service`, `authrity-virtual-plant.service`, `authrity-update` (SHA-256 verified in-place release updater), `install-linux.sh`, and `proxmox-create-lxc.sh` for Proxmox/Linux servers.
 
 ### 1.2 Windows Job Objects & Cross-Platform Graceful Bumpless Shutdown
 - [ ] **Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)**: Attach every spawned `apc_engine.exe` child process to a Windows Job Object owned by `controller_host.exe` so if `controller_host.exe` ever crashes or is killed, Windows **guarantees no orphaned `apc_engine.exe` worker can remain running and writing to the DCS**.

@@ -125,6 +125,9 @@ Verified against real plant test file `resources/DC4 2011 Response Test.clc` (6.
 4. **Plot drift & scroll hijacking**:
    - All step-response plots are locked via `ui::configure_plot(..., false)`.
    - The Datasets plot locks Y (Auto Y or manual Y Min/Max), frames X tightly to `[-1.5%, duration + 1.5%]` with `START`/`END` markers, and only enables X-axis zoom/pan when `Unlock X-Zoom` is toggled on.
+5. **Cross-controller `TextEdit` / `num_f64` edit leakage on sidebar switch**:
+   - Because the Left Sidebar renders *before* `CentralPanel`, mutating `project.active_controller` inside the sidebar causes a blurred `TextEdit`'s `lost_focus()` commit to land on the *newly selected* controller if both share auto-generated widget IDs.
+   - Always scope controller-dependent `CentralPanel` views under `ui.push_id(("ctrl_scope", ctrl_scope), ...)` **and** route sidebar switches through `request_switch_active_controller(ctx, idx)` (surrendering focus and applying `pending_controller_switch` *after* `CentralPanel` commits on the outgoing controller).
 
 ---
 
