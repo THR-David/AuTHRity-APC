@@ -391,9 +391,13 @@ function App() {
     };
   }, [authenticated, forcePasswordChange, updateTags]);
 
-  // 3. SYNC TOGGLE STATES FROM OPC UA VALUES (Initial Load Only)
+  // 3. SYNC TOGGLE STATES & HYDRATE TAGS FROM OPC UA ON MODEL SWITCH
   useEffect(() => {
     if (!systemPrefix) return;
+
+    if (ws.current && ws.current.readyState === WebSocket.OPEN) {
+      ws.current.send(JSON.stringify({ type: 'REFRESH' }));
+    }
     
     const opModeNode = `${systemPrefix}:OperatingMode`;
     const opModeValue = useTagStore.getState().tags[opModeNode]?.value;

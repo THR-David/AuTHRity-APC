@@ -1,7 +1,23 @@
 @import "tailwindcss";
 
+:root {
+  color-scheme: dark;
+}
+
 /* Optional: Keep your body styles if you like */
 body {
   @apply bg-slate-950 text-slate-200 font-mono;
   margin: 0;
+}
+
+/* Hide bright native browser up/down spinner buttons on numeric inputs */
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type='number'] {
+  -moz-appearance: textfield;
+  appearance: textfield;
 }

@@ -172,6 +172,18 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
   const rawStatusJson = tags[`${systemPrefix}:IdentifyStatus`]?.value;
   const opModeNum = Number(tags[`${systemPrefix}:OperatingMode`]?.value ?? 0);
   const isIdentifyActive = opModeNum === 3;
+  const hasSavedCfgMvs =
+    typeof rawCfgJson === 'string' && rawCfgJson.includes('"mvs"');
+  const liveLimitsKey = hasSavedCfgMvs
+    ? ''
+    : [
+        ...mvList.map(
+          (m) => `${tags[`${m}:LowLimit`]?.value ?? ''}:${tags[`${m}:HighLimit`]?.value ?? ''}`
+        ),
+        ...cvList.map(
+          (c) => `${tags[`${c}:LowLimit`]?.value ?? ''}:${tags[`${c}:HighLimit`]?.value ?? ''}`
+        ),
+      ].join('|');
 
   useEffect(() => {
     setDirty(false);
@@ -248,7 +260,7 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
     }
     setDraft(base);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rawCfgJson, mvList, cvList, dirty, systemPrefix]);
+  }, [rawCfgJson, mvList, cvList, dirty, systemPrefix, liveLimitsKey]);
 
   const status: IdentifyStatusPayload | null = (() => {
     if (typeof rawStatusJson !== 'string' || !rawStatusJson.trim()) return null;
@@ -463,7 +475,7 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
                     duration_min: Math.max(1, Number(e.target.value) || 1),
                   }));
                 }}
-                className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
+                className="bg-slate-950 border border-slate-700 focus:border-violet-400 focus:outline-none rounded px-2.5 py-1.5 font-mono tabular-nums text-slate-100"
               />
             </label>
 
@@ -477,7 +489,7 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
                   setDirty(true);
                   setDraft((p) => ({ ...p, active_group: Number(e.target.value) }));
                 }}
-                className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100"
+                className="bg-slate-950 border border-slate-700 focus:border-violet-400 focus:outline-none rounded px-2.5 py-1.5 text-slate-100"
               >
                 <option value={0}>All Groups (0)</option>
                 <option value={1}>Group 1</option>
@@ -504,7 +516,7 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
                     min_stagger_scans: Math.max(0, Number(e.target.value) || 0),
                   }));
                 }}
-                className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
+                className="bg-slate-950 border border-slate-700 focus:border-violet-400 focus:outline-none rounded px-2.5 py-1.5 font-mono tabular-nums text-slate-100"
               />
             </label>
 
@@ -522,7 +534,7 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
                       e.target.value === 'RevertToBase' ? 'RevertToBase' : 'Hold',
                   }));
                 }}
-                className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100"
+                className="bg-slate-950 border border-slate-700 focus:border-violet-400 focus:outline-none rounded px-2.5 py-1.5 text-slate-100"
               >
                 <option value="Hold">Hold MV</option>
                 <option value="RevertToBase">Revert to Base</option>
@@ -540,7 +552,7 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
                     setDirty(true);
                     setDraft((p) => ({ ...p, multi_level: e.target.checked }));
                   }}
-                  className="rounded border-slate-600 bg-slate-950 text-violet-500"
+                  className="w-4 h-4 accent-violet-500 rounded border-slate-600 bg-slate-950 cursor-pointer"
                 />
                 <span className="text-slate-300 font-semibold">
                   Multi-Level Steps (±Δu and ±0.5 Δu)
@@ -609,7 +621,7 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
                         type="checkbox"
                         checked={m.enabled}
                         onChange={(e) => updateMv(m.mv_name, { enabled: e.target.checked })}
-                        className="rounded border-slate-600 bg-slate-950 text-violet-500"
+                        className="w-4 h-4 accent-violet-500 rounded border-slate-600 bg-slate-950 cursor-pointer"
                       />
                     </td>
                     <td className="px-2.5 py-2">
@@ -636,7 +648,7 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
                             test_low: e.target.value === '' ? null : Number(e.target.value),
                           })
                         }
-                        className="w-20 bg-slate-900 border border-violet-500/40 rounded px-2 py-0.5 text-right font-mono text-slate-100"
+                        className="w-20 bg-slate-900 border border-violet-500/40 focus:border-violet-400 focus:outline-none rounded px-2 py-1 text-right font-mono tabular-nums text-slate-100"
                       />
                     </td>
                     <td className="px-2.5 py-2 text-right">
@@ -649,7 +661,7 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
                             test_high: e.target.value === '' ? null : Number(e.target.value),
                           })
                         }
-                        className="w-20 bg-slate-900 border border-violet-500/40 rounded px-2 py-0.5 text-right font-mono text-slate-100"
+                        className="w-20 bg-slate-900 border border-violet-500/40 focus:border-violet-400 focus:outline-none rounded px-2 py-1 text-right font-mono tabular-nums text-slate-100"
                       />
                     </td>
                     <td className="px-2.5 py-2 text-right">
@@ -663,14 +675,14 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
                             amplitude: Math.max(0, Number(e.target.value) || 0),
                           })
                         }
-                        className="w-16 bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-right font-mono text-slate-100"
+                        className="w-16 bg-slate-900 border border-slate-700 focus:border-violet-400 focus:outline-none rounded px-2 py-1 text-right font-mono tabular-nums text-slate-100"
                       />
                     </td>
                     <td className="px-2.5 py-2 text-center">
                       <select
                         value={m.group}
                         onChange={(e) => updateMv(m.mv_name, { group: Number(e.target.value) })}
-                        className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200"
+                        className="bg-slate-900 border border-slate-700 focus:border-violet-400 focus:outline-none rounded px-1.5 py-1 text-slate-200"
                       >
                         <option value={1}>G1</option>
                         <option value={2}>G2</option>
@@ -691,7 +703,7 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
                               min_hold_min: Math.max(0.5, Number(e.target.value) || 1),
                             })
                           }
-                          className="w-12 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-right font-mono text-slate-100"
+                          className="w-12 bg-slate-900 border border-slate-700 focus:border-violet-400 focus:outline-none rounded px-1.5 py-1 text-right font-mono tabular-nums text-slate-100"
                         />
                         <span className="text-slate-600">-</span>
                         <input
@@ -705,7 +717,7 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
                               max_hold_min: Math.max(m.min_hold_min, Number(e.target.value) || 1),
                             })
                           }
-                          className="w-12 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-right font-mono text-slate-100"
+                          className="w-12 bg-slate-900 border border-slate-700 focus:border-violet-400 focus:outline-none rounded px-1.5 py-1 text-right font-mono tabular-nums text-slate-100"
                         />
                       </div>
                     </td>
@@ -795,7 +807,7 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
                         type="checkbox"
                         checked={c.protect}
                         onChange={(e) => updateCv(c.cv_name, { protect: e.target.checked })}
-                        className="rounded border-slate-600 bg-slate-950 text-amber-500"
+                        className="w-4 h-4 accent-amber-500 rounded border-slate-600 bg-slate-950 cursor-pointer"
                       />
                     </td>
                     <td className="px-3 py-2">
@@ -821,7 +833,7 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
                         onChange={(e) =>
                           updateCv(c.cv_name, { guard_low: Number(e.target.value) })
                         }
-                        className="w-24 bg-slate-900 border border-amber-500/40 disabled:border-slate-800 disabled:text-slate-600 rounded px-2 py-0.5 text-right font-mono text-slate-100"
+                        className="w-24 bg-slate-900 border border-amber-500/40 focus:border-amber-400 focus:outline-none disabled:border-slate-800 disabled:text-slate-600 rounded px-2 py-1 text-right font-mono tabular-nums text-slate-100"
                       />
                     </td>
                     <td className="px-3 py-2 text-right">
@@ -833,7 +845,7 @@ export const IdentifyTab: React.FC<IdentifyTabProps> = ({
                         onChange={(e) =>
                           updateCv(c.cv_name, { guard_high: Number(e.target.value) })
                         }
-                        className="w-24 bg-slate-900 border border-amber-500/40 disabled:border-slate-800 disabled:text-slate-600 rounded px-2 py-0.5 text-right font-mono text-slate-100"
+                        className="w-24 bg-slate-900 border border-amber-500/40 focus:border-amber-400 focus:outline-none disabled:border-slate-800 disabled:text-slate-600 rounded px-2 py-1 text-right font-mono tabular-nums text-slate-100"
                       />
                     </td>
                     <td className="px-3 py-2 text-center">
