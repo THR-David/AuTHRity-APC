@@ -11,7 +11,7 @@ set -euo pipefail
 #   Full Stack:
 #     ROLE=full CTID=220 HOSTNAME=authrity OPC_BIND_LAN=yes RAM=1024 CORES=2 DISK=8 bash -c "..."
 #   Controller Host Only (connects to existing OPC UA Server):
-#     ROLE=controller-host CTID=221 HOSTNAME=authrity-host OPC_HOST=192.168.50.219 RAM=512 DISK=4 bash -c "..."
+#     ROLE=controller-host CTID=221 HOSTNAME=authrity-host OPC_HOST=192.168.1.10 RAM=512 DISK=4 bash -c "..."
 
 REPO="${AUTHRITY_REPO:-THR-David/AuTHRity-APC}"
 BRANCH="${AUTHRITY_BRANCH:-main}"
@@ -90,7 +90,7 @@ if [[ -t 0 && -z "${CTID:-}" ]]; then
         echo ""
         echo "--- Remote OPC UA Server Connection ---"
         while [[ -z "${OPC_HOST}" ]]; do
-            read -rp "Existing OPC UA Server IP/Host (e.g. 192.168.50.219): " OPC_HOST
+            read -rp "Existing OPC UA Server IP/Host (e.g. 192.168.1.10): " OPC_HOST
             if [[ -z "${OPC_HOST}" ]]; then
                 echo "Please enter the IP address or hostname of your existing OPC UA Server."
             fi

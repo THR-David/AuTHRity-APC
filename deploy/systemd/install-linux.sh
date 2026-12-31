@@ -8,7 +8,7 @@ set -euo pipefail
 #     ./install-linux.sh [--plain-http] [--opc-bind-lan] [--tag v0.2.0] [--no-virtual-plant]
 #
 #   Controller Host Only (worker node connecting to an existing OPC UA Server):
-#     ./install-linux.sh --controller-host-only --opc-host 192.168.50.219 \
+#     ./install-linux.sh --controller-host-only --opc-host 192.168.1.10 \
 #       [--opc-port 4855] [--opc-api-port 9090] [--api-key secret-deploy-key] [--tag v0.2.0]
 
 REPO="${AUTHRITY_REPO:-THR-David/AuTHRity-APC}"

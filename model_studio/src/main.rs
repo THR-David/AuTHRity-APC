@@ -3358,18 +3358,18 @@ mod tests {
         assert_eq!(prefs.saved_hosts.len(), 1);
         assert_eq!(prefs.active_host().name, "Localhost");
 
-        // Adding a new Proxmox LXC profile selects it
-        let idx = prefs.upsert_host("Proxmox LXC", "http://192.168.50.219:8080/", "prod-key");
+        // Adding a new remote host profile selects it
+        let idx = prefs.upsert_host("Plant Host A", "http://192.168.1.10:8080/", "prod-key");
         assert_eq!(idx, 1);
         assert_eq!(prefs.saved_hosts.len(), 2);
-        assert_eq!(prefs.active_host().url, "http://192.168.50.219:8080");
+        assert_eq!(prefs.active_host().url, "http://192.168.1.10:8080");
         assert_eq!(prefs.active_host().api_key, "prod-key");
 
         // Updating existing URL updates in-place instead of duplicating
-        let idx2 = prefs.upsert_host("Proxmox Lab", "http://192.168.50.219:8080", "new-key");
+        let idx2 = prefs.upsert_host("Plant Lab", "http://192.168.1.10:8080", "new-key");
         assert_eq!(idx2, 1);
         assert_eq!(prefs.saved_hosts.len(), 2);
-        assert_eq!(prefs.active_host().name, "Proxmox Lab");
+        assert_eq!(prefs.active_host().name, "Plant Lab");
         assert_eq!(prefs.active_host().api_key, "new-key");
 
         // Removing selected host succeeds down to 1, then refuses removing the last host
