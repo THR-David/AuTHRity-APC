@@ -101,6 +101,7 @@ fetch_unit_or_script() {
 
 fetch_unit_or_script "authrity-controller-host.service" "/etc/systemd/system/authrity-controller-host.service" 0644
 fetch_unit_or_script "authrity-update" "/usr/local/bin/authrity-update" 0755
+ln -sf /usr/local/bin/authrity-update /usr/bin/authrity-update
 
 IP_ADDR="$(hostname -I 2>/dev/null | awk '{print $1}')"
 
