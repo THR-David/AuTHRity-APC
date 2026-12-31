@@ -94,6 +94,7 @@ pub fn create_simple_1x1_model() -> UnifiedModel {
                     sp_target: Some("MV1:SP_Target".to_string()),
                     op: "MV1:OP".to_string(),
                     mode: "MV1:Mode".to_string(),
+                    enabled: None,
                     why_off: None,
                     target: None,
                     future_plan: "MV1:Plan".to_string(),
@@ -115,6 +116,9 @@ pub fn create_simple_1x1_model() -> UnifiedModel {
             ],
             dv_coefficients: vec![],
         },
+        permissive_tags: vec![],
+        interlocks: vec![],
+        identify: IdentifyConfig::default(),
     }
 }
 
@@ -197,6 +201,7 @@ pub fn create_2x2_model() -> UnifiedModel {
             sp_target: Some("MV2:SP_Target".to_string()),
             op: "MV2:OP".to_string(),
             mode: "MV2:Mode".to_string(),
+            enabled: None,
             why_off: None,
             target: None,
             future_plan: "MV2:Plan".to_string(),

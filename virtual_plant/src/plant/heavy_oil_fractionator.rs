@@ -704,6 +704,11 @@ impl HeavyOilFractionatorPlant {
         push_var(&mut lines, "VP_HeavyOilFractionator:LastRunTime", sys_obj, "LastRunTime", "String", "\"\"");
         push_var(&mut lines, "VP_HeavyOilFractionator:Feasible", sys_obj, "Feasible", "Boolean", "true");
         push_var(&mut lines, "VP_HeavyOilFractionator:ActiveConstraints", sys_obj, "ActiveConstraints", "Int32", "0");
+        push_var(&mut lines, "VP_HeavyOilFractionator:ActiveInterlocks", sys_obj, "ActiveInterlocks", "Int32", "0");
+        push_var(&mut lines, "VP_HeavyOilFractionator:InterlockStatus", sys_obj, "InterlockStatus", "String", "\"[]\"");
+        push_var(&mut lines, "VP_HeavyOilFractionator:ResetInterlocks", sys_obj, "ResetInterlocks", "Boolean", "false");
+        push_var(&mut lines, "VP_HeavyOilFractionator:IdentifyStatus", sys_obj, "IdentifyStatus", "String", "\"{\\\"active\\\":false}\"");
+        push_var(&mut lines, "VP_HeavyOilFractionator:IdentifyConfig", sys_obj, "IdentifyConfig", "String", "\"{}\"");
         // Live benchmark mismatch uncertainty dials (eps1, eps2, eps3 in [-1, +1]) & disturbance toggle
         push_var(&mut lines, "VP_HeavyOilFractionator:Eps1", sys_obj, "Eps1", "Double", "0.0");
         push_var(&mut lines, "VP_HeavyOilFractionator:Eps2", sys_obj, "Eps2", "Double", "0.0");
@@ -755,6 +760,7 @@ impl HeavyOilFractionatorPlant {
             push_var(&mut lines, &format!("{}:SP_Target", tag), tag, "SP_Target", "Double", "0.0");
             push_var(&mut lines, &format!("{}:OP", tag), tag, "OP", "Double", "50.0");
             push_var(&mut lines, &format!("{}:Mode", tag), tag, "Mode", "Int32", "3");
+            push_var(&mut lines, &format!("{}:Enabled", tag), tag, "Enabled", "Boolean", "true");
             push_var(&mut lines, &format!("{}:WhyOff", tag), tag, "WhyOff", "String", "\"OK\"");
             push_var(&mut lines, &format!("{}:FuturePlan", tag), tag, "FuturePlan", "DoubleArray", &zero_p);
             push_var(&mut lines, &format!("{}:SteadyState", tag), tag, "SteadyState", "Double", "0.0");

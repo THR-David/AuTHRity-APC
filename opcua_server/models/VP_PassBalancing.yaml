@@ -94,6 +94,26 @@ nodes:
     nodeClass: "Variable"
     dataType: "Boolean"
     initialValue: false
+  - nodeId: "VP_PassBalancing:ActiveInterlocks"
+    nodeClass: "Variable"
+    dataType: "Int32"
+    initialValue: 0
+  - nodeId: "VP_PassBalancing:InterlockStatus"
+    nodeClass: "Variable"
+    dataType: "String"
+    initialValue: "[]"
+  - nodeId: "VP_PassBalancing:ResetInterlocks"
+    nodeClass: "Variable"
+    dataType: "Boolean"
+    initialValue: false
+  - nodeId: "VP_PassBalancing:IdentifyStatus"
+    nodeClass: "Variable"
+    dataType: "String"
+    initialValue: "{\"active\":false}"
+  - nodeId: "VP_PassBalancing:IdentifyConfig"
+    nodeClass: "Variable"
+    dataType: "String"
+    initialValue: "{}"
   - nodeId: "PassBalancing:CokeEnable"
     nodeClass: "Variable"
     dataType: "Boolean"
@@ -620,6 +640,10 @@ nodes:
     dataType: "Int32"
     initialValue: 3
     description: "0=Man, 1=Auto, 2=Cas, 3=RCAS"
+  - nodeId: "FC1_Bias:Enabled"
+    nodeClass: "Variable"
+    dataType: "Boolean"
+    initialValue: true
   - nodeId: "FC1_Bias:WhyOff"
     nodeClass: "Variable"
     dataType: "String"
@@ -712,6 +736,10 @@ nodes:
     dataType: "Int32"
     initialValue: 3
     description: "0=Man, 1=Auto, 2=Cas, 3=RCAS"
+  - nodeId: "FC2_Bias:Enabled"
+    nodeClass: "Variable"
+    dataType: "Boolean"
+    initialValue: true
   - nodeId: "FC2_Bias:WhyOff"
     nodeClass: "Variable"
     dataType: "String"
@@ -804,6 +832,10 @@ nodes:
     dataType: "Int32"
     initialValue: 3
     description: "0=Man, 1=Auto, 2=Cas, 3=RCAS"
+  - nodeId: "FC3_Bias:Enabled"
+    nodeClass: "Variable"
+    dataType: "Boolean"
+    initialValue: true
   - nodeId: "FC3_Bias:WhyOff"
     nodeClass: "Variable"
     dataType: "String"
@@ -896,6 +928,10 @@ nodes:
     dataType: "Int32"
     initialValue: 3
     description: "0=Man, 1=Auto, 2=Cas, 3=RCAS"
+  - nodeId: "FC4_Bias:Enabled"
+    nodeClass: "Variable"
+    dataType: "Boolean"
+    initialValue: true
   - nodeId: "FC4_Bias:WhyOff"
     nodeClass: "Variable"
     dataType: "String"
@@ -988,6 +1024,10 @@ nodes:
     dataType: "Int32"
     initialValue: 3
     description: "0=Man, 1=Auto, 2=Cas, 3=RCAS"
+  - nodeId: "FC5_Bias:Enabled"
+    nodeClass: "Variable"
+    dataType: "Boolean"
+    initialValue: true
   - nodeId: "FC5_Bias:WhyOff"
     nodeClass: "Variable"
     dataType: "String"
@@ -1080,6 +1120,10 @@ nodes:
     dataType: "Int32"
     initialValue: 3
     description: "0=Man, 1=Auto, 2=Cas, 3=RCAS"
+  - nodeId: "FC6_Bias:Enabled"
+    nodeClass: "Variable"
+    dataType: "Boolean"
+    initialValue: true
   - nodeId: "FC6_Bias:WhyOff"
     nodeClass: "Variable"
     dataType: "String"

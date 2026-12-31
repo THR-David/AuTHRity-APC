@@ -45,15 +45,17 @@ This document reflects the current implementation across `model_studio`, `apc_en
 - Native Rust (`eframe` / `egui` / `egui_plot`) desktop workbench for the full offline modeling, tuning, and commissioning lifecycle.
 - Imports step-test `.clc`, CSV/TXT, or QuestDB historian data with immutable raw samples and non-destructive interpolation/slice replay + calculated vectors.
 - Runs Multi-TTSS Block-Hankel SVD Subspace and Regularized FIR identification over Dependents & Independents (including integrating/ramp CVs and nonlinear PWL/Log transforms) with optional exact steady-state gain Clarabel QP constraints.
-- Assembles Master Models across multi-controller `.amsp` workspaces with a Curve Workbench, Convoluted Cases (cascade convolution & linear synthesis), Controller-vs-Controller overlay & diff, **Visual RGA Gain Matrix & Conditioning Workbench**, **LP Cost Calculator**, **Stage-1 Steady-State Simulator** (with exact dual shadow prices), interactive **Dynamic Simulator** (with Pop-Out Trend Wall) backed by `authrity_apc_engine::dmc::DmcController`, and zero-raw-copy Undo/Redo.
+- Assembles Master Models across multi-controller `.amsp` workspaces with a Curve Workbench, right-click Case-to-Master Curve Copy/Paste, Convoluted Cases (cascade convolution & linear synthesis), Controller-vs-Controller overlay & diff, **Visual RGA Gain Matrix & Conditioning Workbench**, **LP Cost Calculator**, **Stage-1 Steady-State Simulator** (with exact dual shadow prices), interactive **Dynamic Simulator** (with Pop-Out Trend Wall) backed by `authrity_apc_engine::dmc::DmcController`, and zero-raw-copy Undo/Redo.
+- Includes a global top-bar **Online** workspace (usable before opening any `.amsp` project) with **Saved Host Profiles**, live controller & snapshot inspection, engine log tail viewer, `Open as Project`, `Import Sibling`, and `Diff vs. Active`.
 - Exports/deploys pure `step_response` `UnifiedModel` `.json` or SHA-256 `.zip` Release Bundles directly to `controller_host` (plus DCS IO `.csv`); `controller_host` owns OPC UA node generation and non-destructive merge into `opcua_server`.
 - Detailed index: [model_studio/ARCHITECTURE_INDEX.md](model_studio/ARCHITECTURE_INDEX.md).
 
 ## `controller_host` (Single-Gateway Supervisor)
-- Hosts controller lifecycle & deployment API (`/api/controllers`, `/start`, `/stop`, `/config`, `/models/...`, `/api/deploy`).
-- Accepts `model.json` or SHA-256 `.zip` Release Bundles, validates pure `step_response`, stores versioned model snapshots by controller folder, and automatically generates + non-destructively merges pure-RCAS OPC UA nodes into `opcua_server` (`--opc-api-url`).
-- Spawns `apc_engine` as a child process with runtime CLI args (`--model`, `--opc`, `--pki`).
-- Enforces API-key middleware on control routes and exposes `/api/health`.
+- Hosts controller lifecycle & deployment API (`/api/controllers`, `/start`, `/stop`, `/autostart`, `/logs/tail`, `/config`, `/models/...`, `/api/deploy`, `/api/opc-client/defaults`).
+- Accepts `model.json` or SHA-256 `.zip` Release Bundles, validates pure `step_response`, stores versioned model snapshots by controller folder, and automatically generates + non-destructively merges pure-RCAS OPC UA nodes into `opcua_server` (`--opc-api-url` / `OPC_API_URL`).
+- Persists desired controller state (`config/runtime_state.json`) for safe boot auto-resume (`--boot-mode 0|1` — strictly `OFF` or `OPEN LOOP`, never blindly Closed Loop), supervises crashed workers with bounded exponential backoff & crash-loop protection, and gracefully stops running workers bumplessly (`--stop-file` + signal) on host shutdown.
+- Spawns `apc_engine` as a child process with runtime CLI args (`--model`, `--opc`, `--pki`, `--boot-mode`, `--stop-file`).
+- Enforces API-key middleware (`x-api-key` / `HOST_API_KEY`) on control routes and exposes `/api/health`.
 
 ## `apc_engine` (Controller Runtime)
 - Loads pure `step_response` `UnifiedModel` JSON (`physics.step_coefficients` + `physics.dv_coefficients`).
@@ -82,6 +84,7 @@ This document reflects the current implementation across `model_studio`, `apc_en
 
 ## `opcua_server`
 - Hosts/serves node maps and OPC UA process namespace.
+- Automatically ensures auto-generated self-signed X.509 server certificates (`create_sample_keypair: true`) include `tcp_config.host` and all `discovery_urls` hosts/IPs in their Subject Alternative Name (SAN), regenerating cleanly if the configured LAN IP changes.
 - Supports non-destructive YAML node merge hot-reload (`POST /api/nodes`) used automatically by `controller_host` during deployment (creating missing nodes and resizing arrays while preserving live operator limits, values, and operating mode).
 
 ## `virtual_plant`
@@ -111,15 +114,15 @@ This document reflects the current implementation across `model_studio`, `apc_en
 - `GET /api/controller/model`
 - `GET /api/controller/:controller_id/models/:model_filename`
 - `GET /api/trends`
-- `GET /api/stepresponse/data`
-- `GET /api/stepresponse/tags`
-- `POST /api/stepresponse/calculate`
 - `POST /api/deploy`
 - `GET|POST /api/infrastructure`
-- `GET /api/physics/:id`
+- `POST /api/infrastructure/controller-host-clients`
+- `POST /api/infrastructure/opc-reconnect`
 - `GET /api/prox/controllers`
 - `POST /api/prox/controllers/:id/start`
 - `POST /api/prox/controllers/:id/stop`
+- `POST /api/prox/controllers/:id/autostart`
+- `GET /api/prox/controllers/:id/logs/tail`
 
 ---
 
@@ -158,13 +161,11 @@ This document reflects the current implementation across `model_studio`, `apc_en
 
 ## Data Flow (Operational)
 
-## 1) Deployment flow
-1. `model_studio` (or HMI) sends the deploy bundle (`/api/deploy` or direct supervisor/OPC reload):
-   - Pure-RCAS YAML node map to OPC UA server hot-reload API.
-   - Pure `step_response` `UnifiedModel` JSON to Supervisor deploy API.
-2. Supervisor stores the model file under the controller model directory.
-3. Operator/Engineer starts controller via Supervisor / HMI proxy (`/api/prox/controllers/:id/start`).
-4. Supervisor spawns `apc_engine` with selected model + OPC/PKI args.
+## 1) Deployment flow (Single-Gateway)
+1. `model_studio` or the Web HMI sends a single pure `step_response` `model.json` or SHA-256 `.zip` Release Bundle (`POST /api/deploy`) to `controller_host`.
+2. `controller_host` validates the model (and `.zip` SHA-256 manifest if bundled), stores the versioned JSON under `models/<controller_id>/`, generates the pure-RCAS OPC UA YAML node map, and pushes it to `opcua_server`'s non-destructive merge endpoint (`OPC_API_URL/api/nodes`).
+3. Operator/Engineer starts the controller (and optionally configures **Auto-Start on Boot** + safe **Boot Mode** `0 = OFF` / `1 = OPEN LOOP`) via Supervisor / HMI proxy (`/api/prox/controllers/:id/start` & `/autostart`).
+4. Supervisor persists desired state to `config/runtime_state.json`, spawns `apc_engine` with selected model + OPC/PKI/`--boot-mode`/`--stop-file` args, and supervises crashes with bounded exponential backoff.
 
 ## 2) Control cycle flow
 1. Engine reads CV PVs/Limits, MV PV/SP/OP/Mode/Limits/Weights, DV PVs, `OperatingMode`, and `Robustness` from OPC UA (tracking consecutive read failures against `max_missed_cycles`).

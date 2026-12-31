@@ -7,8 +7,9 @@
 
 use crate::model::StudioModel;
 use crate::project::StudioController;
-use authrity_apc_engine::config::MvWindupStatus;
+use authrity_apc_engine::config::{InterlockField, MvWindupStatus};
 use authrity_apc_engine::dmc::{DmcController, DmcResult};
+use authrity_apc_engine::interlocks::{InterlockEngine, InterlockOutcome, InterlockSnapshot};
 use authrity_apc_engine::steady_state::{ECE_DISABLED, RANK_DISABLED};
 use clarabel::solver::SolverStatus;
 use std::collections::hash_map::DefaultHasher;
@@ -378,6 +379,10 @@ pub struct SimSession {
     pub current_dvs: Vec<f64>,
     pub current_pvs: Vec<f64>,
     pub mv_windup: Vec<MvWindupStatus>,
+    pub permissive_vals: Vec<f64>,
+    pub pending_reset_interlocks: bool,
+    interlock_engine: InterlockEngine,
+    pub last_interlocks: InterlockOutcome,
     prev_dv_for_plant: Vec<f64>,
     du_history: Vec<Vec<f64>>,
     ddv_history: Vec<Vec<f64>>,
@@ -410,6 +415,10 @@ impl Default for SimSession {
             current_dvs: Vec::new(),
             current_pvs: Vec::new(),
             mv_windup: Vec::new(),
+            permissive_vals: Vec::new(),
+            pending_reset_interlocks: false,
+            interlock_engine: InterlockEngine::new(Vec::new()),
+            last_interlocks: InterlockOutcome::default(),
             prev_dv_for_plant: Vec::new(),
             du_history: Vec::new(),
             ddv_history: Vec::new(),
@@ -581,6 +590,16 @@ impl SimSession {
         self.initialized = true;
         self.scan_index = 0;
         self.solver_failures = 0;
+        self.interlock_engine = InterlockEngine::new(model.interlocks.clone());
+        self.last_interlocks = InterlockOutcome::default();
+        self.pending_reset_interlocks = false;
+        if self.permissive_vals.len() != model.permissive_tags.len() {
+            self.permissive_vals = model
+                .permissive_tags
+                .iter()
+                .map(|p| p.initial_value)
+                .collect();
+        }
 
         self.y0 = ctrl.ss_op.cv_meas.clone();
         self.current_pvs = ctrl.ss_op.cv_meas.clone();
@@ -762,15 +781,87 @@ impl SimSession {
         }
         self.ddv_history.push(step_ddv);
 
+        // Phase-0 Interlocks evaluation inside the Dynamic Simulator
+        self.interlock_engine.sync_rules(model.interlocks.clone());
+        if self.permissive_vals.len() != model.permissive_tags.len() {
+            self.permissive_vals = model
+                .permissive_tags
+                .iter()
+                .map(|p| p.initial_value)
+                .collect();
+        }
+        let mut il_snap = InterlockSnapshot::default();
+        for (i, cv) in model.cvs.iter().enumerate() {
+            il_snap.insert(&cv.name, InterlockField::Pv, self.current_pvs.get(i).copied());
+        }
+        for (i, mv) in model.mvs.iter().enumerate() {
+            let v = self.current_mvs.get(i).copied();
+            il_snap.insert(&mv.name, InterlockField::Sp, v);
+            il_snap.insert(&mv.name, InterlockField::Pv, v);
+            il_snap.insert(
+                &mv.name,
+                InterlockField::Mode,
+                Some(if ctrl.ss_op.mv_on.get(i).copied().unwrap_or(true) { 3.0 } else { 1.0 }),
+            );
+        }
+        for (i, dv) in model.dvs.iter().enumerate() {
+            il_snap.insert(&dv.name, InterlockField::Pv, self.current_dvs.get(i).copied());
+        }
+        for (i, perm) in model.permissive_tags.iter().enumerate() {
+            il_snap.insert(&perm.name, InterlockField::Value, self.permissive_vals.get(i).copied());
+        }
+        let reset_req = std::mem::take(&mut self.pending_reset_interlocks);
+        let il_out = self.interlock_engine.evaluate(model.sample_time, &il_snap, reset_req);
+        let ctrl_shed = il_out.shed_to_off.is_some() || il_out.drop_to_open_loop.is_some();
+
+        let eff_mv_on: Vec<bool> = (0..n_mv)
+            .map(|j| {
+                !ctrl_shed
+                    && ctrl.ss_op.mv_on.get(j).copied().unwrap_or(true)
+                    && !il_out.mv_freeze.contains_key(&model.mvs[j].name)
+            })
+            .collect();
+        let eff_windup: Vec<MvWindupStatus> = (0..n_mv)
+            .map(|j| {
+                let base = self.mv_windup.get(j).copied().unwrap_or(MvWindupStatus::Free);
+                let mut up = base.blocks_up() || il_out.mv_clamp_high.contains_key(&model.mvs[j].name);
+                let mut dn = base.blocks_down() || il_out.mv_clamp_low.contains_key(&model.mvs[j].name);
+                if !eff_mv_on[j] {
+                    up = true;
+                    dn = true;
+                }
+                match (up, dn) {
+                    (false, false) => MvWindupStatus::Free,
+                    (true, false) => MvWindupStatus::High,
+                    (false, true) => MvWindupStatus::Low,
+                    (true, true) => MvWindupStatus::Both,
+                }
+            })
+            .collect();
+        let cv_bias_frozen: Vec<bool> = model
+            .cvs
+            .iter()
+            .map(|c| il_out.cv_freeze_bias.contains_key(&c.name))
+            .collect();
+        let eff_cv_on: Vec<bool> = (0..n_cv)
+            .map(|i| {
+                ctrl.ss_op.cv_on.get(i).copied().unwrap_or(true)
+                    && !il_out.cv_disable.contains_key(&model.cvs[i].name)
+            })
+            .collect();
+        self.last_interlocks = il_out;
+
+        let sig = compute_model_sig(model, &eff_cv_on);
+        if sig != self.model_sig || self.controller.is_none() {
+            self.controller = Some(build_controller_with_service(model, &eff_cv_on));
+            self.model_sig = sig;
+        }
+
         let t0 = Instant::now();
-        let windup = if self.mv_windup.len() == n_mv {
-            self.mv_windup.as_slice()
-        } else {
-            &[]
-        };
         let res = {
             let controller = self.controller.as_mut().unwrap();
             controller.set_robustness(model.robustness);
+            controller.set_cv_bias_frozen(&cv_bias_frozen);
             controller.next_move_with_windup(
                 &self.current_pvs,
                 &self.current_mvs,
@@ -781,9 +872,9 @@ impl SimSession {
                 &cv_min,
                 &cv_max,
                 &mv_weights,
-                &ctrl.ss_op.mv_on,
-                windup,
-                true,
+                &eff_mv_on,
+                &eff_windup,
+                !ctrl_shed,
             )
         };
         let _step_solve_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -792,10 +883,10 @@ impl SimSession {
             self.solver_failures += 1;
         }
 
-        // Apply executed MV move (honoring RCAS and min_move deadband)
+        // Apply executed MV move (honoring RCAS, Phase-0 interlocks, and min_move deadband)
         let applied_du: Vec<f64> = (0..n_mv)
             .map(|j| {
-                if !ctrl.ss_op.mv_on.get(j).copied().unwrap_or(true) {
+                if !eff_mv_on[j] {
                     0.0
                 } else {
                     let raw = res.next_move.get(j).copied().unwrap_or(0.0);

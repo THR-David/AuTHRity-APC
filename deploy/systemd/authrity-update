@@ -150,8 +150,13 @@ if [[ "${ROLE}" == "full" ]]; then
     fi
     seed_file "${SRC_DIR}/opcua_server/config/config.toml" "${INSTALL_DIR}/opcua_server/config/config.toml"
     seed_file "${SRC_DIR}/opcua_server/config/serversettings.env.sample" "${INSTALL_DIR}/opcua_server/config/serversettings.env.sample"
+    # Refresh shipped Virtual Plant OPC UA node maps on upgrade so new system/MV tags
+    # (e.g. Enabled, Interlocks, Identify) appear immediately, while preserving all user-deployed YAMLs.
     for f in "${SRC_DIR}"/opcua_server/models/VP_*.yaml; do
-        [[ -f "${f}" ]] && seed_file "${f}" "${INSTALL_DIR}/opcua_server/models/$(basename "${f}")"
+        if [[ -f "${f}" ]]; then
+            cp -p "${f}" "${INSTALL_DIR}/opcua_server/models/$(basename "${f}")"
+            echo "  Updated ${INSTALL_DIR}/opcua_server/models/$(basename "${f}")"
+        fi
     done
 
     for d in "${SRC_DIR}"/controller_host/models/VP_*; do

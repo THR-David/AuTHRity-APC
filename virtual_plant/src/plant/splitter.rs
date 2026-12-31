@@ -1225,6 +1225,11 @@ impl SplitterPlant {
         push_var(&mut lines, "VP_Splitter:LastRunTime", sys_obj, "LastRunTime", "String", "\"\"");
         push_var(&mut lines, "VP_Splitter:Feasible", sys_obj, "Feasible", "Boolean", "true");
         push_var(&mut lines, "VP_Splitter:ActiveConstraints", sys_obj, "ActiveConstraints", "Int32", "0");
+        push_var(&mut lines, "VP_Splitter:ActiveInterlocks", sys_obj, "ActiveInterlocks", "Int32", "0");
+        push_var(&mut lines, "VP_Splitter:InterlockStatus", sys_obj, "InterlockStatus", "String", "\"[]\"");
+        push_var(&mut lines, "VP_Splitter:ResetInterlocks", sys_obj, "ResetInterlocks", "Boolean", "false");
+        push_var(&mut lines, "VP_Splitter:IdentifyStatus", sys_obj, "IdentifyStatus", "String", "\"{\\\"active\\\":false}\"");
+        push_var(&mut lines, "VP_Splitter:IdentifyConfig", sys_obj, "IdentifyConfig", "String", "\"{}\"");
         // Virtual plant disturbance controls
         push_var(&mut lines, "VP_Splitter:FeedComp", sys_obj, "FeedComp", "Double", &format!("{:.4}", NOM_FEED_COMP));
         push_var(&mut lines, "VP_Splitter:DisturbanceEnable", sys_obj, "DisturbanceEnable", "Boolean", "false");
@@ -1282,6 +1287,7 @@ impl SplitterPlant {
             push_var(&mut lines, &format!("{}:SP_Target", tag), tag, "SP_Target", "Double", &format!("{:.3}", nom));
             push_var(&mut lines, &format!("{}:OP", tag), tag, "OP", "Double", "50.0");
             push_var(&mut lines, &format!("{}:Mode", tag), tag, "Mode", "Int32", "3");
+            push_var(&mut lines, &format!("{}:Enabled", tag), tag, "Enabled", "Boolean", "true");
             push_var(&mut lines, &format!("{}:WhyOff", tag), tag, "WhyOff", "String", "\"OK\"");
             push_var(&mut lines, &format!("{}:FuturePlan", tag), tag, "FuturePlan", "DoubleArray", &zero_p);
             push_var(&mut lines, &format!("{}:SteadyState", tag), tag, "SteadyState", "Double", &format!("{:.3}", nom));

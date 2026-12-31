@@ -46,6 +46,10 @@ fn should_skip_historian_node(node_id: &str, value: &serde_json::Value) -> bool 
                 | "Heartbeat"
                 | "LastRunTime"
                 | "AvailableModels"
+                | "InterlockStatus"
+                | "ResetInterlocks"
+                | "IdentifyStatus"
+                | "IdentifyConfig"
         ) {
             return true;
         }

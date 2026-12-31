@@ -13,7 +13,8 @@ use std::path::Path;
 use std::collections::HashSet;
 use crate::infrastructure::InfrastructureConfig; // Added Import
 use crate::auth::{
-    permission_audit_label, required_runtime_write_permission, CsrfVerified, CurrentUser, Permission, Role,
+    permission_audit_label, required_runtime_write_permission_for_value, CsrfVerified, CurrentUser,
+    Permission, Role,
 };
 
 #[derive(Debug, Deserialize)]
@@ -1031,7 +1032,8 @@ async fn handle_socket(socket: WebSocket, state: AppState, user: CurrentUser) {
                             break;
                         };
                         if let Some(node_id) = json["nodeId"].as_str() {
-                            let required_permission = required_runtime_write_permission(node_id);
+                            let required_permission =
+                                required_runtime_write_permission_for_value(node_id, &json["value"]);
                             if live_user.require(required_permission).is_err() {
                                 let denied_detail = format!("requires {}", permission_audit_label(required_permission));
                                 auth.audit(Some(&live_user), "runtime.write", Some(node_id), "denied", Some(&denied_detail)).await;
@@ -1158,16 +1160,166 @@ pub async fn get_model_config(
     (StatusCode::NOT_FOUND, "No OPC server configured in infrastructure settings").into_response()
 }
 
-/// Resolve the primary Controller Host URL from SQLite InfrastructureConfig, falling back to settings.toml.
-async fn resolve_primary_supervisor_url(state: &AppState) -> String {
+#[derive(Clone, Debug)]
+struct ConfiguredSupervisor {
+    id: String,
+    name: String,
+    url: String,
+}
+
+/// Return all configured Controller Hosts from SQLite InfrastructureConfig (or settings.toml fallback).
+async fn list_configured_supervisors(state: &AppState) -> Vec<ConfiguredSupervisor> {
+    let mut out = Vec::new();
     if let Ok(infra) = InfrastructureConfig::load_from_db(&state.settings.hmi_auth.database_url).await {
-        if let Some(sup) = infra.supervisors.first() {
-            if !sup.url.trim().is_empty() {
-                return sup.url.trim().trim_end_matches('/').to_string();
+        for sup in infra.supervisors {
+            let clean = sup.url.trim().trim_end_matches('/').to_string();
+            if !clean.is_empty() && !out.iter().any(|s: &ConfiguredSupervisor| s.url == clean) {
+                out.push(ConfiguredSupervisor {
+                    id: sup.id,
+                    name: if sup.name.trim().is_empty() {
+                        clean.clone()
+                    } else {
+                        sup.name.trim().to_string()
+                    },
+                    url: clean,
+                });
             }
         }
     }
-    state.settings.services.supervisor_url.trim_end_matches('/').to_string()
+    if out.is_empty() {
+        let fallback = state
+            .settings
+            .services
+            .supervisor_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        if !fallback.is_empty() {
+            out.push(ConfiguredSupervisor {
+                id: "default-sup".to_string(),
+                name: "Primary Host".to_string(),
+                url: fallback,
+            });
+        }
+    }
+    out
+}
+
+/// Resolve the primary Controller Host URL from SQLite InfrastructureConfig, falling back to settings.toml.
+async fn resolve_primary_supervisor_url(state: &AppState) -> String {
+    list_configured_supervisors(state)
+        .await
+        .into_iter()
+        .next()
+        .map(|s| s.url)
+        .unwrap_or_else(|| state.settings.services.supervisor_url.trim_end_matches('/').to_string())
+}
+
+/// Fan out `GET /api/controllers` across all configured Controller Hosts in parallel and annotate
+/// each controller JSON object with `host_id`, `host_name`, and `host_url`.
+async fn fetch_all_supervisors_controllers(
+    state: &AppState,
+) -> Result<Vec<serde_json::Value>, String> {
+    let supervisors = list_configured_supervisors(state).await;
+    if supervisors.is_empty() {
+        return Err("No Controller Host configured in infrastructure settings".to_string());
+    }
+
+    let api_key = state.settings.services.supervisor_api_key.clone();
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .unwrap_or_else(|_| Client::new());
+
+    let mut join_set = tokio::task::JoinSet::new();
+    for (idx, sup) in supervisors.into_iter().enumerate() {
+        let client_c = client.clone();
+        let key_c = api_key.clone();
+        join_set.spawn(async move {
+            let url = format!("{}/api/controllers", sup.url);
+            match client_c.get(&url).header("x-api-key", &key_c).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.json::<Vec<serde_json::Value>>().await {
+                    Ok(mut list) => {
+                        for item in &mut list {
+                            if let Some(obj) = item.as_object_mut() {
+                                obj.insert("host_id".to_string(), serde_json::json!(sup.id));
+                                obj.insert("host_name".to_string(), serde_json::json!(sup.name));
+                                obj.insert("host_url".to_string(), serde_json::json!(sup.url));
+                            }
+                        }
+                        (idx, Ok(list))
+                    }
+                    Err(e) => (idx, Err(format!("{} ({}): invalid JSON ({})", sup.name, sup.url, e))),
+                },
+                Ok(resp) => (idx, Err(format!("{} ({}): HTTP {}", sup.name, sup.url, resp.status()))),
+                Err(e) => (idx, Err(format!("{} ({}): {}", sup.name, sup.url, e))),
+            }
+        });
+    }
+
+    let mut indexed_results: Vec<(usize, Result<Vec<serde_json::Value>, String>)> = Vec::new();
+    while let Some(res) = join_set.join_next().await {
+        if let Ok(pair) = res {
+            indexed_results.push(pair);
+        }
+    }
+    indexed_results.sort_by_key(|(idx, _)| *idx);
+
+    let mut all = Vec::new();
+    let mut errors = Vec::new();
+    let mut any_ok = false;
+    for (_, res) in indexed_results {
+        match res {
+            Ok(mut items) => {
+                any_ok = true;
+                all.append(&mut items);
+            }
+            Err(err) => {
+                println!("⚠️ Controller Host unreachable during fan-out: {}", err);
+                errors.push(err);
+            }
+        }
+    }
+
+    if any_ok {
+        Ok(all)
+    } else {
+        Err(format!("All Controller Hosts unreachable: {}", errors.join("; ")))
+    }
+}
+
+/// Resolve which configured Controller Host owns `controller_id` (preferring an explicit URL if given,
+/// otherwise preferring the host running `controller_id`, else the host storing `controller_id`).
+async fn resolve_supervisor_for_controller(
+    state: &AppState,
+    controller_id: &str,
+    explicit_url: Option<&str>,
+) -> String {
+    if let Some(u) = explicit_url.map(|s| s.trim().trim_end_matches('/')).filter(|s| !s.is_empty()) {
+        return u.to_string();
+    }
+
+    if let Ok(all) = fetch_all_supervisors_controllers(state).await {
+        let matches: Vec<&serde_json::Value> = all
+            .iter()
+            .filter(|c| c.get("id").and_then(|v| v.as_str()) == Some(controller_id))
+            .collect();
+        if let Some(running) = matches
+            .iter()
+            .find(|c| c.get("state").map(|s| s.is_object()).unwrap_or(false))
+        {
+            if let Some(url) = running.get("host_url").and_then(|v| v.as_str()) {
+                return url.to_string();
+            }
+        }
+        if let Some(first) = matches.first() {
+            if let Some(url) = first.get("host_url").and_then(|v| v.as_str()) {
+                return url.to_string();
+            }
+        }
+    }
+
+    resolve_primary_supervisor_url(state).await
 }
 
 // --- GET ACTIVE CONTROLLER MODEL ---
@@ -1180,82 +1332,82 @@ pub async fn get_controller_model(
         return e.into_response();
     }
 
-    let target_sup = resolve_primary_supervisor_url(&state).await;
     let api_key = state.settings.services.supervisor_api_key.clone();
-
     let client = Client::new();
-    
-    // First, list controllers to find a running target
-    let list_url = format!("{}/api/controllers", target_sup);
-    
-    match client.get(&list_url).header("x-api-key", &api_key).send().await {
-        Ok(resp) if resp.status().is_success() => {
-            if let Ok(controllers) = resp.json::<Vec<serde_json::Value>>().await {
-                let requested_id = query.controller_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
-                let is_running = |c: &&serde_json::Value| {
-                    c.get("state").map(|s| s.is_object()).unwrap_or(false)
-                };
+    match fetch_all_supervisors_controllers(&state).await {
+        Ok(controllers) => {
+            let requested_id = query.controller_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
-                let target = if let Some(controller_id) = requested_id {
-                    controllers.iter().find(|c| c.get("id").and_then(|i| i.as_str()) == Some(controller_id))
-                } else {
-                    controllers.iter().find(is_running)
-                };
+            let is_running = |c: &&serde_json::Value| {
+                c.get("state").map(|s| s.is_object()).unwrap_or(false)
+            };
 
-                let Some(controller) = target else {
-                    if let Some(controller_id) = requested_id {
-                        return (StatusCode::NOT_FOUND, format!("Controller '{}' not found", controller_id)).into_response();
-                    }
-                    return (StatusCode::NOT_FOUND, "No active controller found").into_response();
-                };
+            let target = if let Some(controller_id) = requested_id {
+                controllers
+                    .iter()
+                    .find(|c| c.get("id").and_then(|i| i.as_str()) == Some(controller_id) && is_running(c))
+                    .or_else(|| {
+                        controllers
+                            .iter()
+                            .find(|c| c.get("id").and_then(|i| i.as_str()) == Some(controller_id))
+                    })
+            } else {
+                controllers.iter().find(is_running)
+            };
 
-                if !is_running(&controller) {
-                    let controller_id = controller.get("id").and_then(|i| i.as_str()).unwrap_or("unknown");
-                    return (StatusCode::NOT_FOUND, format!("Controller '{}' is not running", controller_id)).into_response();
+            let Some(controller) = target else {
+                if let Some(controller_id) = requested_id {
+                    return (StatusCode::NOT_FOUND, format!("Controller '{}' not found", controller_id)).into_response();
                 }
+                return (StatusCode::NOT_FOUND, "No active controller found").into_response();
+            };
 
-                if let Some(id) = controller.get("id").and_then(|i| i.as_str()) {
-                    if let Some(active_model) = controller.get("active_model").and_then(|m| m.as_str()) {
-                        // Use the models endpoint which handles subdirectories correctly
-                        let model_url = format!("{}/api/controllers/{}/models/{}", target_sup, id, active_model);
-                        println!("🔍 Fetching active model from: {}", model_url);
+            if !is_running(&controller) {
+                let controller_id = controller.get("id").and_then(|i| i.as_str()).unwrap_or("unknown");
+                return (StatusCode::NOT_FOUND, format!("Controller '{}' is not running", controller_id)).into_response();
+            }
 
-                        match client.get(&model_url).header("x-api-key", &api_key).send().await {
-                            Ok(model_resp) if model_resp.status().is_success() => {
-                                if let Ok(model_json) = model_resp.text().await {
-                                    return (
-                                        [(axum::http::header::CONTENT_TYPE, "application/json")],
-                                        model_json
-                                    ).into_response();
-                                }
+            let host_url = controller
+                .get("host_url")
+                .and_then(|u| u.as_str())
+                .map(|s| s.trim_end_matches('/').to_string())
+                .unwrap_or_default();
+
+            if let Some(id) = controller.get("id").and_then(|i| i.as_str()) {
+                if let Some(active_model) = controller.get("active_model").and_then(|m| m.as_str()) {
+                    let model_url = format!("{}/api/controllers/{}/models/{}", host_url, id, active_model);
+                    println!("🔍 Fetching active model from: {}", model_url);
+
+                    match client.get(&model_url).header("x-api-key", &api_key).send().await {
+                        Ok(model_resp) if model_resp.status().is_success() => {
+                            if let Ok(model_json) = model_resp.text().await {
+                                return (
+                                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                                    model_json,
+                                )
+                                    .into_response();
                             }
-                            Err(e) => {
-                                println!("⚠️ Failed to fetch model: {}", e);
-                                return (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to fetch model: {}", e)).into_response();
-                            }
-                            Ok(r) => {
-                                println!("⚠️ Model fetch failed: {}", r.status());
-                                return (StatusCode::BAD_GATEWAY, format!("Failed to fetch model from supervisor: {}", r.status())).into_response();
-                            }
+                        }
+                        Err(e) => {
+                            println!("⚠️ Failed to fetch model: {}", e);
+                            return (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to fetch model: {}", e)).into_response();
+                        }
+                        Ok(r) => {
+                            println!("⚠️ Model fetch failed: {}", r.status());
+                            return (StatusCode::BAD_GATEWAY, format!("Failed to fetch model from supervisor: {}", r.status())).into_response();
                         }
                     }
                 }
-                
-                return (StatusCode::NOT_FOUND, "No active model found for controller").into_response();
             }
+
+            (StatusCode::NOT_FOUND, "No active model found for controller").into_response()
         }
         Err(e) => {
             println!("⚠️ Failed to list controllers: {}", e);
-            return (StatusCode::BAD_GATEWAY, format!("Supervisor unreachable: {}", e)).into_response();
-        }
-        Ok(r) => {
-            println!("⚠️ Controller list failed: {}", r.status());
-            return (StatusCode::BAD_GATEWAY, "Failed to list controllers").into_response();
+            (StatusCode::BAD_GATEWAY, e).into_response()
         }
     }
-    
-    (StatusCode::INTERNAL_SERVER_ERROR, "Unexpected error").into_response()
 }
 
 // --- GET SPECIFIC MODEL FILE FROM CONTROLLER ---
@@ -1268,38 +1420,32 @@ pub async fn get_controller_model_file(
         return e.into_response();
     }
 
-    // Fetch a specific model file from a controller's models directory
-    let target_sup = resolve_primary_supervisor_url(&state).await;
+    let target_sup = resolve_supervisor_for_controller(&state, &controller_id, None).await;
     let api_key = state.settings.services.supervisor_api_key.clone();
     let client = Client::new();
-    
-    // The supervisor's controller_host stores models in controller_host/models/{controller_id}/{model_filename}
-    // We need to fetch the file content
+
     let model_url = format!("{}/api/controllers/{}/models/{}", target_sup, controller_id, model_filename);
     println!("🔍 Fetching model file: {}", model_url);
-    
+
     match client.get(&model_url).header("x-api-key", &api_key).send().await {
-        Ok(resp) if resp.status().is_success() => {
-            match resp.text().await {
-                Ok(model_json) => {
-                    return (
-                        [(axum::http::header::CONTENT_TYPE, "application/json")],
-                        model_json
-                    ).into_response();
-                }
-                Err(e) => {
-                    println!("⚠️ Failed to read model file: {}", e);
-                    return (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to read model: {}", e)).into_response();
-                }
+        Ok(resp) if resp.status().is_success() => match resp.text().await {
+            Ok(model_json) => (
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                model_json,
+            )
+                .into_response(),
+            Err(e) => {
+                println!("⚠️ Failed to read model file: {}", e);
+                (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to read model: {}", e)).into_response()
             }
-        }
+        },
         Err(e) => {
             println!("⚠️ Failed to fetch model file: {}", e);
-            return (StatusCode::BAD_GATEWAY, format!("Failed to fetch model: {}", e)).into_response();
+            (StatusCode::BAD_GATEWAY, format!("Failed to fetch model: {}", e)).into_response()
         }
         Ok(r) => {
             println!("⚠️ Model file fetch failed: {} - {}", r.status(), model_url);
-            return (StatusCode::NOT_FOUND, format!("Model file not found: {}", model_filename)).into_response();
+            (StatusCode::NOT_FOUND, format!("Model file not found: {}", model_filename)).into_response()
         }
     }
 }
@@ -1313,22 +1459,9 @@ pub async fn list_controllers_proxy(
         return e.into_response();
     }
 
-    // 1. Get primary supervisor
-    let target_sup = resolve_primary_supervisor_url(&state).await;
-    let api_key = state.settings.services.supervisor_api_key.clone();
-
-    let client = Client::new();
-    let url = format!("{}/api/controllers", target_sup);
-    
-    match client.get(&url).header("x-api-key", api_key).send().await {
-        Ok(resp) => {
-            let status = resp.status();
-            match resp.text().await {
-                Ok(body) => (status, body).into_response(),
-                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-            }
-        }
-        Err(e) => (StatusCode::BAD_GATEWAY, format!("Supervisor unreachable: {}", e)).into_response(),
+    match fetch_all_supervisors_controllers(&state).await {
+        Ok(all) => Json(all).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
     }
 }
 
@@ -1343,7 +1476,6 @@ pub async fn start_controller_proxy(
         return e.into_response();
     }
 
-    let mut target_sup = state.settings.services.supervisor_url.clone();
     let api_key = state.settings.services.supervisor_api_key.clone();
     let mut target_opc_tcp = state.settings.opcua.endpoint_url.clone();
     let mut auth_mode = state.settings.auth.mode.as_str().to_string();
@@ -1358,13 +1490,9 @@ pub async fn start_controller_proxy(
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
 
-    if let Ok(infra) = InfrastructureConfig::load_from_db(&state.settings.hmi_auth.database_url).await {
-        if let Some(from_payload) = target_sup_from_payload {
-            target_sup = from_payload;
-        } else if let Some(supervisor) = infra.supervisors.first() {
-            target_sup = supervisor.url.clone();
-        }
+    let target_sup = resolve_supervisor_for_controller(&state, &id, target_sup_from_payload.as_deref()).await;
 
+    if let Ok(infra) = InfrastructureConfig::load_from_db(&state.settings.hmi_auth.database_url).await {
         if let Some(opc) = infra.opc_servers.first() {
             if let Some(endpoint) = &opc.opc_endpoint {
                 if !endpoint.trim().is_empty() {
@@ -1373,7 +1501,11 @@ pub async fn start_controller_proxy(
             }
         }
 
-        if let Some(selected_supervisor) = infra.supervisors.iter().find(|sup| sup.url == target_sup) {
+        if let Some(selected_supervisor) = infra
+            .supervisors
+            .iter()
+            .find(|sup| sup.url.trim().trim_end_matches('/') == target_sup)
+        {
             if let Some(host_client) = infra
                 .controller_host_clients
                 .iter()
@@ -1392,6 +1524,7 @@ pub async fn start_controller_proxy(
 
     // Inject OPC URL into the payload if not present
     if let Some(obj) = payload.as_object_mut() {
+        obj.remove("target_supervisor");
         if !obj.contains_key("opc_url") {
             obj.insert("opc_url".to_string(), serde_json::json!(target_opc_tcp));
         }
@@ -1431,7 +1564,7 @@ pub async fn start_controller_proxy(
             if status.is_success() {
                 state
                     .auth
-                    .audit(Some(&user), "controller.start", Some(&id), "success", None)
+                    .audit(Some(&user), "controller.start", Some(&id), "success", Some(&target_sup))
                     .await;
             }
             match resp.text().await {
@@ -1451,17 +1584,24 @@ fn normalize_auth_mode_payload(mode: &str) -> &'static str {
     }
 }
 
+#[derive(Deserialize, Default)]
+pub struct TargetHostQuery {
+    pub target_supervisor: Option<String>,
+}
+
 pub async fn stop_controller_proxy(
     AxumPath(id): AxumPath<String>,
     State(state): State<AppState>,
     _: CsrfVerified,
     user: CurrentUser,
+    Query(query): Query<TargetHostQuery>,
 ) -> impl IntoResponse {
     if let Err(e) = user.require(Permission::ControllerLifecycle) {
         return e.into_response();
     }
 
-    let target_sup = resolve_primary_supervisor_url(&state).await;
+    let target_sup =
+        resolve_supervisor_for_controller(&state, &id, query.target_supervisor.as_deref()).await;
     let api_key = state.settings.services.supervisor_api_key.clone();
 
     let client = Client::new();
@@ -1473,7 +1613,7 @@ pub async fn stop_controller_proxy(
             if status.is_success() {
                 state
                     .auth
-                    .audit(Some(&user), "controller.stop", Some(&id), "success", None)
+                    .audit(Some(&user), "controller.stop", Some(&id), "success", Some(&target_sup))
                     .await;
             }
             match resp.text().await {
@@ -1490,13 +1630,23 @@ pub async fn set_controller_autostart_proxy(
     State(state): State<AppState>,
     _: CsrfVerified,
     user: CurrentUser,
-    Json(payload): Json<serde_json::Value>,
+    Json(mut payload): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     if let Err(e) = user.require(Permission::ControllerLifecycle) {
         return e.into_response();
     }
 
-    let target_sup = resolve_primary_supervisor_url(&state).await;
+    let target_sup_from_payload = payload
+        .get("target_supervisor")
+        .and_then(|v| v.as_str())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    if let Some(obj) = payload.as_object_mut() {
+        obj.remove("target_supervisor");
+    }
+
+    let target_sup =
+        resolve_supervisor_for_controller(&state, &id, target_sup_from_payload.as_deref()).await;
     let api_key = state.settings.services.supervisor_api_key.clone();
 
     let client = Client::new();
@@ -1513,7 +1663,8 @@ pub async fn set_controller_autostart_proxy(
             let status = resp.status();
             if status.is_success() {
                 let detail = format!(
-                    "autostart={}, boot_mode={}",
+                    "host={}, autostart={}, boot_mode={}",
+                    target_sup,
                     payload.get("autostart").and_then(|v| v.as_bool()).unwrap_or(false),
                     payload.get("boot_mode").and_then(|v| v.as_i64()).unwrap_or(1)
                 );
@@ -1534,6 +1685,7 @@ pub async fn set_controller_autostart_proxy(
 #[derive(Deserialize)]
 pub struct LogTailQuery {
     pub lines: Option<usize>,
+    pub target_supervisor: Option<String>,
 }
 
 pub async fn get_controller_logs_proxy(
@@ -1546,7 +1698,8 @@ pub async fn get_controller_logs_proxy(
         return e.into_response();
     }
 
-    let target_sup = resolve_primary_supervisor_url(&state).await;
+    let target_sup =
+        resolve_supervisor_for_controller(&state, &id, query.target_supervisor.as_deref()).await;
     let api_key = state.settings.services.supervisor_api_key.clone();
 
     let lines = query.lines.unwrap_or(80);

@@ -67,6 +67,7 @@ pub struct SimDisplayCache {
     pub hist_dv: Vec<Vec<f64>>,
     pub hist_cv: Vec<Vec<f64>>,
     pub horizon: Option<SimHorizonSnapshot>,
+    pub last_interlocks: authrity_apc_engine::interlocks::InterlockOutcome,
 }
 
 impl SimDisplayCache {
@@ -81,6 +82,7 @@ impl SimDisplayCache {
         self.hist_dv = s.hist_dv.clone();
         self.hist_cv = s.hist_cv.clone();
         self.horizon = s.horizon.clone();
+        self.last_interlocks = s.last_interlocks.clone();
     }
 }
 
@@ -108,6 +110,8 @@ pub struct SimTabState {
     pub pinned_dvs: Vec<bool>,
     pub pinned_cvs: Vec<bool>,
     pub mv_windup: Vec<MvWindupStatus>,
+    pub permissive_vals: Vec<f64>,
+    pub pending_reset_interlocks: bool,
 
     // Deferred action flags (triggered from ribbon or pop-out window)
     pub pending_solve: bool,
@@ -139,6 +143,8 @@ impl Default for SimTabState {
             pinned_dvs: Vec::new(),
             pinned_cvs: Vec::new(),
             mv_windup: Vec::new(),
+            permissive_vals: Vec::new(),
+            pending_reset_interlocks: false,
             pending_solve: false,
             pending_init: false,
             pending_step_one: false,
@@ -163,6 +169,8 @@ impl SimTabState {
         self.pinned_dvs.clear();
         self.pinned_cvs.clear();
         self.mv_windup.clear();
+        self.permissive_vals.clear();
+        self.pending_reset_interlocks = false;
     }
 
     pub fn ensure_pins_synced(&mut self, ctrl: &StudioController) {
@@ -175,6 +183,14 @@ impl SimTabState {
         }
         if self.mv_windup.len() != n_mv {
             self.mv_windup = vec![MvWindupStatus::Free; n_mv];
+        }
+        if self.permissive_vals.len() != ctrl.master.permissive_tags.len() {
+            self.permissive_vals = ctrl
+                .master
+                .permissive_tags
+                .iter()
+                .map(|p| p.initial_value)
+                .collect();
         }
         if self.pinned_dvs.len() != n_dv {
             self.pinned_dvs = vec![false; n_dv];
@@ -208,6 +224,11 @@ impl SimTabState {
         sess.extra_dead_steps = self.extra_dead_steps;
         sess.noise_std = self.noise_std;
         sess.mv_windup = self.mv_windup.clone();
+        sess.permissive_vals = self.permissive_vals.clone();
+        if self.pending_reset_interlocks {
+            sess.pending_reset_interlocks = true;
+            self.pending_reset_interlocks = false;
+        }
         self.display.sync_from(&sess);
 
         let mut ctrl_clone = ctrl.clone();
@@ -795,6 +816,80 @@ pub fn show(
                     }
                 });
         });
+
+        // --- Optional Phase-0 Interlocks & Permissive Test Strip (shown when configured) ---
+        if !ctrl.master.permissive_tags.is_empty() || !ctrl.master.interlocks.is_empty() {
+            ui.add_space(10.0);
+            tokens.card_block(ui, |ui| {
+                let il = &state.display.last_interlocks;
+                ui.horizontal_wrapped(|ui| {
+                    tokens.section_micro_label(
+                        ui,
+                        &format!(
+                            "Phase-0 Interlocks ({} active / {})",
+                            il.active_count,
+                            ctrl.master.interlocks.len()
+                        ),
+                        if il.active_count > 0 { tokens.danger } else { tokens.ok },
+                    );
+                    if let Some(reason) = il.shed_to_off.as_ref().or(il.drop_to_open_loop.as_ref()) {
+                        ui.label(
+                            RichText::new(format!("CONTROLLER SHED: {}", reason))
+                                .small()
+                                .strong()
+                                .color(tokens.danger),
+                        );
+                    }
+                    let has_latched = il.statuses.iter().any(|s| s.latched_hold);
+                    if has_latched && ui.small_button("Reset Latched").clicked() {
+                        state.pending_reset_interlocks = true;
+                        state.pending_step_one = true;
+                    }
+                });
+
+                if !ctrl.master.permissive_tags.is_empty() {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Permissives:").small().strong().color(tokens.text_secondary));
+                        for (pi, perm) in ctrl.master.permissive_tags.iter().enumerate() {
+                            if let Some(v) = state.permissive_vals.get_mut(pi) {
+                                ui.label(RichText::new(&perm.name).small().monospace().color(tokens.info));
+                                num_f64(ui, v).width(54.0).decimals(2).enabled(!busy).show();
+                            }
+                        }
+                    });
+                }
+
+                if !il.statuses.is_empty() {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for st in &il.statuses {
+                            let col = if !st.enabled {
+                                tokens.text_muted
+                            } else if st.tripped {
+                                tokens.danger
+                            } else if st.condition_true {
+                                tokens.warn
+                            } else {
+                                tokens.ok
+                            };
+                            let lbl = if st.tripped {
+                                if st.latched_hold {
+                                    format!("{}: LATCHED", st.name)
+                                } else {
+                                    format!("{}: TRIPPED", st.name)
+                                }
+                            } else if st.condition_true {
+                                format!("{}: DELAY {:.0}/{:.0}s", st.name, st.on_elapsed_sec, st.on_delay_sec)
+                            } else {
+                                format!("{}: ARMED", st.name)
+                            };
+                            draw_badge(ui, &lbl, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 28), col);
+                        }
+                    });
+                }
+            });
+        }
 
         ui.add_space(10.0);
 

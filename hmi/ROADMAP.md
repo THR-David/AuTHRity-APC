@@ -6,9 +6,9 @@ Focused roadmap for the real-time WebSocket HMI (`hmi/` Rust Axum backend + Reac
 
 ---
 
-## Completed Baseline (AuTHRity 2.0)
+## Completed Baseline
 
-- [x] **AuTHRity 2.0 Tag Contract & Unified Suite UI**:
+- [x] **Pure-RCAS Tag Contract & Unified Suite UI**:
   - Pure `[LowLimit, HighLimit]` CV Setpoint/Zone display (`Low == High` badge), single read-only DCS `SP` column (with `SP_Target` diagnostic tooltip), native DCS RCAS (`Mode == 3`, zero `ModeTarget`), live global `Robustness` dial, read-only `P` / `M` / `Ts` metadata, and full-horizon blocked `FuturePlan` curves.
   - Two-sub-tab live **Tuning** UI (`Limits & Economics` + Engineer-only `Advanced Dynamics`: split `RankHigh/Low`, `SS/Dyn ECE`, `BiasFilter`, `LpCost`, `MaxUp`/`MaxDn`, `MaxSsMove`, `MinMove`, `PvSpTol`) with `SaveConfiguration` persistence.
   - Model Studio-aligned **Master Model Matrix** (`ModelsTab.tsx`: Inputs as rows, CVs as columns, shared column Y-scale, inline Y-bounds & gain readouts, `RAMP` badges, and click-to-inspect curve modal).
@@ -38,7 +38,7 @@ Focused roadmap for the real-time WebSocket HMI (`hmi/` Rust Axum backend + Reac
 
 ---
 
-## Phase 2: Operator UX & AuTHRity 2.0 Feature Parity
+## Phase 2: Operator UX & Runtime Feature Parity
 
 - [ ] **Interlocks & Permissives View**: Live panel displaying active Phase-0 interlock conditions, trip timers, latched resets (with RBAC + audit logging), and `WhyOff` root-cause drill-down once Interlocks land in `apc_engine`.
 - [ ] **Pre/Post-Solve User Entries Panel**: Safe operator/engineer entry grid for model-defined `User Entries` (with range validation and audit logging) once Online Calculations land in `apc_engine`.

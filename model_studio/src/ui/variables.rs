@@ -6,7 +6,10 @@
 //   • DVs Table (Typical Move, Limits, Validity Clamps)
 
 use crate::model::{
-    DisturbanceModel, MvOptType, StudioCv, StudioDv, StudioMv, VariableTransform,
+    ClauseCombinator, DisturbanceModel, IdentifyCvGuardAction, IdentifyStrategy, InterlockAction,
+    InterlockClause, InterlockField, InterlockOperator, InterlockRule, InterlockScope, MvOptType,
+    PermissiveTag, StudioCv, StudioDv,
+    StudioMv, VariableTransform,
 };
 use crate::theme::ThemeTokens;
 use crate::ui::help::{card_help_button, HelpTopic};
@@ -763,6 +766,531 @@ pub fn show(ui: &mut egui::Ui, ctrl: &mut crate::project::StudioController, toke
                 if model.cvs.len() > 1 {
                     model.remove_cv_row(idx);
                 }
+            }
+        });
+
+        ui.add_space(10.0);
+
+        // --- Phase-0 Interlocks & External Permissive Tags ---
+        tokens.card_block(ui, |ui| {
+            ui.horizontal(|ui| {
+                tokens.section_micro_label(
+                    ui,
+                    &format!(
+                        "Phase-0 Operational Interlocks ({}) & External Permissive Tags ({})",
+                        model.interlocks.len(),
+                        model.permissive_tags.len()
+                    ),
+                    tokens.warn,
+                );
+                if ui.small_button("+ Add Interlock").clicked() {
+                    let default_tag = model
+                        .dvs
+                        .first()
+                        .map(|d| d.name.clone())
+                        .or_else(|| model.cvs.first().map(|c| c.name.clone()))
+                        .or_else(|| model.permissive_tags.first().map(|p| p.name.clone()))
+                        .unwrap_or_default();
+                    let mut rule = InterlockRule::default();
+                    rule.name = format!("Interlock_{}", model.interlocks.len() + 1);
+                    rule.condition.tag = default_tag;
+                    model.interlocks.push(rule);
+                }
+                if ui.small_button("+ Add Permissive Tag").clicked() {
+                    let idx = model.permissive_tags.len() + 1;
+                    model.permissive_tags.push(PermissiveTag {
+                        name: format!("PERM_{}", idx),
+                        description: "External read-only DCS permissive".to_string(),
+                        node_id: format!("PERM_{}:PV", idx),
+                        initial_value: 1.0,
+                    });
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Evaluated ahead of Stage 1 / Stage 2 every scan for model-validity shedding, analyzer bias freeze, and per-MV clamping (hard safety trips stay in the DCS/SIS).",
+                )
+                .small()
+                .color(tokens.text_muted),
+            );
+
+            // External Permissive Tags sub-table
+            if !model.permissive_tags.is_empty() {
+                ui.add_space(6.0);
+                let mut rm_perm: Option<usize> = None;
+                egui::Grid::new("config_permissives_grid")
+                    .striped(true)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        for hdr in ["Permissive Name", "OPC UA NodeId", "Init Value", "Description", ""] {
+                            ui.label(RichText::new(hdr).small().strong().color(tokens.text_secondary));
+                        }
+                        ui.end_row();
+                        for (pi, perm) in model.permissive_tags.iter_mut().enumerate() {
+                            ui.add(egui::TextEdit::singleline(&mut perm.name).desired_width(130.0));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut perm.node_id)
+                                    .hint_text(format!("{}:PV", perm.name))
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_width(170.0),
+                            );
+                            num_f64(ui, &mut perm.initial_value).width(64.0).decimals(2).show();
+                            ui.add(egui::TextEdit::singleline(&mut perm.description).desired_width(220.0));
+                            if ui.small_button("×").clicked() {
+                                rm_perm = Some(pi);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                if let Some(pi) = rm_perm {
+                    model.permissive_tags.remove(pi);
+                }
+            }
+
+            // Interlocks rule rows
+            if !model.interlocks.is_empty() {
+                ui.add_space(8.0);
+                let mut all_tags: Vec<String> = Vec::new();
+                for p in &model.permissive_tags {
+                    all_tags.push(p.name.clone());
+                }
+                for dv in &model.dvs {
+                    all_tags.push(dv.name.clone());
+                }
+                for cv in &model.cvs {
+                    all_tags.push(cv.name.clone());
+                }
+                for mv in &model.mvs {
+                    all_tags.push(mv.name.clone());
+                }
+                let mv_names: Vec<String> = model.mvs.iter().map(|m| m.name.clone()).collect();
+                let cv_names: Vec<String> = model.cvs.iter().map(|c| c.name.clone()).collect();
+
+                let mut rm_il: Option<usize> = None;
+                for (ri, rule) in model.interlocks.iter_mut().enumerate() {
+                    tokens.subcard_block(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut rule.enabled, "");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut rule.name)
+                                    .hint_text("Rule name")
+                                    .desired_width(135.0),
+                            );
+
+                            ui.label(RichText::new("IF").small().strong().color(tokens.warn));
+                            egui::ComboBox::from_id_salt(("il_tag", ri))
+                                .width(130.0)
+                                .selected_text(if rule.condition.tag.is_empty() {
+                                    "(select tag)"
+                                } else {
+                                    rule.condition.tag.as_str()
+                                })
+                                .show_ui(ui, |ui| {
+                                    for t in &all_tags {
+                                        ui.selectable_value(&mut rule.condition.tag, t.clone(), t);
+                                    }
+                                });
+                            egui::ComboBox::from_id_salt(("il_fld", ri))
+                                .width(56.0)
+                                .selected_text(rule.condition.field.label())
+                                .show_ui(ui, |ui| {
+                                    for &f in InterlockField::ALL {
+                                        ui.selectable_value(&mut rule.condition.field, f, f.label());
+                                    }
+                                });
+                            egui::ComboBox::from_id_salt(("il_op", ri))
+                                .width(86.0)
+                                .selected_text(rule.condition.operator.label())
+                                .show_ui(ui, |ui| {
+                                    for &op in InterlockOperator::ALL {
+                                        ui.selectable_value(&mut rule.condition.operator, op, op.label());
+                                    }
+                                });
+                            if rule.condition.operator != InterlockOperator::IsBadQuality {
+                                num_f64(ui, &mut rule.condition.threshold)
+                                    .width(64.0)
+                                    .decimals(3)
+                                    .show();
+                            }
+
+                            // Optional 2nd AND/OR clause toggle
+                            if rule.secondary_condition.is_none() {
+                                if ui.small_button("+ AND/OR").clicked() {
+                                    rule.secondary_combinator = Some(ClauseCombinator::And);
+                                    rule.secondary_condition = Some(InterlockClause {
+                                        tag: all_tags.first().cloned().unwrap_or_default(),
+                                        field: InterlockField::Pv,
+                                        operator: InterlockOperator::Lt,
+                                        threshold: 0.0,
+                                    });
+                                }
+                            } else {
+                                let mut comb = rule.secondary_combinator.unwrap_or(ClauseCombinator::And);
+                                egui::ComboBox::from_id_salt(("il_comb", ri))
+                                    .width(54.0)
+                                    .selected_text(comb.label())
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut comb, ClauseCombinator::And, "AND");
+                                        ui.selectable_value(&mut comb, ClauseCombinator::Or, "OR");
+                                    });
+                                rule.secondary_combinator = Some(comb);
+                                if let Some(sec) = rule.secondary_condition.as_mut() {
+                                    egui::ComboBox::from_id_salt(("il_tag2", ri))
+                                        .width(120.0)
+                                        .selected_text(if sec.tag.is_empty() { "(tag)" } else { sec.tag.as_str() })
+                                        .show_ui(ui, |ui| {
+                                            for t in &all_tags {
+                                                ui.selectable_value(&mut sec.tag, t.clone(), t);
+                                            }
+                                        });
+                                    egui::ComboBox::from_id_salt(("il_fld2", ri))
+                                        .width(52.0)
+                                        .selected_text(sec.field.label())
+                                        .show_ui(ui, |ui| {
+                                            for &f in InterlockField::ALL {
+                                                ui.selectable_value(&mut sec.field, f, f.label());
+                                            }
+                                        });
+                                    egui::ComboBox::from_id_salt(("il_op2", ri))
+                                        .width(80.0)
+                                        .selected_text(sec.operator.label())
+                                        .show_ui(ui, |ui| {
+                                            for &op in InterlockOperator::ALL {
+                                                ui.selectable_value(&mut sec.operator, op, op.label());
+                                            }
+                                        });
+                                    if sec.operator != InterlockOperator::IsBadQuality {
+                                        num_f64(ui, &mut sec.threshold).width(60.0).decimals(3).show();
+                                    }
+                                }
+                                if ui.small_button("−").on_hover_text("Remove 2nd clause").clicked() {
+                                    rule.secondary_combinator = None;
+                                    rule.secondary_condition = None;
+                                }
+                            }
+
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("×").on_hover_text("Delete interlock").clicked() {
+                                    rm_il = Some(ri);
+                                }
+                            });
+                        });
+
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("THEN").small().strong().color(tokens.info));
+                            let old_scope = rule.scope;
+                            egui::ComboBox::from_id_salt(("il_scope", ri))
+                                .width(84.0)
+                                .selected_text(rule.scope.label())
+                                .show_ui(ui, |ui| {
+                                    for &sc in InterlockScope::ALL {
+                                        ui.selectable_value(&mut rule.scope, sc, sc.label());
+                                    }
+                                });
+                            if rule.scope != old_scope {
+                                rule.action = InterlockAction::default_for_scope(rule.scope);
+                                rule.target = match rule.scope {
+                                    InterlockScope::Controller => String::new(),
+                                    InterlockScope::Mv => mv_names.first().cloned().unwrap_or_default(),
+                                    InterlockScope::Cv => cv_names.first().cloned().unwrap_or_default(),
+                                };
+                            }
+
+                            match rule.scope {
+                                InterlockScope::Mv => {
+                                    egui::ComboBox::from_id_salt(("il_tgt_mv", ri))
+                                        .width(120.0)
+                                        .selected_text(if rule.target.is_empty() { "(MV)" } else { rule.target.as_str() })
+                                        .show_ui(ui, |ui| {
+                                            for m in &mv_names {
+                                                ui.selectable_value(&mut rule.target, m.clone(), m);
+                                            }
+                                        });
+                                }
+                                InterlockScope::Cv => {
+                                    egui::ComboBox::from_id_salt(("il_tgt_cv", ri))
+                                        .width(120.0)
+                                        .selected_text(if rule.target.is_empty() { "(CV)" } else { rule.target.as_str() })
+                                        .show_ui(ui, |ui| {
+                                            for c in &cv_names {
+                                                ui.selectable_value(&mut rule.target, c.clone(), c);
+                                            }
+                                        });
+                                }
+                                InterlockScope::Controller => {}
+                            }
+
+                            let allowed_actions = InterlockAction::for_scope(rule.scope);
+                            if !allowed_actions.contains(&rule.action) {
+                                rule.action = allowed_actions[0];
+                            }
+                            egui::ComboBox::from_id_salt(("il_act", ri))
+                                .width(130.0)
+                                .selected_text(rule.action.label())
+                                .show_ui(ui, |ui| {
+                                    for &act in allowed_actions {
+                                        ui.selectable_value(&mut rule.action, act, act.label());
+                                    }
+                                });
+
+                            ui.label(RichText::new("On:").small().color(tokens.text_muted));
+                            num_f64(ui, &mut rule.on_delay_sec)
+                                .width(44.0)
+                                .range(0.0..=3600.0)
+                                .decimals(0)
+                                .suffix("s")
+                                .show();
+                            ui.label(RichText::new("Clear:").small().color(tokens.text_muted));
+                            num_f64(ui, &mut rule.clear_delay_sec)
+                                .width(44.0)
+                                .range(0.0..=3600.0)
+                                .decimals(0)
+                                .suffix("s")
+                                .show();
+                            ui.checkbox(&mut rule.latched, "Latched")
+                                .on_hover_text("Requires explicit Reset after condition clears");
+                            ui.label(RichText::new("WhyOff:").small().color(tokens.text_muted));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut rule.why_off_message)
+                                    .hint_text("Reason shown in HMI")
+                                    .desired_width(175.0),
+                            );
+                        });
+                    });
+                    ui.add_space(4.0);
+                }
+                if let Some(ri) = rm_il {
+                    model.interlocks.remove(ri);
+                }
+            }
+        });
+
+        ui.add_space(10.0);
+
+        // --- AuTHRity Identify (MV-Bounded & Opt-In CV Guard Excitation) Defaults ---
+        let mv_specs: Vec<(String, f64, f64, f64)> = model
+            .mvs
+            .iter()
+            .map(|m| (m.name.clone(), m.low, m.high, m.max_move))
+            .collect();
+        let cv_specs: Vec<(String, f64, f64, f64, f64)> = model
+            .cvs
+            .iter()
+            .map(|c| (c.name.clone(), c.low, c.high, c.low_low, c.high_high))
+            .collect();
+        let mv_mismatch = model.identify.mvs.len() != mv_specs.len()
+            || model
+                .identify
+                .mvs
+                .iter()
+                .zip(mv_specs.iter())
+                .any(|(a, b)| a.mv_name != b.0 || a.test_low.is_none() || a.test_high.is_none());
+        let cv_mismatch = model.identify.cvs.len() != cv_specs.len()
+            || model
+                .identify
+                .cvs
+                .iter()
+                .zip(cv_specs.iter())
+                .any(|(a, b)| a.cv_name != b.0);
+        if mv_mismatch || cv_mismatch {
+            model.identify = model.identify.normalized_for_vars(&mv_specs, &cv_specs);
+        }
+
+        let enabled_id_mvs = model
+            .identify
+            .mvs
+            .iter()
+            .filter(|m| m.enabled && m.amplitude > 1e-9)
+            .count();
+        let protected_id_cvs = model.identify.cvs.iter().filter(|c| c.protect).count();
+        egui::CollapsingHeader::new(
+            RichText::new(format!(
+                "AuTHRity Identify Defaults ({}/{} MVs, {}/{} Protected CVs, {})",
+                enabled_id_mvs,
+                model.identify.mvs.len(),
+                protected_id_cvs,
+                model.identify.cvs.len(),
+                model.identify.strategy.label()
+            ))
+            .strong()
+            .color(tokens.text_primary),
+        )
+        .id_salt("cfg_identify_defaults_hdr")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(
+                    "Default MV test envelopes [Test Low, Test High] and opt-in CV guards deployed with this controller (editable live by Engineers/Admins in HMI → Identify).",
+                )
+                .small()
+                .color(tokens.text_muted),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Strategy:").small().color(tokens.text_muted));
+                egui::ComboBox::from_id_salt("cfg_id_strategy")
+                    .width(185.0)
+                    .selected_text(model.identify.strategy.label())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut model.identify.strategy,
+                            IdentifyStrategy::OpenLoopBounded,
+                            IdentifyStrategy::OpenLoopBounded.label(),
+                        );
+                        ui.selectable_value(
+                            &mut model.identify.strategy,
+                            IdentifyStrategy::ConstrainedSeedModel,
+                            IdentifyStrategy::ConstrainedSeedModel.label(),
+                        );
+                    });
+                ui.add_space(8.0);
+                ui.label(RichText::new("Duration (min):").small().color(tokens.text_muted));
+                ui.add(
+                    egui::DragValue::new(&mut model.identify.duration_min)
+                        .range(1.0..=10080.0)
+                        .speed(5.0),
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new("Active Group:").small().color(tokens.text_muted));
+                egui::ComboBox::from_id_salt("cfg_id_active_grp")
+                    .width(96.0)
+                    .selected_text(if model.identify.active_group == 0 {
+                        "All (0)".to_string()
+                    } else {
+                        format!("Group {}", model.identify.active_group)
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut model.identify.active_group, 0, "All (0)");
+                        for g in 1..=4 {
+                            ui.selectable_value(
+                                &mut model.identify.active_group,
+                                g,
+                                format!("Group {}", g),
+                            );
+                        }
+                    });
+                ui.add_space(8.0);
+                ui.label(RichText::new("Stagger (scans):").small().color(tokens.text_muted));
+                ui.add(egui::DragValue::new(&mut model.identify.min_stagger_scans).range(0..=60));
+                ui.add_space(8.0);
+                ui.checkbox(&mut model.identify.multi_level, "Multi-Level (±Δu, ±0.5Δu)");
+                ui.add_space(8.0);
+                ui.label(RichText::new("CV Guard:").small().color(tokens.text_muted));
+                egui::ComboBox::from_id_salt("cfg_id_cv_guard")
+                    .width(115.0)
+                    .selected_text(model.identify.cv_guard_action.label())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut model.identify.cv_guard_action,
+                            IdentifyCvGuardAction::Hold,
+                            IdentifyCvGuardAction::Hold.label(),
+                        );
+                        ui.selectable_value(
+                            &mut model.identify.cv_guard_action,
+                            IdentifyCvGuardAction::RevertToBase,
+                            IdentifyCvGuardAction::RevertToBase.label(),
+                        );
+                    });
+            });
+
+            if !model.identify.mvs.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("MV Safe Test Envelopes").small().strong().color(tokens.text_secondary));
+                egui::Grid::new("cfg_identify_mv_grid")
+                    .num_columns(8)
+                    .striped(true)
+                    .spacing([10.0, 4.0])
+                    .show(ui, |ui| {
+                        for h in ["Step", "MV Tag", "Test Low", "Test High", "±Step Δu", "Group", "Min Hold", "Max Hold"] {
+                            ui.label(RichText::new(h).small().strong().color(tokens.text_muted));
+                        }
+                        ui.end_row();
+                        for (mi, m) in model.identify.mvs.iter_mut().enumerate() {
+                            ui.checkbox(&mut m.enabled, "");
+                            ui.label(RichText::new(&m.mv_name).monospace().color(tokens.text_primary));
+                            let mut t_lo = m.test_low.unwrap_or(0.0);
+                            if ui
+                                .add(egui::DragValue::new(&mut t_lo).speed(0.1).max_decimals(3))
+                                .changed()
+                            {
+                                m.test_low = Some(t_lo);
+                            }
+                            let mut t_hi = m.test_high.unwrap_or(100.0);
+                            if ui
+                                .add(egui::DragValue::new(&mut t_hi).speed(0.1).max_decimals(3))
+                                .changed()
+                            {
+                                m.test_high = Some(t_hi);
+                            }
+                            ui.add(
+                                egui::DragValue::new(&mut m.amplitude)
+                                    .range(0.0..=1e6)
+                                    .speed(0.05)
+                                    .max_decimals(3),
+                            );
+                            egui::ComboBox::from_id_salt(("cfg_id_mv_grp", mi))
+                                .width(58.0)
+                                .selected_text(format!("G{}", m.group))
+                                .show_ui(ui, |ui| {
+                                    for g in 1..=4 {
+                                        ui.selectable_value(&mut m.group, g, format!("G{}", g));
+                                    }
+                                });
+                            ui.add(
+                                egui::DragValue::new(&mut m.min_hold_min)
+                                    .range(0.5..=1440.0)
+                                    .speed(0.5),
+                            );
+                            if m.max_hold_min < m.min_hold_min {
+                                m.max_hold_min = m.min_hold_min;
+                            }
+                            ui.add(
+                                egui::DragValue::new(&mut m.max_hold_min)
+                                    .range(m.min_hold_min..=1440.0)
+                                    .speed(1.0),
+                            );
+                            ui.end_row();
+                        }
+                    });
+            }
+
+            if !model.identify.cvs.is_empty() {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Opt-In Protected CVs (Unchecked = Free During Step Test)")
+                        .small()
+                        .strong()
+                        .color(tokens.text_secondary),
+                );
+                egui::Grid::new("cfg_identify_cv_grid")
+                    .num_columns(4)
+                    .striped(true)
+                    .spacing([12.0, 4.0])
+                    .show(ui, |ui| {
+                        for h in ["Protect", "CV Tag", "Guard Low", "Guard High"] {
+                            ui.label(RichText::new(h).small().strong().color(tokens.text_muted));
+                        }
+                        ui.end_row();
+                        for c in model.identify.cvs.iter_mut() {
+                            ui.checkbox(&mut c.protect, "");
+                            ui.label(RichText::new(&c.cv_name).monospace().color(tokens.text_primary));
+                            ui.add_enabled(
+                                c.protect,
+                                egui::DragValue::new(&mut c.guard_low)
+                                    .speed(0.1)
+                                    .max_decimals(3),
+                            );
+                            ui.add_enabled(
+                                c.protect,
+                                egui::DragValue::new(&mut c.guard_high)
+                                    .speed(0.1)
+                                    .max_decimals(3),
+                            );
+                            ui.end_row();
+                        }
+                    });
             }
         });
     });

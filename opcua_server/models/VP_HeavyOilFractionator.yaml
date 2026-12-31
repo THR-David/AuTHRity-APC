@@ -125,6 +125,41 @@ nodes:
     dataType: Int32
     initialValue: 0
 
+  - nodeId: "VP_HeavyOilFractionator:ActiveInterlocks"
+    nodeClass: Variable
+    browseName: "ActiveInterlocks"
+    displayName: "ActiveInterlocks"
+    dataType: Int32
+    initialValue: 0
+
+  - nodeId: "VP_HeavyOilFractionator:InterlockStatus"
+    nodeClass: Variable
+    browseName: "InterlockStatus"
+    displayName: "InterlockStatus"
+    dataType: String
+    initialValue: "[]"
+
+  - nodeId: "VP_HeavyOilFractionator:ResetInterlocks"
+    nodeClass: Variable
+    browseName: "ResetInterlocks"
+    displayName: "ResetInterlocks"
+    dataType: Boolean
+    initialValue: false
+
+  - nodeId: "VP_HeavyOilFractionator:IdentifyStatus"
+    nodeClass: Variable
+    browseName: "IdentifyStatus"
+    displayName: "IdentifyStatus"
+    dataType: String
+    initialValue: "{\"active\":false}"
+
+  - nodeId: "VP_HeavyOilFractionator:IdentifyConfig"
+    nodeClass: Variable
+    browseName: "IdentifyConfig"
+    displayName: "IdentifyConfig"
+    dataType: String
+    initialValue: "{}"
+
   - nodeId: "VP_HeavyOilFractionator:Eps1"
     nodeClass: Variable
     browseName: "Eps1"
@@ -1020,6 +1055,13 @@ nodes:
     dataType: Int32
     initialValue: 3
 
+  - nodeId: "TOP_DRAW_SP:Enabled"
+    nodeClass: Variable
+    browseName: "Enabled"
+    displayName: "Enabled"
+    dataType: Boolean
+    initialValue: true
+
   - nodeId: "TOP_DRAW_SP:WhyOff"
     nodeClass: Variable
     browseName: "WhyOff"
@@ -1173,6 +1215,13 @@ nodes:
     dataType: Int32
     initialValue: 3
 
+  - nodeId: "SIDE_DRAW_SP:Enabled"
+    nodeClass: Variable
+    browseName: "Enabled"
+    displayName: "Enabled"
+    dataType: Boolean
+    initialValue: true
+
   - nodeId: "SIDE_DRAW_SP:WhyOff"
     nodeClass: Variable
     browseName: "WhyOff"
@@ -1325,6 +1374,13 @@ nodes:
     displayName: "Mode"
     dataType: Int32
     initialValue: 3
+
+  - nodeId: "BTM_REFLUX_SP:Enabled"
+    nodeClass: Variable
+    browseName: "Enabled"
+    displayName: "Enabled"
+    dataType: Boolean
+    initialValue: true
 
   - nodeId: "BTM_REFLUX_SP:WhyOff"
     nodeClass: Variable

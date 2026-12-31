@@ -9,7 +9,11 @@ use authrity_apc_engine::config::{
     CvConfig, CvLimits, CvNodes, DvConfig, DvLimitNodes, DvLimits, DvNodes, LimitNodes, Metadata,
     MvConfig, MvLimits, MvNodes, MvOptimizationMode, Physics, Tuning, UnifiedModel, Variables,
 };
-pub use authrity_apc_engine::config::{DisturbanceModel, VariableTransform, WatchdogConfig};
+pub use authrity_apc_engine::config::{
+    ClauseCombinator, DisturbanceModel, IdentifyConfig, IdentifyCvGuardAction, IdentifyStrategy,
+    InterlockAction, InterlockClause, InterlockField, InterlockOperator, InterlockRule,
+    InterlockScope, PermissiveTag, VariableTransform, WatchdogConfig,
+};
 use nalgebra::DMatrix;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -571,6 +575,16 @@ pub struct StudioModel {
     pub mv_cell_meta: Vec<Vec<MasterCellMeta>>,
     #[serde(default)]
     pub dv_cell_meta: Vec<Vec<MasterCellMeta>>,
+
+    // Phase-0 Operational Interlocks & External Permissive Tags
+    #[serde(default)]
+    pub permissive_tags: Vec<PermissiveTag>,
+    #[serde(default)]
+    pub interlocks: Vec<InterlockRule>,
+
+    // AuTHRity Identify (Model-Based Constrained Excitation) Defaults
+    #[serde(default)]
+    pub identify: IdentifyConfig,
 }
 
 impl Default for StudioModel {
@@ -718,6 +732,9 @@ impl Default for StudioModel {
             dv_coefficients: Vec::new(),
             mv_cell_meta: Vec::new(),
             dv_cell_meta: Vec::new(),
+            permissive_tags: Vec::new(),
+            interlocks: Vec::new(),
+            identify: IdentifyConfig::default(),
         };
         m.materialize_fopdt_to_step_coefficients();
         m.kind = ModelKind::StepResponse;
@@ -2023,6 +2040,11 @@ impl StudioModel {
                     )),
                     op: self.deploy.resolve(&format!("MV:{}:OP", mv.name), &mv.name, "OP"),
                     mode: self.deploy.resolve(&format!("MV:{}:Mode", mv.name), &mv.name, "Mode"),
+                    enabled: Some(self.deploy.resolve(
+                        &format!("MV:{}:Enabled", mv.name),
+                        &mv.name,
+                        "Enabled",
+                    )),
                     why_off: Some(self.deploy.resolve(
                         &format!("MV:{}:WhyOff", mv.name),
                         &mv.name,
@@ -2128,7 +2150,24 @@ impl StudioModel {
             prediction_horizon: sys_n("PredictionHorizon"),
             control_horizon: sys_n("ControlHorizon"),
             sample_time: sys_n("SampleTime"),
+            active_interlocks: sys_n("ActiveInterlocks"),
+            interlock_status: sys_n("InterlockStatus"),
+            reset_interlocks: sys_n("ResetInterlocks"),
+            identify_status: sys_n("IdentifyStatus"),
+            identify_config: sys_n("IdentifyConfig"),
         });
+
+        let mv_specs: Vec<(String, f64, f64, f64)> = self
+            .mvs
+            .iter()
+            .map(|m| (m.name.clone(), m.low, m.high, m.max_move))
+            .collect();
+        let cv_specs: Vec<(String, f64, f64, f64, f64)> = self
+            .cvs
+            .iter()
+            .map(|c| (c.name.clone(), c.low, c.high, c.low_low, c.high_high))
+            .collect();
+        let identify = self.identify.normalized_for_vars(&mv_specs, &cv_specs);
 
         UnifiedModel {
             metadata: Metadata {
@@ -2150,6 +2189,9 @@ impl StudioModel {
             },
             variables: Variables { cvs, mvs, dvs },
             physics,
+            permissive_tags: self.permissive_tags.clone(),
+            interlocks: self.interlocks.clone(),
+            identify,
         }
     }
 
@@ -2271,6 +2313,9 @@ impl StudioModel {
             dv_coefficients: u.physics.dv_coefficients,
             mv_cell_meta: Vec::new(),
             dv_cell_meta: Vec::new(),
+            permissive_tags: u.permissive_tags,
+            interlocks: u.interlocks,
+            identify: u.identify,
         };
         model.sync_dimensions();
         // Always normalize to uniform StepResponse inside Model Studio (legacy parametric JSONs are materialized cleanly!)
@@ -2367,6 +2412,7 @@ impl StudioModel {
                         "sp_target": self.deploy.resolve(&format!("MV:{}:SP_Target", mv.name), &mv.name, "SP_Target"),
                         "op": mv.node_ids.op,
                         "mode": mv.node_ids.mode,
+                        "enabled": self.deploy.resolve(&format!("MV:{}:Enabled", mv.name), &mv.name, "Enabled"),
                         "why_off": self.deploy.resolve(&format!("MV:{}:WhyOff", mv.name), &mv.name, "WhyOff"),
                         "future_plan": mv.node_ids.future_plan,
                         "limits": {
@@ -2438,7 +2484,12 @@ impl StudioModel {
                 "robustness": sys_node("Robustness"),
                 "objective_function": sys_node("ObjectiveFunction"),
                 "save_configuration": sys_node("SaveConfiguration"),
-                "configuration_status": sys_node("ConfigurationStatus")
+                "configuration_status": sys_node("ConfigurationStatus"),
+                "active_interlocks": sys_node("ActiveInterlocks"),
+                "interlock_status": sys_node("InterlockStatus"),
+                "reset_interlocks": sys_node("ResetInterlocks"),
+                "identify_status": sys_node("IdentifyStatus"),
+                "identify_config": sys_node("IdentifyConfig")
             },
             "tuning": {
                 "prediction_horizon": u.tuning.prediction_horizon,
@@ -2458,7 +2509,10 @@ impl StudioModel {
             "physics": {
                 "step_coefficients": u.physics.step_coefficients,
                 "dv_coefficients": u.physics.dv_coefficients
-            }
+            },
+            "permissive_tags": u.permissive_tags,
+            "interlocks": u.interlocks,
+            "identify": u.identify
         });
 
         serde_json::to_string_pretty(&root).context("Failed to serialize model JSON")
@@ -2611,6 +2665,46 @@ impl StudioModel {
                 "String",
                 "Ready",
                 "Result of last live configuration save or reload",
+            ),
+            (
+                "ActiveInterlocks",
+                IoDirection::ApcToDcs,
+                false,
+                "Int32",
+                "0",
+                "Number of currently tripped Phase-0 interlocks",
+            ),
+            (
+                "InterlockStatus",
+                IoDirection::ApcToDcs,
+                false,
+                "String",
+                "[]",
+                "Live JSON status of all configured Phase-0 interlock rules",
+            ),
+            (
+                "ResetInterlocks",
+                IoDirection::Bidirectional,
+                false,
+                "Boolean",
+                "false",
+                "Operator/Engineer command to clear latched Phase-0 interlocks",
+            ),
+            (
+                "IdentifyStatus",
+                IoDirection::ApcToDcs,
+                false,
+                "String",
+                "{\"active\":false}",
+                "Live JSON telemetry for AuTHRity Identify constrained excitation mode",
+            ),
+            (
+                "IdentifyConfig",
+                IoDirection::Bidirectional,
+                false,
+                "String",
+                "{}",
+                "Engineer-only JSON configuration for AuTHRity Identify mode",
             ),
         ] {
             push_row(

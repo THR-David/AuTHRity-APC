@@ -6,7 +6,7 @@ Focused roadmap for operational reliability, OS service auto-start, worker super
 
 ---
 
-## Completed Baseline (AuTHRity 2.0)
+## Completed Baseline
 
 ### `apc_engine` (Controller Runtime)
 - [x] Pure `step_response` Two-Stage Ranked LP/QP + Sparse Dynamic QP DMC controller (`clarabel`) with split High/Low CV ranks, `SS ECE` / `Dyn ECE`, pure `[Low, High]` CV Setpoint/Zone bounds, MV `MinCost` / `MinMove` / `Target`, integrating/ramp CVs, DV feedforward, non-uniform increasing-spacing `move_blocking`, online `Robustness`, asymmetric `MaxUp`/`MaxDn`, directional anti-windup, `P_start` deadtime/inverse-response skip, 2-state DARE Kalman disturbance observers (`OutputStep` / `InputDisturbance` / `OutputRamp`), deadtime-compensated analyzer bias, intermittent analyzer hold, and PWL/Log nonlinear transforms.

@@ -245,6 +245,7 @@ pub fn classify_runtime_write(node_id: &str) -> RuntimeWriteKind {
         || lowered.ends_with(":pvsptol")
         || lowered.ends_with(":weight")
         || lowered.ends_with(":saveconfiguration")
+        || lowered.ends_with(":identifyconfig")
         || lowered.ends_with(":sp")
         || lowered.ends_with(":sp_target")
     {
@@ -264,6 +265,22 @@ pub fn required_runtime_write_permission(node_id: &str) -> Permission {
         RuntimeWriteKind::OperationalLimit => Permission::RuntimeWriteLimitsOperational,
         RuntimeWriteKind::Basic => Permission::RuntimeWriteBasic,
     }
+}
+
+/// Value-aware runtime write permission check:
+/// Operators may switch `OperatingMode` to 0 (Off), 1 (Open Loop), or 2 (Closed Loop) —
+/// including aborting an active Identify session back to Off/Open Loop — while entering
+/// `OperatingMode = 3` (AuTHRity Identify) requires Engineer/Admin (`RuntimeWriteLimitsSafety`).
+pub fn required_runtime_write_permission_for_value(
+    node_id: &str,
+    value: &serde_json::Value,
+) -> Permission {
+    if node_id.to_ascii_lowercase().ends_with(":operatingmode")
+        && value.as_f64().is_some_and(|v| v.round() as i64 == 3)
+    {
+        return Permission::RuntimeWriteLimitsSafety;
+    }
+    required_runtime_write_permission(node_id)
 }
 
 pub fn permission_audit_label(permission: Permission) -> &'static str {
@@ -1133,7 +1150,10 @@ pub fn shared(auth: AuthService) -> Arc<AuthService> {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_runtime_write, required_runtime_write_permission, Permission, Role, RuntimeWriteKind};
+    use super::{
+        classify_runtime_write, required_runtime_write_permission,
+        required_runtime_write_permission_for_value, Permission, Role, RuntimeWriteKind,
+    };
 
     fn can_write_number(role: Role, node_id: &str) -> bool {
         let permission = required_runtime_write_permission(node_id);
@@ -1149,6 +1169,7 @@ mod tests {
         assert_eq!(classify_runtime_write("Reactor:LowLowLimit"), RuntimeWriteKind::SafetyLimit);
         assert_eq!(classify_runtime_write("Reactor:HighHighLimit"), RuntimeWriteKind::SafetyLimit);
         assert_eq!(classify_runtime_write("VP_Splitter:SaveConfiguration"), RuntimeWriteKind::SafetyLimit);
+        assert_eq!(classify_runtime_write("VP_Splitter:IdentifyConfig"), RuntimeWriteKind::SafetyLimit);
         assert_eq!(classify_runtime_write("MV1:SP"), RuntimeWriteKind::SafetyLimit);
         assert_eq!(classify_runtime_write("MV1:SP_Target"), RuntimeWriteKind::SafetyLimit);
     }
@@ -1183,6 +1204,30 @@ mod tests {
         assert!(!can_write_number(Role::Operator, "MV1:LpCost"));
         assert!(!can_write_number(Role::Operator, "MV1:MaxUp"));
         assert!(!can_write_number(Role::Operator, "MV1:Weight"));
+    }
+
+    #[test]
+    fn identify_mode_and_config_are_engineer_only_while_operators_can_abort() {
+        let mode_3 = serde_json::json!(3);
+        let mode_1 = serde_json::json!(1);
+        let mode_0 = serde_json::json!(0);
+
+        let p_enter = required_runtime_write_permission_for_value("Unit:OperatingMode", &mode_3);
+        let p_abort_ol = required_runtime_write_permission_for_value("Unit:OperatingMode", &mode_1);
+        let p_abort_off = required_runtime_write_permission_for_value("Unit:OperatingMode", &mode_0);
+
+        assert_eq!(p_enter, Permission::RuntimeWriteLimitsSafety);
+        assert_eq!(p_abort_ol, Permission::RuntimeWriteBasic);
+        assert_eq!(p_abort_off, Permission::RuntimeWriteBasic);
+
+        assert!(!Role::Operator.allows(p_enter));
+        assert!(!can_write_number(Role::Operator, "Unit:IdentifyConfig"));
+        assert!(Role::Operator.allows(p_abort_ol));
+        assert!(Role::Operator.allows(p_abort_off));
+
+        assert!(Role::Engineer.allows(p_enter));
+        assert!(can_write_number(Role::Engineer, "Unit:IdentifyConfig"));
+        assert!(Role::Admin.allows(p_enter));
     }
 
     #[test]

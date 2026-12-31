@@ -21,6 +21,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   onDeployed
 }) => {
   const canManage = hasRoleAtLeast(currentRole, 'engineer');
+  const canResetInterlocks = hasRoleAtLeast(currentRole, 'operator');
   const tags = useTagStore(s => s.tags);
   const [modelSampleTime, setModelSampleTime] = useState<number>(0);
   
@@ -30,6 +31,10 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     {
       onSuccess: () => console.log('✅ Configuration saved successfully')
     }
+  );
+  const { isWriting: isResettingInterlocks, write: writeResetInterlocks } = useWriteNode(
+    `${systemPrefix}:ResetInterlocks`,
+    wsRef,
   );
   
   // Fetch model to get sample time
@@ -95,6 +100,33 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   const activeConstraints = tags[`${systemPrefix}:ActiveConstraints`]?.value;
   const robustness = tags[`${systemPrefix}:Robustness`]?.value;
   const lastRunTime = tags[`${systemPrefix}:LastRunTime`]?.value;
+  const activeInterlocksCount = Number(tags[`${systemPrefix}:ActiveInterlocks`]?.value ?? 0);
+  const rawInterlockJson = tags[`${systemPrefix}:InterlockStatus`]?.value;
+  const interlockRules: Array<{
+    name: string;
+    enabled: boolean;
+    scope: string;
+    target: string;
+    action: string;
+    condition_summary: string;
+    condition_true: boolean;
+    tripped: boolean;
+    latched: boolean;
+    latched_hold: boolean;
+    on_delay_sec: number;
+    on_elapsed_sec: number;
+    why_off: string;
+  }> = (() => {
+    if (typeof rawInterlockJson !== 'string' || !rawInterlockJson.trim()) return [];
+    try {
+      const parsed = JSON.parse(rawInterlockJson);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  })();
+  const hasLatchedInterlock = interlockRules.some(r => r.latched_hold);
+  const opModeNum = Number(tags[`${systemPrefix}:OperatingMode`]?.value ?? 0);
 
   return (
     <div className="space-y-4 animate-in fade-in duration-300">
@@ -152,10 +184,12 @@ export const ManageTab: React.FC<ManageTabProps> = ({
               <div className="text-center">
                 <div className="text-xs text-slate-400 uppercase">Mode</div>
                 <div className="text-xl font-bold">
-                  {tags[`${systemPrefix}:OperatingMode`]?.value === 2 ? (
-                    <span className="text-emerald-400">Engage</span>
-                  ) : tags[`${systemPrefix}:OperatingMode`]?.value === 1 ? (
-                    <span className="text-blue-400">Monitor</span>
+                  {opModeNum === 3 ? (
+                    <span className="text-violet-400">Identify</span>
+                  ) : opModeNum === 2 ? (
+                    <span className="text-emerald-400">Closed Loop</span>
+                  ) : opModeNum === 1 ? (
+                    <span className="text-blue-400">Open Loop</span>
                   ) : (
                     <span className="text-slate-500">Off</span>
                   )}
@@ -250,6 +284,86 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+
+          {/* PHASE-0 INTERLOCKS & PERMISSIVES */}
+          <div className="bg-slate-900/50 rounded-xl border-2 border-slate-700/50 overflow-hidden shadow-lg">
+            <div className={`px-4 py-2 border-b-2 flex items-center justify-between ${
+              activeInterlocksCount > 0
+                ? 'bg-red-950/50 border-red-500/40'
+                : 'bg-slate-800/80 border-slate-700'
+            }`}>
+              <h3 className="font-extrabold text-slate-100 text-xs tracking-wide uppercase flex items-center gap-2">
+                <span>Phase-0 Interlocks</span>
+                <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                  activeInterlocksCount > 0
+                    ? 'bg-red-900/70 text-red-200 border border-red-500/40'
+                    : 'bg-emerald-950/60 text-emerald-300 border border-emerald-500/30'
+                }`}>
+                  {activeInterlocksCount} Active / {interlockRules.length}
+                </span>
+              </h3>
+              {hasLatchedInterlock && canResetInterlocks && (
+                <button
+                  onClick={() => !isResettingInterlocks && writeResetInterlocks(true)}
+                  disabled={isResettingInterlocks}
+                  className="px-2.5 py-1 rounded text-[11px] font-bold bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white transition"
+                >
+                  {isResettingInterlocks ? 'Resetting...' : 'Reset Latched'}
+                </button>
+              )}
+            </div>
+            <div className="p-4 space-y-2">
+              {interlockRules.length === 0 ? (
+                <div className="text-xs text-slate-500 italic">
+                  No Phase-0 interlocks configured in this model (configure in Model Studio → Configuration).
+                </div>
+              ) : (
+                interlockRules.map((r, idx) => (
+                  <div
+                    key={`${r.name}-${idx}`}
+                    className={`p-2.5 rounded border text-xs ${
+                      r.tripped
+                        ? 'bg-red-950/30 border-red-500/40'
+                        : r.condition_true
+                          ? 'bg-amber-950/30 border-amber-500/40'
+                          : 'bg-slate-800/40 border-slate-700/70'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-200">{r.name}</span>
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono uppercase font-bold ${
+                        !r.enabled
+                          ? 'bg-slate-800 text-slate-500'
+                          : r.tripped
+                            ? 'bg-red-900/70 text-red-200'
+                            : r.condition_true
+                              ? 'bg-amber-900/70 text-amber-200'
+                              : 'bg-emerald-950/60 text-emerald-300'
+                      }`}>
+                        {!r.enabled
+                          ? 'Disabled'
+                          : r.latched_hold
+                            ? 'Latched'
+                            : r.tripped
+                              ? 'Tripped'
+                              : r.condition_true
+                                ? `Delay ${Math.round(r.on_elapsed_sec)}/${Math.round(r.on_delay_sec)}s`
+                                : 'Armed'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-400 mt-1">
+                      IF {r.condition_summary} → {r.scope}{r.target ? ` (${r.target})` : ''}: {r.action}
+                    </div>
+                    {r.tripped && r.why_off && (
+                      <div className="text-[11px] font-mono text-amber-300 mt-1">
+                        WhyOff: {r.why_off}
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
             </div>
           </div>
 

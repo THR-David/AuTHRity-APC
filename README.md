@@ -10,11 +10,11 @@ AuTHRity is an end-to-end platform for modeling, simulating, deploying, and oper
 
 AuTHRity separates offline engineering, real-time control execution, supervision, operator HMI, and process simulation across clean Rust services sharing a single pure-RCAS OPC UA tag contract:
 
-- **`model_studio`** *(Native Rust / `egui` APC Modeling Workbench)* — Step-test data acquisition (`.clc`, CSV/TXT, QuestDB), non-destructive vector conditioning, Multi-TTSS Block-Hankel SVD **Subspace** + **Regularized FIR** identification (with exact steady-state gain Clarabel QP constraints), **Convoluted Cases** (cascade convolution & linear curve synthesis), Master Model assembly with **Curve Workbench**, **Visual RGA Gain Matrix & Collinearity Explorer**, **LP Cost Calculator**, **Stage-1 Steady-State Simulator**, interactive **Dynamic Simulator** (with multi-monitor Pop-Out Trend Wall), multi-controller gzip `.amsp` workspaces with Undo/Redo, and single-gateway deployment (`.json` / SHA-256 `.zip` Release Bundles).
-- **`apc_engine`** *(Controller Runtime)* — Pure `step_response` Two-Stage Ranked LP/QP + Sparse Dynamic QP DMC controller (`clarabel`) executing over OPC UA with split High/Low CV ranks, `Dyn ECE`, pure `[Low, High]` Setpoint/Zone bounds, integrating/ramp CVs, non-uniform `move_blocking`, online `Robustness`, Kalman disturbance observers (`OutputStep`, `InputDisturbance`, `OutputRamp`), deadtime-compensated analyzer bias, nonlinear PWL/Log transforms, directional anti-windup, watchdog shedding, and Pure Native DCS Remote Cascade (`Mode == 3`, split unidirectional `SP` / `SP_Target`).
-- **`controller_host`** *(Single-Gateway Supervisor)* — Stores versioned model JSONs, validates `step_response` `.json` or SHA-256 `.zip` Release Bundles, automatically generates pure-RCAS OPC UA node maps and non-destructively merges them into `opcua_server`, and starts/stops `apc_engine` worker processes.
-- **`hmi`** *(Rust Axum Backend + React/TS Frontend)* — Real-time WebSocket operator/engineer HMI with Auth/RBAC (SQLite + Argon2id, audit log), QuestDB historian trends, live `SP` vs `SP_Target` / `Robustness` / `WhyOff` / `CV:Status` / `ActiveConstraints` diagnostics, and single-file `.json` / `.zip` Release Bundle deployment.
-- **`opcua_server`** *(OPC UA Process Server)* — Hosts the live process namespace with non-destructive YAML node merge hot-reload (preserving active operator limits and values) and endpoint security management.
+- **`model_studio`** *(Native Rust / `egui` APC Modeling Workbench)* — Step-test data acquisition (`.clc`, CSV/TXT, QuestDB), non-destructive vector conditioning, Multi-TTSS Block-Hankel SVD **Subspace** + **Regularized FIR** identification (with exact steady-state gain Clarabel QP constraints), **Convoluted Cases** (cascade convolution & linear curve synthesis), Master Model assembly with **Curve Workbench** & right-click Case-to-Master Curve Copy/Paste, **Visual RGA Gain Matrix & Collinearity Explorer**, **LP Cost Calculator**, **Stage-1 Steady-State Simulator**, interactive **Dynamic Simulator** (with multi-monitor Pop-Out Trend Wall), multi-controller gzip `.amsp` workspaces with Undo/Redo, global top-bar **Online** Host workspace (Saved Host Profiles, live snapshots, log tail, Open as Project / Import Sibling), and single-gateway deployment (`.json` / SHA-256 `.zip` Release Bundles).
+- **`apc_engine`** *(Controller Runtime)* — Pure `step_response` Two-Stage Ranked LP/QP + Sparse Dynamic QP DMC controller (`clarabel`) executing over OPC UA with split High/Low CV ranks, `Dyn ECE`, pure `[Low, High]` Setpoint/Zone bounds, integrating/ramp CVs, non-uniform `move_blocking`, online `Robustness`, Kalman disturbance observers (`OutputStep`, `InputDisturbance`, `OutputRamp`), deadtime-compensated analyzer bias, nonlinear PWL/Log transforms, directional anti-windup, watchdog shedding, graceful bumpless shutdown (`--stop-file` / signals), safe boot modes (`--boot-mode 0|1`), and Pure Native DCS Remote Cascade (`Mode == 3`, split unidirectional `SP` / `SP_Target`).
+- **`controller_host`** *(Single-Gateway Supervisor)* — Stores versioned model JSONs, validates `step_response` `.json` or SHA-256 `.zip` Release Bundles, automatically generates pure-RCAS OPC UA node maps and non-destructively merges them into `opcua_server`, persists desired runtime state (`runtime_state.json`) for safe boot auto-resume (`OFF` / `OPEN LOOP`), supervises worker restarts with exponential backoff & crash-loop protection, and gracefully stops workers bumplessly on shutdown.
+- **`hmi`** *(Rust Axum Backend + React/TS Frontend)* — Real-time WebSocket operator/engineer HMI with Auth/RBAC (SQLite + Argon2id, persistent sessions, audit log), multi-host Controller Host registry, QuestDB historian trends, live `SP` vs `SP_Target` / `Robustness` / `WhyOff` / `CV:Status` / `ActiveConstraints` diagnostics, per-controller **Auto-Start on Boot** controls, and single-file `.json` / `.zip` Release Bundle deployment.
+- **`opcua_server`** *(OPC UA Process Server)* — Hosts the live process namespace with non-destructive YAML node merge hot-reload (preserving active operator limits and values), automatic X.509 certificate SAN generation covering configured LAN IPs/hosts, and endpoint security management.
 - **`virtual_plant`** *(Pure-RCAS Plant Simulator & Step-Test Generator)* — Three built-in plants + an optional generic model-driven runner, all enforcing native DCS RCAS (`SP`/`SP_Target` + heartbeat watchdog), plus built-in `--generate-steptest` CSV and `--extract-model` JSON/YAML CLI modes.
 
 ---
@@ -59,6 +59,22 @@ Pre-built binaries are attached to [GitHub Releases](../../releases) — no Rust
   3. Open a controller (`VP_PassBalancing`, `VP_Splitter`, or `VP_HeavyOilFractionator`), start it under **Manage**, and switch the header mode selector from **OFF** → **OPEN LOOP** → **CLOSED LOOP**.
 
 *(Windows note: pre-release `.exe` binaries are currently unsigned, so Windows SmartScreen may ask you to click **More info → Run anyway**.)*
+
+---
+
+## Linux `systemd` & Proxmox VE LXC Deployment (Single & Multi-Host)
+
+Ready-to-run Linux `systemd` units, an in-place release updater (`authrity-update`), and an interactive Proxmox LXC helper script live in [deploy/systemd/](deploy/systemd/):
+
+- **Proxmox VE One-Liner** *(run on your Proxmox host shell)*:
+  ```bash
+  bash -c "$(curl -fsSL https://raw.githubusercontent.com/THR-David/AuTHRity-APC/main/deploy/systemd/proxmox-create-lxc.sh)"
+  ```
+  Prompts for either:
+  1. **Full Stack** (`OPC UA Server + Controller Host + Web HMI + Virtual Plant`, with optional LAN OPC UA binding for multi-host networks), or
+  2. **Controller Host Only** (lean worker node wired to an existing OPC UA Server IP — register it in HMI `Settings → Infrastructure → Controller Host Registry`).
+- **Ubuntu 24.04+ VM / Bare-Metal Bootstrap**: run [deploy/systemd/install-linux.sh](deploy/systemd/install-linux.sh) (`--plain-http --opc-bind-lan` for Full Stack, or `--controller-host-only --opc-host <ip>` for a worker host).
+- **Safe In-Place Upgrades**: run `authrity-update` (or `pct exec <CTID> -- authrity-update` from Proxmox) to pull the latest GitHub Release with SHA-256 verification while preserving all configs, PKI certs, SQLite DB, and deployed models.
 
 ---
 
@@ -171,7 +187,7 @@ Platform-specific build and packaging scripts live in `Build_scripts/`.
 
 ## Safety Notice
 
-This project is not certified for safety-critical use. Always validate all MPC/DMC outputs in your DCS/PLC using native limit blocks, range checks, rate-of-change limits, and heartbeat watchdogs.
+AuTHRity is **supervisory APC software only** — not a SIL-rated safety controller. Always enforce limit blocks, range checks, rate-of-change limits, and heartbeat watchdogs in your DCS/PLC.
 
 ## License
 

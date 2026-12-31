@@ -43,6 +43,572 @@ pub struct SystemNodes {
     pub control_horizon: Option<String>,
     #[serde(default)]
     pub sample_time: Option<String>,
+    #[serde(default)]
+    pub active_interlocks: Option<String>,
+    #[serde(default)]
+    pub interlock_status: Option<String>,
+    #[serde(default)]
+    pub reset_interlocks: Option<String>,
+    #[serde(default)]
+    pub identify_status: Option<String>,
+    #[serde(default)]
+    pub identify_config: Option<String>,
+}
+
+// --- PHASE-0 INTERLOCKS & EXTERNAL PERMISSIVE TAGS ---
+
+fn default_permissive_initial() -> f64 {
+    1.0
+}
+
+/// Optional read-only external OPC UA tag (outside CV/MV/DV) used by Phase-0 Interlocks
+/// (e.g. `UNIT_APC_PERM`, `GC_CAL_ACTIVE`, `UNIT_MODE`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PermissiveTag {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub node_id: String,
+    #[serde(default = "default_permissive_initial")]
+    pub initial_value: f64,
+}
+
+impl PermissiveTag {
+    pub fn effective_node_id(&self) -> String {
+        if self.node_id.trim().is_empty() {
+            format!("{}:PV", self.name.trim())
+        } else {
+            self.node_id.trim().to_string()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum InterlockField {
+    #[default]
+    Pv,
+    Sp,
+    Op,
+    Mode,
+    Value,
+}
+
+impl InterlockField {
+    #[allow(dead_code)]
+    pub const ALL: &'static [InterlockField] = &[
+        InterlockField::Pv,
+        InterlockField::Sp,
+        InterlockField::Op,
+        InterlockField::Mode,
+        InterlockField::Value,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            InterlockField::Pv => "PV",
+            InterlockField::Sp => "SP",
+            InterlockField::Op => "OP",
+            InterlockField::Mode => "Mode",
+            InterlockField::Value => "Value",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum InterlockOperator {
+    #[default]
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+    IsBadQuality,
+}
+
+impl InterlockOperator {
+    #[allow(dead_code)]
+    pub const ALL: &'static [InterlockOperator] = &[
+        InterlockOperator::Lt,
+        InterlockOperator::Le,
+        InterlockOperator::Gt,
+        InterlockOperator::Ge,
+        InterlockOperator::Eq,
+        InterlockOperator::Ne,
+        InterlockOperator::IsBadQuality,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            InterlockOperator::Lt => "<",
+            InterlockOperator::Le => "<=",
+            InterlockOperator::Gt => ">",
+            InterlockOperator::Ge => ">=",
+            InterlockOperator::Eq => "==",
+            InterlockOperator::Ne => "!=",
+            InterlockOperator::IsBadQuality => "Is Bad Quality",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ClauseCombinator {
+    #[default]
+    And,
+    Or,
+}
+
+impl ClauseCombinator {
+    pub fn label(self) -> &'static str {
+        match self {
+            ClauseCombinator::And => "AND",
+            ClauseCombinator::Or => "OR",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InterlockClause {
+    pub tag: String,
+    #[serde(default)]
+    pub field: InterlockField,
+    #[serde(default)]
+    pub operator: InterlockOperator,
+    #[serde(default)]
+    pub threshold: f64,
+}
+
+impl Default for InterlockClause {
+    fn default() -> Self {
+        Self {
+            tag: String::new(),
+            field: InterlockField::Pv,
+            operator: InterlockOperator::Lt,
+            threshold: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum InterlockScope {
+    #[default]
+    Controller,
+    Mv,
+    Cv,
+}
+
+impl InterlockScope {
+    #[allow(dead_code)]
+    pub const ALL: &'static [InterlockScope] = &[
+        InterlockScope::Controller,
+        InterlockScope::Mv,
+        InterlockScope::Cv,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            InterlockScope::Controller => "Controller",
+            InterlockScope::Mv => "MV",
+            InterlockScope::Cv => "CV",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum InterlockAction {
+    #[default]
+    ShedToOff,
+    DropToOpenLoop,
+    FreezeMv,
+    ClampMvHigh,
+    ClampMvLow,
+    DisableCv,
+    FreezeCvBias,
+}
+
+impl InterlockAction {
+    #[allow(dead_code)]
+    pub fn for_scope(scope: InterlockScope) -> &'static [InterlockAction] {
+        match scope {
+            InterlockScope::Controller => &[
+                InterlockAction::ShedToOff,
+                InterlockAction::DropToOpenLoop,
+            ],
+            InterlockScope::Mv => &[
+                InterlockAction::FreezeMv,
+                InterlockAction::ClampMvHigh,
+                InterlockAction::ClampMvLow,
+            ],
+            InterlockScope::Cv => &[
+                InterlockAction::DisableCv,
+                InterlockAction::FreezeCvBias,
+            ],
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            InterlockAction::ShedToOff => "Shed to OFF",
+            InterlockAction::DropToOpenLoop => "Drop to OPEN LOOP",
+            InterlockAction::FreezeMv => "Freeze MV",
+            InterlockAction::ClampMvHigh => "Clamp MV High",
+            InterlockAction::ClampMvLow => "Clamp MV Low",
+            InterlockAction::DisableCv => "Disable CV",
+            InterlockAction::FreezeCvBias => "Freeze CV Bias",
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn default_for_scope(scope: InterlockScope) -> Self {
+        Self::for_scope(scope)[0]
+    }
+}
+
+/// MOC-auditable Phase-0 operational permissive / interlock rule.
+/// Safety/equipment trips remain in the DCS/SIS; these govern model validity,
+/// analyzer calibration bias freezes, and graceful per-MV/controller shedding.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InterlockRule {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub condition: InterlockClause,
+    #[serde(default)]
+    pub secondary_combinator: Option<ClauseCombinator>,
+    #[serde(default)]
+    pub secondary_condition: Option<InterlockClause>,
+    #[serde(default)]
+    pub scope: InterlockScope,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub action: InterlockAction,
+    #[serde(default)]
+    pub on_delay_sec: f64,
+    #[serde(default)]
+    pub clear_delay_sec: f64,
+    #[serde(default)]
+    pub latched: bool,
+    #[serde(default)]
+    pub why_off_message: String,
+}
+
+impl Default for InterlockRule {
+    fn default() -> Self {
+        Self {
+            name: "New Interlock".to_string(),
+            enabled: true,
+            condition: InterlockClause::default(),
+            secondary_combinator: None,
+            secondary_condition: None,
+            scope: InterlockScope::Controller,
+            target: String::new(),
+            action: InterlockAction::DropToOpenLoop,
+            on_delay_sec: 0.0,
+            clear_delay_sec: 0.0,
+            latched: false,
+            why_off_message: String::new(),
+        }
+    }
+}
+
+impl InterlockRule {
+    pub fn effective_why_off(&self) -> String {
+        if !self.why_off_message.trim().is_empty() {
+            self.why_off_message.trim().to_string()
+        } else {
+            format!("Interlock '{}': {}", self.name, self.action.label())
+        }
+    }
+}
+
+// --- AUTHRTY IDENTIFY (MODEL-BASED CONSTRAINED MULTIVARIABLE EXCITATION) ---
+
+fn default_identify_duration_min() -> f64 {
+    240.0
+}
+
+fn default_identify_group() -> u32 {
+    1
+}
+
+fn default_identify_min_stagger() -> u32 {
+    2
+}
+
+fn default_identify_excitation_weight() -> f64 {
+    10.0
+}
+
+fn default_identify_blocked_reversal_scans() -> u32 {
+    3
+}
+
+fn default_identify_min_hold_min() -> f64 {
+    15.0
+}
+
+fn default_identify_max_hold_min() -> f64 {
+    60.0
+}
+
+fn default_identify_switch_prob() -> f64 {
+    0.35
+}
+
+/// Execution strategy for AuTHRity Identify (`OperatingMode = 3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum IdentifyStrategy {
+    /// Steps enabled MVs cleanly inside `[test_low, test_high]` with zero seed-model
+    /// counter-moves (guarantees uncorrelated excitation). Only explicitly protected CVs
+    /// trigger the safety PV guard (`Hold` or `RevertToBase`).
+    #[default]
+    OpenLoopBounded,
+    /// Uses Stage-1/Stage-2 DMC ONLY for explicitly checked `protect` CVs (with their wide
+    /// `[guard_low, guard_high]` bounds) while keeping every MV inside `[test_low, test_high]`
+    /// and reversing early when a protected CV clips a step.
+    ConstrainedSeedModel,
+}
+
+impl IdentifyStrategy {
+    #[allow(dead_code)]
+    pub fn label(self) -> &'static str {
+        match self {
+            IdentifyStrategy::OpenLoopBounded => "Open-Loop Bounded",
+            IdentifyStrategy::ConstrainedSeedModel => "Constrained (Seed Model)",
+        }
+    }
+}
+
+/// Fallback safety action when a protected CV PV crosses `[guard_low, guard_high]`
+/// during Open-Loop Bounded stepping (or for cold-start unmodeled MVs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum IdentifyCvGuardAction {
+    #[default]
+    Hold,
+    RevertToBase,
+}
+
+impl IdentifyCvGuardAction {
+    #[allow(dead_code)]
+    pub fn label(self) -> &'static str {
+        match self {
+            IdentifyCvGuardAction::Hold => "Hold MV",
+            IdentifyCvGuardAction::RevertToBase => "Revert to Base",
+        }
+    }
+}
+
+/// Per-MV test envelope and step configuration for AuTHRity Identify (`OperatingMode = 3`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MvIdentifyConfig {
+    pub mv_name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_identify_group")]
+    pub group: u32,
+    /// Explicit minimum MV setpoint allowed during Identify (always clamped inside live operator `[Low, High]`).
+    #[serde(default)]
+    pub test_low: Option<f64>,
+    /// Explicit maximum MV setpoint allowed during Identify (always clamped inside live operator `[Low, High]`).
+    #[serde(default)]
+    pub test_high: Option<f64>,
+    /// Step size (`±Δu`) applied around base within `[test_low, test_high]`.
+    #[serde(default)]
+    pub amplitude: f64,
+    #[serde(default = "default_identify_min_hold_min")]
+    pub min_hold_min: f64,
+    #[serde(default = "default_identify_max_hold_min")]
+    pub max_hold_min: f64,
+    #[serde(default = "default_identify_switch_prob")]
+    pub switch_prob: f64,
+}
+
+impl MvIdentifyConfig {
+    pub fn default_for_mv(name: &str, low: f64, high: f64, max_move: f64) -> Self {
+        let (lo, hi) = if low <= high { (low, high) } else { (high, low) };
+        let span = (hi - lo).abs();
+        let amp = if span > 1e-6 && max_move > 1e-6 {
+            (0.05 * span).min(2.0 * max_move)
+        } else if span > 1e-6 {
+            0.05 * span
+        } else {
+            max_move.abs().max(0.5)
+        };
+        let amp_rounded = (amp * 100.0).round() / 100.0;
+        Self {
+            mv_name: name.to_string(),
+            enabled: true,
+            group: 1,
+            test_low: Some(lo),
+            test_high: Some(hi),
+            amplitude: amp_rounded.max(0.01),
+            min_hold_min: default_identify_min_hold_min(),
+            max_hold_min: default_identify_max_hold_min(),
+            switch_prob: default_identify_switch_prob(),
+        }
+    }
+}
+
+/// Opt-in per-CV protection & wide guard envelope for AuTHRity Identify.
+/// Unchecked (`protect == false`) CVs are left unconstrained during step tests so
+/// tight production limits or setpoints (`Low == High`) never induce MV collinearity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CvIdentifyGuard {
+    pub cv_name: String,
+    #[serde(default)]
+    pub protect: bool,
+    #[serde(default)]
+    pub guard_low: f64,
+    #[serde(default)]
+    pub guard_high: f64,
+}
+
+impl CvIdentifyGuard {
+    pub fn default_for_cv(name: &str, low: f64, high: f64, low_low: f64, high_high: f64) -> Self {
+        let (lo, hi) = if (high - low).abs() <= 1e-6 && high_high > low_low + 1e-6 {
+            // Setpoint CV (Low == High): default its test guard to the wider [LL, HH] envelope!
+            (low_low, high_high)
+        } else if low <= high {
+            (low, high)
+        } else {
+            (high, low)
+        };
+        Self {
+            cv_name: name.to_string(),
+            protect: false,
+            guard_low: lo,
+            guard_high: hi,
+        }
+    }
+}
+
+/// Controller-level configuration for AuTHRity Identify (`OperatingMode = 3`):
+/// MV-bounded excitation with explicit per-MV `[test_low, test_high]` envelopes,
+/// test groups, staggered multi-level steps, and opt-in CV protection guards.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IdentifyConfig {
+    #[serde(default)]
+    pub strategy: IdentifyStrategy,
+    #[serde(default = "default_identify_duration_min")]
+    pub duration_min: f64,
+    /// `0` = All Test Groups; `1..=N` = execute only MVs belonging to that Test Group.
+    #[serde(default)]
+    pub active_group: u32,
+    /// Minimum scan spacing between step transitions of different MVs to avoid simultaneous jumps.
+    #[serde(default = "default_identify_min_stagger")]
+    pub min_stagger_scans: u32,
+    /// When true, cycles multi-level excitation (`±1.0*A` and `±0.5*A`) for richer gain/dynamic excitation.
+    #[serde(default = "default_true")]
+    pub multi_level: bool,
+    /// Safety guard action when a protected CV PV crosses `[guard_low, guard_high]` in Open-Loop mode.
+    #[serde(default)]
+    pub cv_guard_action: IdentifyCvGuardAction,
+    /// Stage-1 target tracking weight for excited MVs in Constrained mode (strictly below CV ranks).
+    #[serde(default = "default_identify_excitation_weight")]
+    pub excitation_weight: f64,
+    /// Consecutive scans a requested excitation direction is clipped by a protected CV before reversing early.
+    #[serde(default = "default_identify_blocked_reversal_scans")]
+    pub blocked_reversal_scans: u32,
+    #[serde(default)]
+    pub mvs: Vec<MvIdentifyConfig>,
+    #[serde(default)]
+    pub cvs: Vec<CvIdentifyGuard>,
+}
+
+impl Default for IdentifyConfig {
+    fn default() -> Self {
+        Self {
+            strategy: IdentifyStrategy::OpenLoopBounded,
+            duration_min: default_identify_duration_min(),
+            active_group: 0,
+            min_stagger_scans: default_identify_min_stagger(),
+            multi_level: true,
+            cv_guard_action: IdentifyCvGuardAction::Hold,
+            excitation_weight: default_identify_excitation_weight(),
+            blocked_reversal_scans: default_identify_blocked_reversal_scans(),
+            mvs: Vec::new(),
+            cvs: Vec::new(),
+        }
+    }
+}
+
+impl IdentifyConfig {
+    /// Ensure every MV and CV has a valid normalized entry (preserving user edits and adding safe defaults).
+    pub fn normalized_for_vars(
+        &self,
+        mv_specs: &[(String, f64, f64, f64)],
+        cv_specs: &[(String, f64, f64, f64, f64)],
+    ) -> Self {
+        let mut out = self.clone();
+        out.duration_min = if out.duration_min.is_finite() {
+            out.duration_min.clamp(1.0, 10080.0)
+        } else {
+            default_identify_duration_min()
+        };
+        out.excitation_weight = if out.excitation_weight.is_finite() && out.excitation_weight > 0.0 {
+            out.excitation_weight.clamp(0.1, 1000.0)
+        } else {
+            default_identify_excitation_weight()
+        };
+        out.blocked_reversal_scans = out.blocked_reversal_scans.clamp(1, 120);
+
+        let mut new_mvs = Vec::with_capacity(mv_specs.len());
+        for (name, lo, hi, max_move) in mv_specs {
+            let (op_lo, op_hi) = if lo <= hi { (*lo, *hi) } else { (*hi, *lo) };
+            if let Some(existing) = self.mvs.iter().find(|m| m.mv_name == *name) {
+                let mut m = existing.clone();
+                m.group = m.group.max(1);
+                let mut t_lo = m.test_low.filter(|v| v.is_finite()).unwrap_or(op_lo);
+                let mut t_hi = m.test_high.filter(|v| v.is_finite()).unwrap_or(op_hi);
+                if t_lo > t_hi {
+                    std::mem::swap(&mut t_lo, &mut t_hi);
+                }
+                m.test_low = Some(t_lo);
+                m.test_high = Some(t_hi);
+                m.amplitude = if m.amplitude.is_finite() { m.amplitude.abs() } else { 0.0 };
+                m.min_hold_min = if m.min_hold_min.is_finite() {
+                    m.min_hold_min.clamp(0.1, 1440.0)
+                } else {
+                    default_identify_min_hold_min()
+                };
+                m.max_hold_min = if m.max_hold_min.is_finite() {
+                    m.max_hold_min.max(m.min_hold_min).min(1440.0)
+                } else {
+                    m.min_hold_min.max(default_identify_max_hold_min())
+                };
+                m.switch_prob = if m.switch_prob.is_finite() {
+                    m.switch_prob.clamp(0.05, 1.0)
+                } else {
+                    default_identify_switch_prob()
+                };
+                new_mvs.push(m);
+            } else {
+                new_mvs.push(MvIdentifyConfig::default_for_mv(name, op_lo, op_hi, *max_move));
+            }
+        }
+        out.mvs = new_mvs;
+
+        let mut new_cvs = Vec::with_capacity(cv_specs.len());
+        for (name, lo, hi, ll, hh) in cv_specs {
+            if let Some(existing) = self.cvs.iter().find(|c| c.cv_name == *name) {
+                let mut c = existing.clone();
+                let mut g_lo = if c.guard_low.is_finite() { c.guard_low } else { *lo };
+                let mut g_hi = if c.guard_high.is_finite() { c.guard_high } else { *hi };
+                if g_lo > g_hi {
+                    std::mem::swap(&mut g_lo, &mut g_hi);
+                }
+                c.guard_low = g_lo;
+                c.guard_high = g_hi;
+                new_cvs.push(c);
+            } else {
+                new_cvs.push(CvIdentifyGuard::default_for_cv(name, *lo, *hi, *ll, *hh));
+            }
+        }
+        out.cvs = new_cvs;
+        out
+    }
 }
 
 // --- ROOT STRUCTURE ---
@@ -54,6 +620,12 @@ pub struct UnifiedModel {
     pub tuning: Tuning,
     pub variables: Variables,
     pub physics: Physics,
+    #[serde(default)]
+    pub permissive_tags: Vec<PermissiveTag>,
+    #[serde(default)]
+    pub interlocks: Vec<InterlockRule>,
+    #[serde(default)]
+    pub identify: IdentifyConfig,
 }
 
 impl UnifiedModel {
@@ -585,6 +1157,8 @@ pub struct MvNodes {
     #[allow(dead_code)] // Reserved for valve saturation / windup monitoring
     pub op: String,          // PID output to valve (DCS -> APC)
     pub mode: String,        // Actual PID mode (DCS -> APC: 0=Operator, 1=Auto, 2=Cascade, 3=RemoteCascade)
+    #[serde(default)]
+    pub enabled: Option<String>, // Optional APC-side MV commissioning enable/disable toggle (default true)
     #[serde(default)]
     pub why_off: Option<String>, // Per-MV availability diagnostic node (APC -> DCS)
     #[serde(default)]

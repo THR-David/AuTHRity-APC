@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useTagStore } from '../store/tagStore';
-import { ModeSelector, type OperatingMode } from './ModeSelector';
+import { ModeSelector, type OperatingMode, type OperatorMode } from './ModeSelector';
 import { NextRunDisplay } from './NextRunDisplay';
 import { hasRoleAtLeast, type UserRole } from '../lib/api';
 
@@ -59,7 +59,7 @@ export const PlantOverview: React.FC<PlantOverviewProps> = ({ wsRef, onSelectMod
     wsRef.current.send(JSON.stringify({ type: "WRITE", nodeId, value }));
   };
 
-  const handleSelectMode = (prefix: string, newMode: OperatingMode) => {
+  const handleSelectMode = (prefix: string, newMode: OperatorMode) => {
       handleWrite(`${prefix}:OperatingMode`, newMode);
   };
 
@@ -88,7 +88,7 @@ export const PlantOverview: React.FC<PlantOverviewProps> = ({ wsRef, onSelectMod
 const ModelCard = ({ model, canOperate, onSelectMode, onSelect }: { 
     model: ModelInfo, 
     canOperate: boolean,
-    onSelectMode: (prefix: string, mode: OperatingMode) => void,
+    onSelectMode: (prefix: string, mode: OperatorMode) => void,
     onSelect: () => void
 }) => {
     // Subscribe to specific mode & diagnostics tags
@@ -96,7 +96,7 @@ const ModelCard = ({ model, canOperate, onSelectMode, onSelect }: {
     const ctrlStatus = useTagStore(state => state.tags[`${model.prefix}:ControllerStatus`]?.value);
     const whyOff = useTagStore(state => state.tags[`${model.prefix}:WhyOff`]?.value);
     const rawMode = typeof opModeVal === 'number' ? opModeVal : 0;
-    const mode: OperatingMode = rawMode === 2 ? 2 : rawMode === 1 ? 1 : 0;
+    const mode: OperatingMode = rawMode === 3 ? 3 : rawMode === 2 ? 2 : rawMode === 1 ? 1 : 0;
 
     return (
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg hover:border-indigo-500/30 transition-colors">
@@ -109,6 +109,7 @@ const ModelCard = ({ model, canOperate, onSelectMode, onSelect }: {
                         <span>{model.prefix}</span>
                         {typeof ctrlStatus === 'string' && ctrlStatus && (
                             <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                ctrlStatus === 'Identify' ? 'bg-violet-900/60 text-violet-200 border border-violet-500/40' :
                                 ctrlStatus === 'Active' ? 'bg-emerald-900/40 text-emerald-300' :
                                 ctrlStatus === 'Fault' ? 'bg-red-900/40 text-red-300' :
                                 ctrlStatus === 'Monitor' ? 'bg-blue-900/40 text-blue-300' :

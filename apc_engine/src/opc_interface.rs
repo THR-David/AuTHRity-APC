@@ -46,6 +46,90 @@ pub async fn read_bulk(session: &Session, node_ids: &[NodeId]) -> Result<Vec<f64
     Ok(values)
 }
 
+/// Reads a batch of numeric or boolean nodes, returning `None` for any individual node that has
+/// Bad OPC status or is missing (used for external Permissive tags & `IsBadQuality` interlocks).
+pub async fn read_bulk_optional(session: &Session, node_ids: &[NodeId]) -> Vec<Option<f64>> {
+    if node_ids.is_empty() {
+        return Vec::new();
+    }
+    let nodes_to_read: Vec<ReadValueId> = node_ids
+        .iter()
+        .map(|id| ReadValueId {
+            node_id: id.clone(),
+            attribute_id: AttributeId::Value as u32,
+            index_range: NumericRange::None,
+            data_encoding: Default::default(),
+        })
+        .collect();
+
+    let Ok(results) = session
+        .read(&nodes_to_read, TimestampsToReturn::Both, 0.0)
+        .await
+    else {
+        return vec![None; node_ids.len()];
+    };
+
+    results
+        .iter()
+        .map(|val| {
+            if let Some(ref status) = val.status {
+                if status.is_bad() {
+                    return None;
+                }
+            }
+            match &val.value {
+                Some(Variant::Double(v)) if v.is_finite() => Some(*v),
+                Some(Variant::Float(v)) if v.is_finite() => Some(*v as f64),
+                Some(Variant::Int32(v)) => Some(*v as f64),
+                Some(Variant::Int64(v)) => Some(*v as f64),
+                Some(Variant::UInt32(v)) => Some(*v as f64),
+                Some(Variant::Boolean(b)) => Some(if *b { 1.0 } else { 0.0 }),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Reads a batch of boolean nodes (falling back per-node to `default_val` if absent/bad).
+pub async fn read_bool_bulk(session: &Session, node_ids: &[NodeId], default_val: bool) -> Vec<bool> {
+    if node_ids.is_empty() {
+        return Vec::new();
+    }
+    let nodes_to_read: Vec<ReadValueId> = node_ids
+        .iter()
+        .map(|id| ReadValueId {
+            node_id: id.clone(),
+            attribute_id: AttributeId::Value as u32,
+            index_range: NumericRange::None,
+            data_encoding: Default::default(),
+        })
+        .collect();
+
+    let Ok(results) = session
+        .read(&nodes_to_read, TimestampsToReturn::Both, 0.0)
+        .await
+    else {
+        return vec![default_val; node_ids.len()];
+    };
+
+    results
+        .iter()
+        .map(|val| {
+            if let Some(ref status) = val.status {
+                if status.is_bad() {
+                    return default_val;
+                }
+            }
+            match &val.value {
+                Some(Variant::Boolean(b)) => *b,
+                Some(Variant::Int32(v)) => *v != 0,
+                Some(Variant::Double(v)) => v.abs() > 1e-9,
+                _ => default_val,
+            }
+        })
+        .collect()
+}
+
 /// Writes a single f64 value to a NodeId.
 pub async fn write_single(session: &Session, node_id: &NodeId, value: f64) -> Result<()> {
     let write_req = WriteValue {

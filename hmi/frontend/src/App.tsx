@@ -1,13 +1,14 @@
 import { useEffect, useState, useRef } from 'react';
 import { ProcessTable } from './components/ProcessTable';
 import { Sidebar } from './components/Sidebar';
-import { ModeSelector, type OperatingMode } from './components/ModeSelector';
+import { ModeSelector, type OperatingMode, type OperatorMode } from './components/ModeSelector';
 import { TabNavigation } from './components/TabNavigation'; 
 import { PredictionGraph } from './components/PredictionGraph';
 import { NextRunDisplay } from './components/NextRunDisplay';
 import { TrendsTab } from './components/TrendsTab';
 import { TuningTab } from './components/TuningTab';
 import { ManageTab } from './components/ManageTab';
+import { IdentifyTab } from './components/IdentifyTab';
 import { ModelsTab } from './components/ModelsTab';
 import { PlantOverview } from './components/PlantOverview';
 import { SettingsView } from './components/SettingsView';
@@ -364,7 +365,7 @@ function App() {
             const currentPrefix = useTagStore.getState().tags['_systemPrefix']?.value;
             if (currentPrefix && msgPrefix === currentPrefix) {
               const mode = Number(msg.value);
-              setOperatingMode(mode === 2 ? 2 : mode === 1 ? 1 : 0);
+              setOperatingMode(mode === 3 ? 3 : mode === 2 ? 2 : mode === 1 ? 1 : 0);
             }
           }
         } catch (e) {
@@ -399,7 +400,7 @@ function App() {
     
     if (opModeValue !== undefined) {
       const mode = Number(opModeValue);
-      const normalized: OperatingMode = mode === 2 ? 2 : mode === 1 ? 1 : 0;
+      const normalized: OperatingMode = mode === 3 ? 3 : mode === 2 ? 2 : mode === 1 ? 1 : 0;
       setOperatingMode(normalized);
       console.log(`🔄 Synced mode from OPC UA: mode=${normalized}`);
     }
@@ -563,7 +564,7 @@ function App() {
       return "Connecting to PLC...";
   };
 
-  const handleSelectMode = (newMode: OperatingMode) => {
+  const handleSelectMode = (newMode: OperatorMode) => {
       if (!hasRoleAtLeast(role, 'operator')) return;
       if (!systemPrefix) return;
       setOperatingMode(newMode);
@@ -577,7 +578,7 @@ function App() {
     const canAdmin = role === 'admin';
 
     const tabs = canEngineer
-        ? ["Overview", "Trends", "Models", "Tuning", "Manage", "Details"]
+        ? ["Overview", "Trends", "Models", "Tuning", "Identify", "Manage", "Details"]
         : canOperate
             ? ["Overview", "Trends", "Models", "Tuning", "Details"]
             : ["Overview", "Trends", "Models", "Details"];
@@ -792,6 +793,7 @@ function App() {
                                 currentRole={role}
                                 columns={[
                                     { header: "Description", suffix: "Description" },
+                                    { header: "Service", suffix: "Enabled" },
                                     { header: "Status", suffix: "Status" },
                                     { header: "Low", suffix: "LowLimit" },
                                     { header: "PV", suffix: "PV" },
@@ -834,6 +836,18 @@ function App() {
                                 descriptions={descriptions}
                                 wsRef={ws}
                                 systemPrefix={systemPrefix}
+                                currentRole={role}
+                            />
+                        </div>
+                    )}
+                    {activeTab === "Identify" && canEngineer && (
+                        <div className="animate-in fade-in duration-300">
+                            <IdentifyTab
+                                systemPrefix={systemPrefix}
+                                wsRef={ws}
+                                cvList={cvList}
+                                mvList={mvList}
+                                descriptions={descriptions}
                                 currentRole={role}
                             />
                         </div>

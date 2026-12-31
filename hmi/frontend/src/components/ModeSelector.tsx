@@ -1,16 +1,17 @@
 import React from 'react';
 
-export type OperatingMode = 0 | 1 | 2;
+export type OperatorMode = 0 | 1 | 2;
+export type OperatingMode = 0 | 1 | 2 | 3;
 
 interface ModeSelectorProps {
   mode: OperatingMode;
-  onSelect: (mode: OperatingMode) => void;
+  onSelect: (mode: OperatorMode) => void;
   disabled?: boolean;
   compact?: boolean;
 }
 
 const MODES: {
-  value: OperatingMode;
+  value: OperatorMode;
   label: string;
   title: string;
   activeClass: string;
@@ -45,19 +46,41 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
   disabled = false,
   compact = false,
 }) => {
+  const isIdentifyActive = mode === 3;
+
   return (
     <div className="flex flex-col gap-1">
       {!compact && (
-        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-          Controller Mode
-        </span>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+            Controller Mode
+          </span>
+          {isIdentifyActive && (
+            <span
+              title="AuTHRity Identify constrained excitation is active (Engineer mode) — click Off or Open Loop anytime to abort safely"
+              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-600/25 border border-violet-400/60 text-violet-200 text-[10px] font-extrabold uppercase tracking-wider shadow-[0_0_10px_rgba(139,92,246,0.35)]"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-violet-300 animate-pulse" />
+              Identify Active
+            </span>
+          )}
+        </div>
+      )}
+      {compact && isIdentifyActive && (
+        <div
+          title="AuTHRity Identify constrained excitation is active (Engineer mode) — click Off or Open Loop anytime to abort safely"
+          className="inline-flex items-center justify-center gap-1.5 px-2 py-1 rounded-md bg-violet-600/25 border border-violet-400/60 text-violet-200 text-[10px] font-extrabold uppercase tracking-wider"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-violet-300 animate-pulse" />
+          Identify Active (Click Off / Open Loop to Abort)
+        </div>
       )}
       <div
         role="group"
         aria-label="Controller Mode"
-        className={`inline-flex items-center rounded-lg bg-slate-950/90 border border-slate-700/80 p-0.5 ${
-          compact ? 'w-full' : ''
-        } ${disabled ? 'opacity-50' : ''}`}
+        className={`inline-flex items-center rounded-lg bg-slate-950/90 border p-0.5 ${
+          isIdentifyActive ? 'border-violet-500/60' : 'border-slate-700/80'
+        } ${compact ? 'w-full' : ''} ${disabled ? 'opacity-50' : ''}`}
       >
         {MODES.map((item) => {
           const isActive = mode === item.value;

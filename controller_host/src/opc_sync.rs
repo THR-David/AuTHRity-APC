@@ -135,7 +135,7 @@ pub fn generate_opcua_yaml_from_model_json(doc: &Value) -> Result<(String, Strin
         &sys_node("operating_mode", "OperatingMode"),
         "Int32",
         "0",
-        Some("Controller operating mode (0=Off/Idle, 1=Monitor, 2=Engage)"),
+        Some("Controller operating mode (0=Off, 1=Open Loop, 2=Closed Loop, 3=Identify)"),
         None,
     );
     push_var(
@@ -280,6 +280,50 @@ pub fn generate_opcua_yaml_from_model_json(doc: &Value) -> Result<(String, Strin
         "Boolean",
         "false",
         Some("Trigger live parameter snapshot export"),
+        None,
+    );
+    push_var(
+        &mut out,
+        &sys_node("active_interlocks", "ActiveInterlocks"),
+        "Int32",
+        "0",
+        Some("Number of currently tripped Phase-0 interlocks"),
+        None,
+    );
+    push_var(
+        &mut out,
+        &sys_node("interlock_status", "InterlockStatus"),
+        "String",
+        "\"[]\"",
+        Some("Live JSON status array of configured Phase-0 interlocks"),
+        None,
+    );
+    push_var(
+        &mut out,
+        &sys_node("reset_interlocks", "ResetInterlocks"),
+        "Boolean",
+        "false",
+        Some("Operator/Engineer command to reset latched Phase-0 interlocks"),
+        None,
+    );
+    let identify_cfg_initial = doc
+        .get("identify")
+        .and_then(|v| serde_json::to_string(v).ok())
+        .unwrap_or_else(|| "{}".to_string());
+    push_var(
+        &mut out,
+        &sys_node("identify_status", "IdentifyStatus"),
+        "String",
+        "\"{\\\"active\\\":false}\"",
+        Some("Live JSON telemetry for AuTHRity Identify constrained excitation mode"),
+        None,
+    );
+    push_var(
+        &mut out,
+        &sys_node("identify_config", "IdentifyConfig"),
+        "String",
+        &yaml_quote(&identify_cfg_initial),
+        Some("Live Engineer-only JSON configuration for AuTHRity Identify mode"),
         None,
     );
 
@@ -439,6 +483,10 @@ pub fn generate_opcua_yaml_from_model_json(doc: &Value) -> Result<(String, Strin
             push_var(&mut out, &sp_target_id, "Double", &format!("{}", mid), Some("APC target SP (APC -> DCS)"), units);
             push_var(&mut out, &op_id, "Double", "50.0", None, Some("%"));
             push_var(&mut out, &mode_id, "Int32", "1", Some("Native DCS loop mode (3=RCAS)"), None);
+            let enabled_id = str_field(nodes, "enabled")
+                .map(str::to_string)
+                .unwrap_or_else(|| sibling_node_id(&pv_id, name, "Enabled"));
+            push_var(&mut out, &enabled_id, "Boolean", "true", Some("APC-side MV commissioning enable/disable toggle"), None);
             push_var(&mut out, &why_off_id, "String", "\"\"", None, None);
             push_var(&mut out, &sibling_node_id(&pv_id, name, "Weight"), "Double", &format!("{}", weight_r), Some("Move suppression weight R"), None);
             push_var(&mut out, &sibling_node_id(&pv_id, name, "LpCost"), "Double", &format!("{}", lp_cost), Some("Steady-state linear LP cost"), None);
@@ -493,6 +541,22 @@ pub fn generate_opcua_yaml_from_model_json(doc: &Value) -> Result<(String, Strin
             push_var(&mut out, &pv_id, "Double", &format!("{}", mid), desc, units);
             push_var(&mut out, &lo_id, "Double", &format!("{}", lo), None, units);
             push_var(&mut out, &hi_id, "Double", &format!("{}", hi), None, units);
+        }
+    }
+
+    // --- External Read-Only Permissive Tags (for Phase-0 Interlocks) ---
+    if let Some(perms) = doc.get("permissive_tags").and_then(|v| v.as_array()) {
+        if !perms.is_empty() {
+            out.push_str("\n  # --- EXTERNAL PERMISSIVE TAGS ---\n");
+            for p in perms {
+                let name = str_field(p, "name").unwrap_or("Permissive");
+                let desc = str_field(p, "description");
+                let node_id = str_field(p, "node_id")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("{}:PV", name));
+                let init_val = f64_field(p, "initial_value", 1.0);
+                push_var(&mut out, &node_id, "Double", &format!("{}", init_val), desc, None);
+            }
         }
     }
 

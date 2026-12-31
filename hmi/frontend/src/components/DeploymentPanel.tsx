@@ -11,7 +11,19 @@ interface ControllerInfo {
   autostart?: boolean;
   boot_mode?: number; // 0 = Off, 1 = Open Loop
   restart_count?: number;
+  host_id?: string;
+  host_name?: string;
+  host_url?: string;
 }
+
+interface SupervisorOption {
+  id: string;
+  name: string;
+  url: string;
+}
+
+const controllerKey = (c: Pick<ControllerInfo, 'id' | 'host_url'>) =>
+    `${c.host_url || ''}::${c.id}`;
 
 // Helper to parse the Rust Enum JSON serialization
 const parseState = (state: any): { status: 'Running' | 'Stopped' | 'Failed', pid?: number } => {
@@ -33,15 +45,31 @@ interface DeploymentPanelProps {
 
 export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSaveConfig, isSaving, canManage = true, onDeployed }) => {
     const [controllers, setControllers] = useState<ControllerInfo[]>([]);
+    const [supervisors, setSupervisors] = useState<SupervisorOption[]>([]);
+    const [deployTargetHost, setDeployTargetHost] = useState<string>('');
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const [actionId, setActionId] = useState<string | null>(null);
+    const [actionKey, setActionKey] = useState<string | null>(null);
     const [deploying, setDeploying] = useState(false);
     const [deployStatus, setDeployStatus] = useState<{ ok: boolean; text: string } | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     
-    // Map of ControllerID -> Selected Model Filename
+    // Map of controllerKey -> Selected Model Filename
     const [selections, setSelections] = useState<Record<string, string>>({});
+
+    useEffect(() => {
+        let active = true;
+        apiFetch('/api/infrastructure')
+            .then(res => (res.ok ? res.json() : null))
+            .then(data => {
+                if (!active || !data?.supervisors) return;
+                const list: SupervisorOption[] = data.supervisors.filter((s: any) => s?.url);
+                setSupervisors(list);
+                setDeployTargetHost(prev => prev || list[0]?.url || '');
+            })
+            .catch(() => {});
+        return () => { active = false; };
+    }, []);
 
     const fetchControllers = async () => {
         if (controllers.length === 0) setLoading(true);
@@ -61,12 +89,13 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
             setSelections(prev => {
                 const newSel = { ...prev };
                 filteredData.forEach(c => {
+                    const key = controllerKey(c);
                     // Only set default if not already set by user
-                    if (!newSel[c.id]) {
+                    if (!newSel[key]) {
                          if (c.active_model) {
-                             newSel[c.id] = c.active_model;
+                             newSel[key] = c.active_model;
                          } else if (c.models.length > 0) {
-                             newSel[c.id] = c.models[0];
+                             newSel[key] = c.models[0];
                          }
                     }
                 });
@@ -85,50 +114,57 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
         fetchControllers();
         const interval = setInterval(fetchControllers, 2000); 
         return () => clearInterval(interval);
-    }, []);
+    }, [filterId]);
 
-    const handleStart = async (controllerId: string) => {
-        const model = selections[controllerId];
+    const handleStart = async (c: ControllerInfo) => {
+        const key = controllerKey(c);
+        const model = selections[key];
         if (!model) return;
         
-        setActionId(controllerId);
+        setActionKey(key);
         try {
-            await apiFetch(`/api/prox/controllers/${controllerId}/start`, { 
+            await apiFetch(`/api/prox/controllers/${c.id}/start`, { 
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ model_filename: model }) 
+                body: JSON.stringify({
+                    model_filename: model,
+                    target_supervisor: c.host_url || undefined,
+                }) 
             }, true);
             await fetchControllers();
         } catch (err) {
             console.error(err);
         } finally {
-            setActionId(null);
+            setActionKey(null);
         }
     };
 
-    const handleStop = async (controllerId: string) => {
-        setActionId(controllerId);
+    const handleStop = async (c: ControllerInfo) => {
+        const key = controllerKey(c);
+        setActionKey(key);
         try {
-            await apiFetch(`/api/prox/controllers/${controllerId}/stop`, { method: 'POST' }, true);
+            const qs = c.host_url ? `?target_supervisor=${encodeURIComponent(c.host_url)}` : '';
+            await apiFetch(`/api/prox/controllers/${c.id}/stop${qs}`, { method: 'POST' }, true);
             await fetchControllers();
         } catch (err) {
             console.error(err);
         } finally {
-            setActionId(null);
+            setActionKey(null);
         }
     };
 
     const handleAutostartChange = async (
-        controllerId: string,
+        c: ControllerInfo,
         autostart: boolean,
         bootMode: number,
     ) => {
         if (!canManage) return;
-        const model = selections[controllerId];
-        setActionId(controllerId);
+        const key = controllerKey(c);
+        const model = selections[key];
+        setActionKey(key);
         try {
             const res = await apiFetch(
-                `/api/prox/controllers/${controllerId}/autostart`,
+                `/api/prox/controllers/${c.id}/autostart`,
                 {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -136,6 +172,7 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                         autostart,
                         boot_mode: bootMode === 0 ? 0 : 1,
                         model_filename: model || undefined,
+                        target_supervisor: c.host_url || undefined,
                     }),
                 },
                 true,
@@ -147,7 +184,7 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
         } catch (err: any) {
             setError(err?.message || 'Failed to update auto-start setting');
         } finally {
-            setActionId(null);
+            setActionKey(null);
         }
     };
 
@@ -159,6 +196,10 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
         try {
             const form = new FormData();
             form.append('file', file, file.name);
+            const targetHost = deployTargetHost || controllers[0]?.host_url || '';
+            if (targetHost) {
+                form.append('target_supervisor', targetHost);
+            }
             const res = await apiFetch('/api/deploy', {
                 method: 'POST',
                 body: form,
@@ -199,6 +240,18 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                     APC Engine Manager
                 </h3>
                 <div className="flex items-center gap-3">
+                    {supervisors.length > 1 && canManage && (
+                        <select
+                            value={deployTargetHost}
+                            onChange={(e) => setDeployTargetHost(e.target.value)}
+                            title="Target Controller Host for .json / .zip upload"
+                            className="text-xs font-mono rounded px-2 py-1 border border-slate-600 bg-slate-900 text-slate-200 focus:outline-none focus:border-indigo-500"
+                        >
+                            {supervisors.map(s => (
+                                <option key={s.id} value={s.url}>{s.name}</option>
+                            ))}
+                        </select>
+                    )}
                     <input
                         ref={fileInputRef}
                         type="file"
@@ -250,6 +303,7 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                 )}
                 
                 {controllers.map(c => {
+                    const key = controllerKey(c);
                     const { status, pid } = parseState(c.state);
                     const isRunning = status === 'Running';
                     const isFailed = status === 'Failed';
@@ -257,7 +311,7 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                     const bootMode = c.boot_mode === 0 ? 0 : 1;
                     
                     return (
-                        <div key={c.id} className={`border rounded-lg p-4 transition-all ${
+                        <div key={key} className={`border rounded-lg p-4 transition-all ${
                             isRunning
                                 ? 'bg-slate-800/60 border-emerald-500/30'
                                 : isFailed
@@ -270,7 +324,17 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                                         <Folder size={20} />
                                     </div>
                                     <div>
-                                        <h4 className="font-bold text-slate-200 text-sm">{c.id}</h4>
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                            <h4 className="font-bold text-slate-200 text-sm">{c.id}</h4>
+                                            {c.host_name && (
+                                                <span
+                                                    className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-950/70 border border-indigo-500/30 text-indigo-300"
+                                                    title={c.host_url || c.host_name}
+                                                >
+                                                    {c.host_name}
+                                                </span>
+                                            )}
+                                        </div>
                                         <div className="flex items-center gap-2 mt-1">
                                             <div className={`w-1.5 h-1.5 rounded-full ${
                                                 isRunning
@@ -311,8 +375,8 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                             <div className="flex gap-3">
                                 <div className="flex-1">
                                     <select 
-                                        value={selections[c.id] || ""}
-                                        onChange={(e) => setSelections(prev => ({...prev, [c.id]: e.target.value}))}
+                                        value={selections[key] || ""}
+                                        onChange={(e) => setSelections(prev => ({...prev, [key]: e.target.value}))}
                                         disabled={!canManage || isRunning || c.models.length === 0}
                                         className={`w-full text-xs font-mono rounded px-3 py-2 border bg-slate-900 focus:outline-none focus:ring-1 ${!canManage || isRunning ? 'border-slate-700 text-slate-500 cursor-not-allowed' : 'border-slate-600 text-slate-300 focus:border-blue-500'}`}
                                     >
@@ -323,8 +387,8 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                                     </select>
                                 </div>
                                 <button
-                                    onClick={() => canManage && (isRunning ? handleStop(c.id) : handleStart(c.id))}
-                                    disabled={!canManage || actionId === c.id || (!isRunning && !selections[c.id])}
+                                    onClick={() => canManage && (isRunning ? handleStop(c) : handleStart(c))}
+                                    disabled={!canManage || actionKey === key || (!isRunning && !selections[key])}
                                     title={canManage ? (isRunning ? 'Stop controller worker (bumpless shed)' : 'Start controller worker') : 'Engineer or Admin role required'}
                                     className={`px-4 rounded text-xs font-bold transition-all flex items-center gap-2 min-w-[100px] justify-center ${
                                         isRunning 
@@ -332,7 +396,7 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                                         : 'bg-emerald-900/30 text-emerald-400 border border-emerald-800 hover:bg-emerald-900/50'
                                     } disabled:opacity-50 disabled:cursor-not-allowed`}
                                 >
-                                    {actionId === c.id ? <RefreshCw size={14} className="animate-spin"/> : isRunning ? <Square size={14} fill="currentColor"/> : <Play size={14} fill="currentColor"/>}
+                                    {actionKey === key ? <RefreshCw size={14} className="animate-spin"/> : isRunning ? <Square size={14} fill="currentColor"/> : <Play size={14} fill="currentColor"/>}
                                     {isRunning ? 'STOP' : 'START'}
                                 </button>
                             </div>
@@ -346,8 +410,8 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                                     <input
                                         type="checkbox"
                                         checked={autostart}
-                                        disabled={!canManage || actionId === c.id}
-                                        onChange={(e) => handleAutostartChange(c.id, e.target.checked, bootMode)}
+                                        disabled={!canManage || actionKey === key}
+                                        onChange={(e) => handleAutostartChange(c, e.target.checked, bootMode)}
                                         className="rounded border-slate-600 bg-slate-900 text-emerald-500 focus:ring-emerald-500/40"
                                     />
                                     <span className="font-semibold">Auto-Start on Boot</span>
@@ -359,8 +423,8 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                                     </span>
                                     <select
                                         value={bootMode}
-                                        disabled={!canManage || actionId === c.id || !autostart}
-                                        onChange={(e) => handleAutostartChange(c.id, autostart, Number(e.target.value))}
+                                        disabled={!canManage || actionKey === key || !autostart}
+                                        onChange={(e) => handleAutostartChange(c, autostart, Number(e.target.value))}
                                         title="Safe OperatingMode enforced on boot auto-resume or crash recovery (Closed Loop auto-engage is disabled for safety)"
                                         className={`text-[11px] font-mono rounded px-2 py-1 border bg-slate-900 focus:outline-none ${
                                             autostart && canManage

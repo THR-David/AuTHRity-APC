@@ -125,6 +125,41 @@ nodes:
     dataType: Int32
     initialValue: 0
 
+  - nodeId: "VP_Splitter:ActiveInterlocks"
+    nodeClass: Variable
+    browseName: "ActiveInterlocks"
+    displayName: "ActiveInterlocks"
+    dataType: Int32
+    initialValue: 0
+
+  - nodeId: "VP_Splitter:InterlockStatus"
+    nodeClass: Variable
+    browseName: "InterlockStatus"
+    displayName: "InterlockStatus"
+    dataType: String
+    initialValue: "[]"
+
+  - nodeId: "VP_Splitter:ResetInterlocks"
+    nodeClass: Variable
+    browseName: "ResetInterlocks"
+    displayName: "ResetInterlocks"
+    dataType: Boolean
+    initialValue: false
+
+  - nodeId: "VP_Splitter:IdentifyStatus"
+    nodeClass: Variable
+    browseName: "IdentifyStatus"
+    displayName: "IdentifyStatus"
+    dataType: String
+    initialValue: "{\"active\":false}"
+
+  - nodeId: "VP_Splitter:IdentifyConfig"
+    nodeClass: Variable
+    browseName: "IdentifyConfig"
+    displayName: "IdentifyConfig"
+    dataType: String
+    initialValue: "{}"
+
   - nodeId: "VP_Splitter:FeedComp"
     nodeClass: Variable
     browseName: "FeedComp"
@@ -1242,6 +1277,13 @@ nodes:
     dataType: Int32
     initialValue: 3
 
+  - nodeId: "FC_REFLUX_SP:Enabled"
+    nodeClass: Variable
+    browseName: "Enabled"
+    displayName: "Enabled"
+    dataType: Boolean
+    initialValue: true
+
   - nodeId: "FC_REFLUX_SP:WhyOff"
     nodeClass: Variable
     browseName: "WhyOff"
@@ -1394,6 +1436,13 @@ nodes:
     displayName: "Mode"
     dataType: Int32
     initialValue: 3
+
+  - nodeId: "FC_REBOIL_SP:Enabled"
+    nodeClass: Variable
+    browseName: "Enabled"
+    displayName: "Enabled"
+    dataType: Boolean
+    initialValue: true
 
   - nodeId: "FC_REBOIL_SP:WhyOff"
     nodeClass: Variable
@@ -1548,6 +1597,13 @@ nodes:
     dataType: Int32
     initialValue: 3
 
+  - nodeId: "PC_TOP_SP:Enabled"
+    nodeClass: Variable
+    browseName: "Enabled"
+    displayName: "Enabled"
+    dataType: Boolean
+    initialValue: true
+
   - nodeId: "PC_TOP_SP:WhyOff"
     nodeClass: Variable
     browseName: "WhyOff"
@@ -1701,6 +1757,13 @@ nodes:
     dataType: Int32
     initialValue: 3
 
+  - nodeId: "FC_DIST_SP:Enabled"
+    nodeClass: Variable
+    browseName: "Enabled"
+    displayName: "Enabled"
+    dataType: Boolean
+    initialValue: true
+
   - nodeId: "FC_DIST_SP:WhyOff"
     nodeClass: Variable
     browseName: "WhyOff"
@@ -1853,6 +1916,13 @@ nodes:
     displayName: "Mode"
     dataType: Int32
     initialValue: 3
+
+  - nodeId: "FC_FEED_SP:Enabled"
+    nodeClass: Variable
+    browseName: "Enabled"
+    displayName: "Enabled"
+    dataType: Boolean
+    initialValue: true
 
   - nodeId: "FC_FEED_SP:WhyOff"
     nodeClass: Variable

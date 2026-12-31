@@ -58,6 +58,18 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
 
   const EDITABLE_SUFFIXES = ["LowLimit", "HighLimit", "LowLowLimit", "HighHighLimit"];
 
+  const toggleMvEnabled = (rowTag: string, nextEnabled: boolean) => {
+      if (currentRole === 'viewer') return;
+      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+      wsRef.current.send(
+          JSON.stringify({
+              type: 'WRITE',
+              node_id: `${rowTag}:Enabled`,
+              value: nextEnabled,
+          }),
+      );
+  };
+
   const handleFieldClick = (row: string, colSuffix: string, currentVal: any) => {
       if (EDITABLE_SUFFIXES.includes(colSuffix)) {
           const denyReason = deniedReasonForRole(currentRole, colSuffix);
@@ -108,6 +120,35 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
                     let displayText: string;
                     let statusTitle: string | undefined = undefined;
                     
+                    if (col.suffix === "Enabled") {
+                        const rawEnabled = tagData?.value;
+                        const isEnabled = rawEnabled === undefined ? true : Boolean(rawEnabled);
+                        const canToggle = currentRole !== 'viewer';
+                        return (
+                            <td key={col.header} className="px-2 py-1 text-right text-xs">
+                                <button
+                                    type="button"
+                                    disabled={!canToggle}
+                                    onClick={() => toggleMvEnabled(rowTag, !isEnabled)}
+                                    title={
+                                        canToggle
+                                            ? isEnabled
+                                                ? `Disable ${rowTag} in APC (bumplessly echoes SP -> SP_Target without dropping DCS RCAS)`
+                                                : `Enable ${rowTag} in APC`
+                                            : 'Viewer role is read-only'
+                                    }
+                                    className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border transition ${
+                                        isEnabled
+                                            ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/60'
+                                            : 'bg-amber-950/60 border-amber-500/40 text-amber-300 hover:bg-amber-900/60'
+                                    } disabled:opacity-50 disabled:cursor-not-allowed`}
+                                >
+                                    {isEnabled ? 'ON' : 'OFF'}
+                                </button>
+                            </td>
+                        );
+                    }
+
                     if (col.suffix === "Description") {
                         // Description comes from YAML config
                         val = descriptions?.[rowTag] || "-";
@@ -116,6 +157,7 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
                         // Status logic depends on variable type
                         const pv = tags[`${rowTag}:PV`]?.value as number;
                         const mode = tags[`${rowTag}:Mode`]?.value as number;
+                        const mvEnabled = tags[`${rowTag}:Enabled`]?.value;
                         const whyOff = tags[`${rowTag}:WhyOff`]?.value;
                         const liveCvStatus = tags[`${rowTag}:Status`]?.value;
                         
@@ -124,6 +166,11 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
                             if (typeof whyOff === 'string' && whyOff.trim() !== '' && whyOff !== 'OK') {
                                 statusTitle = whyOff;
                             }
+                            if (mvEnabled === false) {
+                                val = "Disabled";
+                                displayText = "DISABLED";
+                                statusTitle = statusTitle || "MV disabled from APC commissioning toggle";
+                            } else {
                             switch (mode) {
                                 case 3:
                                     val = "RCAS (APC)";
@@ -144,6 +191,7 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
                                 default:
                                     val = "Unknown Mode";
                                     displayText = "Unknown Mode";
+                            }
                             }
                         } else {
                             // CV Status: clearly separate current instantaneous PV violations from
@@ -195,6 +243,12 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
                                     statusTitle = isSetpoint
                                         ? `Setpoint CV (Target ${low.toFixed(2)})${ssSuffix}`
                                         : `Current PV is in zone; LP optimizer is driving Steady State to Low Limit (${hasLimits ? low.toFixed(2) : '?'})${ssSuffix}`;
+                                } else if (liveCvStatus === 'InterlockDisabled') {
+                                    displayText = 'IL OFF';
+                                    statusTitle = `CV temporarily disabled by active Phase-0 Interlock${ssSuffix}`;
+                                } else if (liveCvStatus === 'BiasFrozen') {
+                                    displayText = 'BIAS HOLD';
+                                    statusTitle = `CV bias frozen by active Phase-0 Interlock (e.g. analyzer calibration)${ssSuffix}`;
                                 } else {
                                     displayText = isSetpoint ? 'SETPOINT' : 'ZONE OK';
                                     statusTitle = isSetpoint
@@ -284,6 +338,7 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
                                     ${!constraintStyle && col.suffix !== "PV" && col.suffix !== "OP" && col.suffix !== "SP_Target" ? 'font-mono text-slate-300' : ''}
                                     ${col.suffix === "Status" ? (() => {
                                         // MV Status Colors
+                                        if (displayText === "DISABLED") return 'text-amber-400 font-bold text-[11px] uppercase tracking-wide';
                                         if (displayText === "RCAS (APC)") return 'text-emerald-400 font-bold text-[11px] uppercase tracking-wide';
                                         if (displayText === "DCS Cascade") return 'text-blue-400 font-semibold text-[11px] uppercase tracking-wide';
                                         if (displayText === "Local Auto") return 'text-yellow-400 font-semibold text-[11px] uppercase tracking-wide';
@@ -291,6 +346,9 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({ title, rowHeaders, d
                                         if (displayText === "Unknown Mode") return 'text-red-400 font-semibold text-[11px] uppercase tracking-wide';
                                         
                                         // CV Status Colors (Current PV alarms/violations vs Steady-State LP constraints)
+                                        if (displayText === "IL OFF" || displayText === "BIAS HOLD") {
+                                            return 'text-amber-300 font-bold text-[11px] uppercase tracking-wide';
+                                        }
                                         if (displayText === "LO ALARM" || displayText === "HI ALARM" || displayText === "SS HI VIOL" || displayText === "SS LO VIOL") {
                                             return 'text-red-400 font-bold text-[11px] uppercase tracking-wide';
                                         }

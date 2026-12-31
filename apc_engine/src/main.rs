@@ -1,5 +1,7 @@
 mod config;
 mod dmc;
+mod identify;
+mod interlocks;
 mod opc_interface;
 mod modelloader;
 mod steady_state;
@@ -218,6 +220,11 @@ async fn save_configuration(
             }
         }
     }
+    if let Ok(raw_id) = opc_interface::read_string(session, &NodeId::new(ns, format!("{}:IdentifyConfig", _sys_node_base))).await {
+        if let Ok(parsed) = serde_json::from_str::<config::IdentifyConfig>(&raw_id) {
+            updated_model.identify = parsed;
+        }
+    }
     
     // Update CV parameters from OPC UA
     for cv in &mut updated_model.variables.cvs {
@@ -427,7 +434,10 @@ async fn save_configuration(
         "physics": {
             "step_coefficients": updated_model.physics.step_coefficients,
             "dv_coefficients": updated_model.physics.dv_coefficients
-        }
+        },
+        "permissive_tags": updated_model.permissive_tags,
+        "interlocks": updated_model.interlocks,
+        "identify": updated_model.identify
     });
     
     // Write to file
@@ -672,6 +682,41 @@ async fn main() -> Result<()> {
         let node_pred_horizon = resolve_sys(sys_cfg.and_then(|s| s.prediction_horizon.as_ref()), "PredictionHorizon");
         let node_ctrl_horizon = resolve_sys(sys_cfg.and_then(|s| s.control_horizon.as_ref()), "ControlHorizon");
         let node_sample_time = resolve_sys(sys_cfg.and_then(|s| s.sample_time.as_ref()), "SampleTime");
+        let node_active_interlocks = resolve_sys(sys_cfg.and_then(|s| s.active_interlocks.as_ref()), "ActiveInterlocks");
+        let node_interlock_status = resolve_sys(sys_cfg.and_then(|s| s.interlock_status.as_ref()), "InterlockStatus");
+        let node_reset_interlocks = resolve_sys(sys_cfg.and_then(|s| s.reset_interlocks.as_ref()), "ResetInterlocks");
+        let node_identify_status = resolve_sys(sys_cfg.and_then(|s| s.identify_status.as_ref()), "IdentifyStatus");
+        let node_identify_config = resolve_sys(sys_cfg.and_then(|s| s.identify_config.as_ref()), "IdentifyConfig");
+
+        let permissive_nodes: Vec<NodeId> = model
+            .permissive_tags
+            .iter()
+            .map(|p| NodeId::new(ns, p.effective_node_id()))
+            .collect();
+        let mut interlock_engine = interlocks::InterlockEngine::new(model.interlocks.clone());
+
+        let mv_specs: Vec<(String, f64, f64, f64)> = model
+            .variables
+            .mvs
+            .iter()
+            .map(|m| (m.name.clone(), m.limits.low, m.limits.high, m.max_move))
+            .collect();
+        let cv_specs: Vec<(String, f64, f64, f64, f64)> = model
+            .variables
+            .cvs
+            .iter()
+            .map(|c| (c.name.clone(), c.limits.low, c.limits.high, c.limits.low_low, c.limits.high_high))
+            .collect();
+        let has_seed_model = identify::IdentifyEngine::detect_seed_models(
+            &model.physics.step_coefficients,
+            model.variables.mvs.len(),
+        );
+        let mut identify_engine = identify::IdentifyEngine::new(
+            model.identify.clone(),
+            &mv_specs,
+            &cv_specs,
+            has_seed_model,
+        );
 
         let mut heartbeat_counter = 0;
 
@@ -712,9 +757,15 @@ async fn main() -> Result<()> {
             })
             .collect();
         
-        // 2a. MV Modes (Read Only - check if PID is in RCAS = 3)
+        // 2a. MV Modes (Read Only - check if PID is in RCAS = 3) & APC-side MV Commissioning Enable toggle
         let mv_mode_nodes: Vec<NodeId> = model.variables.mvs.iter()
             .map(|mv| NodeId::new(ns, mv.node_ids.mode.clone()))
+            .collect();
+        let mv_enabled_nodes: Vec<NodeId> = model.variables.mvs.iter()
+            .map(|mv| {
+                let s = mv.node_ids.enabled.clone().unwrap_or_else(|| format!("{}:Enabled", mv.name));
+                NodeId::new(ns, s)
+            })
             .collect();
         
         // 2b. MV Economic Targets (always resolve `<MV>:Target` so live tuning works even if JSON omitted target node_id)
@@ -883,6 +934,30 @@ async fn main() -> Result<()> {
         }
         
         println!("✅ Initial configuration pushed to OPC UA");
+
+        // Publish normalized AuTHRity Identify config & idle status snapshot if IdentifyConfig is empty
+        let default_id_json = serde_json::to_string(identify_engine.config()).unwrap_or_else(|_| "{}".to_string());
+        let mut last_identify_cfg_json = match opc_interface::read_string(&session, &node_identify_config).await {
+            Ok(existing) if existing.trim().len() > 2 => {
+                if let Ok(parsed) = serde_json::from_str::<config::IdentifyConfig>(&existing) {
+                    identify_engine.update_config(parsed, &mv_specs, &cv_specs);
+                    existing
+                } else {
+                    let _ = opc_interface::write_string(&session, &node_identify_config, &default_id_json).await;
+                    default_id_json
+                }
+            }
+            _ => {
+                let _ = opc_interface::write_string(&session, &node_identify_config, &default_id_json).await;
+                default_id_json
+            }
+        };
+        let _ = opc_interface::write_string(
+            &session,
+            &node_identify_status,
+            &identify_engine.status_snapshot().to_json(),
+        )
+        .await;
         
         match opc_interface::write_string(&session, &node_config_status, "Running").await {
             Ok(_) => println!("✅ Successfully wrote ConfigurationStatus"),
@@ -1092,6 +1167,22 @@ async fn main() -> Result<()> {
             // MV PV & OP feedback (optional — used for directional anti-windup clamping)
             let mv_pvs_opt = opc_interface::read_bulk(&session, &mv_pv_nodes).await.ok();
             let mv_ops_opt = opc_interface::read_bulk(&session, &mv_op_nodes).await.ok();
+            // APC-side MV commissioning Enable/Disable toggles (default true if node absent)
+            let mv_enabled_flags = opc_interface::read_bool_bulk(&session, &mv_enabled_nodes, true).await;
+            // External Permissive tags & Latched Interlock Reset trigger (Phase-0 gate)
+            let permissive_vals = opc_interface::read_bulk_optional(&session, &permissive_nodes).await;
+            let reset_interlocks_req = opc_interface::read_bool_bulk(
+                &session,
+                &[node_reset_interlocks.clone()],
+                false,
+            )
+            .await
+            .first()
+            .copied()
+            .unwrap_or(false);
+            if reset_interlocks_req {
+                let _ = opc_interface::write_bool(&session, &node_reset_interlocks, false).await;
+            }
 
             // Debug: Check which read failed
             if mode_res.is_err() {
@@ -1151,28 +1242,136 @@ async fn main() -> Result<()> {
                 (Ok(pvs), Ok(current_mvs), Ok(mv_modes), Ok(current_dvs), Ok(lim_h), Ok(lim_l), Ok(lim_hh), Ok(lim_ll), Ok(cv_lim_h), Ok(cv_lim_l), Ok(cv_lim_hh), Ok(cv_lim_ll), Ok(mv_weights), Ok(dv_lim_h), Ok(dv_lim_l), Ok(mode_vec)) => {
                     consecutive_missed_cycles = 0;
                     
+                    // 0. PHASE-0 OPERATIONAL INTERLOCKS & PERMISSIVES
+                    // Evaluated every scan (even in Mode 0) so HMI always shows live armed/tripped status.
+                    let mut il_snap = interlocks::InterlockSnapshot::default();
+                    for (i, cv) in model.variables.cvs.iter().enumerate() {
+                        il_snap.insert(&cv.name, config::InterlockField::Pv, pvs.get(i).copied());
+                    }
+                    for (i, mv) in model.variables.mvs.iter().enumerate() {
+                        il_snap.insert(&mv.name, config::InterlockField::Sp, current_mvs.get(i).copied());
+                        il_snap.insert(
+                            &mv.name,
+                            config::InterlockField::Pv,
+                            mv_pvs_opt.as_ref().and_then(|v| v.get(i).copied()),
+                        );
+                        il_snap.insert(
+                            &mv.name,
+                            config::InterlockField::Op,
+                            mv_ops_opt.as_ref().and_then(|v| v.get(i).copied()),
+                        );
+                        il_snap.insert(&mv.name, config::InterlockField::Mode, mv_modes.get(i).copied());
+                    }
+                    for (i, dv) in model.variables.dvs.iter().enumerate() {
+                        il_snap.insert(&dv.name, config::InterlockField::Pv, current_dvs.get(i).copied());
+                    }
+                    for (i, perm) in model.permissive_tags.iter().enumerate() {
+                        let v = permissive_vals.get(i).copied().flatten();
+                        il_snap.insert(&perm.name, config::InterlockField::Value, v);
+                    }
+                    let il_outcome = interlock_engine.evaluate(
+                        model.tuning.sample_time,
+                        &il_snap,
+                        reset_interlocks_req,
+                    );
+                    let _ = opc_interface::write_int32(
+                        &session,
+                        &node_active_interlocks,
+                        il_outcome.active_count,
+                    )
+                    .await;
+                    let _ = opc_interface::write_string(
+                        &session,
+                        &node_interlock_status,
+                        &il_outcome.statuses_json(),
+                    )
+                    .await;
+
                     // 1. DETERMINE MODE
-                    // 0 = Idle, 1 = Monitor (Calc but don't write), 2 = Engage
-                    let operating_mode = mode_vec.first().cloned().unwrap_or(0.0) as i32;
+                    // 0 = Off/Idle, 1 = Open Loop/Monitor, 2 = Closed Loop/Engage, 3 = Identify (Engineer-only)
+                    let mut operating_mode = mode_vec.first().cloned().unwrap_or(0.0) as i32;
+                    let mut interlock_ctrl_reason: Option<String> = None;
+
+                    // Hot-read live AuTHRity Identify config JSON if updated by Engineer/Admin in HMI
+                    if let Ok(raw_id_cfg) = opc_interface::read_string(&session, &node_identify_config).await {
+                        if !raw_id_cfg.trim().is_empty() && raw_id_cfg != last_identify_cfg_json {
+                            if let Ok(parsed) = serde_json::from_str::<config::IdentifyConfig>(&raw_id_cfg) {
+                                identify_engine.update_config(parsed, &mv_specs, &cv_specs);
+                                last_identify_cfg_json = raw_id_cfg;
+                                println!("[{}] Updated live Identify configuration", engine_id);
+                            }
+                        }
+                    }
+
+                    // Controller-scope Phase-0 interlock actions
+                    if let Some(reason) = &il_outcome.shed_to_off {
+                        if operating_mode != 0 {
+                            println!("🚨 INTERLOCK SHED TO OFF: {}", reason);
+                            let _ = opc_interface::write_int32(&session, &node_op_mode, 0).await;
+                        }
+                        if identify_engine.is_active() {
+                            identify_engine.stop();
+                            controller.clear_mv_excitation_targets();
+                        }
+                        operating_mode = 0;
+                        interlock_ctrl_reason = Some(reason.clone());
+                    } else if let Some(reason) = &il_outcome.drop_to_open_loop {
+                        if operating_mode == 2 || operating_mode == 3 {
+                            println!("⚠️ INTERLOCK DROP TO OPEN LOOP: {}", reason);
+                            let _ = opc_interface::write_int32(&session, &node_op_mode, 1).await;
+                            if identify_engine.is_active() {
+                                identify_engine.stop();
+                                controller.clear_mv_excitation_targets();
+                            }
+                            operating_mode = 1;
+                            interlock_ctrl_reason = Some(reason.clone());
+                        } else if operating_mode == 1 {
+                            interlock_ctrl_reason = Some(reason.clone());
+                        }
+                    }
+
+                    // Cleanly stop Identify session whenever exiting Mode 3
+                    if operating_mode != 3 && identify_engine.is_active() {
+                        identify_engine.stop();
+                        controller.clear_mv_excitation_targets();
+                    }
 
                     // Log mode changes (not every tick)
                     if operating_mode != last_logged_mode {
                         last_logged_mode = operating_mode;
-                        let mode_name = match operating_mode { 0 => "Idle", 1 => "Monitor", 2 => "Engage", _ => "Unknown" };
+                        let mode_name = match operating_mode {
+                            0 => "Off",
+                            1 => "Open Loop",
+                            2 => "Closed Loop",
+                            3 => "Identify",
+                            _ => "Unknown",
+                        };
                         println!("[{}] Operating mode → {} ({})", engine_id, mode_name, operating_mode);
                     }
 
                     // If Idle, skip calculation, reset prediction state, echo SP -> SP_Target bumplessly, and keep heartbeat alive
                     if operating_mode == 0 {
                         controller.reset_state();
+                        controller.clear_mv_excitation_targets();
+                        let _ = opc_interface::write_string(
+                            &session,
+                            &node_identify_status,
+                            &identify_engine.status_snapshot().to_json(),
+                        )
+                        .await;
                         for (i, &u_cur) in current_mvs.iter().enumerate() {
                             if mv_has_split_sp_target[i] && u_cur.is_finite() {
                                 let _ = opc_interface::write_single(&session, &mv_sp_target_nodes[i], u_cur).await;
                             }
                         }
                         let _ = opc_interface::write_int32(&session, &node_solver_status, 0).await;
-                        let _ = opc_interface::write_string(&session, &node_ctrl_status, "Off").await;
-                        let _ = opc_interface::write_string(&session, &node_why_off, "Operator Off (Mode 0)").await;
+                        if let Some(reason) = &interlock_ctrl_reason {
+                            let _ = opc_interface::write_string(&session, &node_ctrl_status, "Shed").await;
+                            let _ = opc_interface::write_string(&session, &node_why_off, reason).await;
+                        } else {
+                            let _ = opc_interface::write_string(&session, &node_ctrl_status, "Off").await;
+                            let _ = opc_interface::write_string(&session, &node_why_off, "Operator Off (Mode 0)").await;
+                        }
                         let _ = opc_interface::write_string(&session, &node_last_run_time, &chrono::Utc::now().to_rfc3339()).await;
                     } else {
                         // === INPUT VALIDATION (Defense in Depth) ===
@@ -1320,7 +1519,44 @@ async fn main() -> Result<()> {
                         
                         // === INPUTS VALIDATED - PROCEED WITH CONTROL ===
 
+                        // Apply CV-scope Phase-0 interlocks (`DisableCv` and `FreezeCvBias`)
+                        let mut eff_cv_rk_hi = live_cv_rk_hi.clone();
+                        let mut eff_cv_rk_lo = live_cv_rk_lo.clone();
+                        let mut eff_cv_ece_hi = live_cv_ece_hi.clone();
+                        let mut eff_cv_ece_lo = live_cv_ece_lo.clone();
+                        let mut eff_cv_dyn_hi = live_cv_dyn_hi.clone();
+                        let mut eff_cv_dyn_lo = live_cv_dyn_lo.clone();
+                        let mut cv_bias_frozen = vec![false; model.variables.cvs.len()];
+                        let mut cv_disabled_by_il = vec![false; model.variables.cvs.len()];
+                        for (j, cv_cfg) in model.variables.cvs.iter().enumerate() {
+                            if il_outcome.cv_disable.contains_key(&cv_cfg.name) {
+                                eff_cv_rk_hi[j] = 9999;
+                                eff_cv_rk_lo[j] = 9999;
+                                eff_cv_ece_hi[j] = 1e6;
+                                eff_cv_ece_lo[j] = 1e6;
+                                eff_cv_dyn_hi[j] = 1e6;
+                                eff_cv_dyn_lo[j] = 1e6;
+                                cv_disabled_by_il[j] = true;
+                            }
+                            if il_outcome.cv_freeze_bias.contains_key(&cv_cfg.name) {
+                                cv_bias_frozen[j] = true;
+                            }
+                        }
+                        if cv_disabled_by_il.iter().any(|&b| b) {
+                            controller.set_live_cv_tuning(
+                                &eff_cv_rk_hi,
+                                &eff_cv_rk_lo,
+                                &eff_cv_ece_hi,
+                                &eff_cv_ece_lo,
+                                &eff_cv_dyn_hi,
+                                &eff_cv_dyn_lo,
+                                &live_cv_kf,
+                            );
+                        }
+                        controller.set_cv_bias_frozen(&cv_bias_frozen);
+
                         // Determine per-MV availability & directional anti-windup clamp:
+                        //   0. APC-side MV commissioning toggle (`<MV>:Enabled`) & Phase-0 Interlocks (`FreezeMv`/`ClampMvHigh`/`ClampMvLow`)
                         //   1. Native DCS Remote Cascade gating (`Mode == 3`)
                         //   2. Directional PV-SP tracking guard (`mv_pv_tol > 0`): SP > PV + tol -> High clamp (can still move Down!)
                         //   3. DCS valve output saturation (`OP >= 99.5` -> High clamp, `OP <= 0.5` -> Low clamp)
@@ -1328,6 +1564,18 @@ async fn main() -> Result<()> {
                         let mut mv_windup: Vec<config::MvWindupStatus> = Vec::with_capacity(model.variables.mvs.len());
                         let mut mv_why_off_reasons: Vec<String> = Vec::with_capacity(model.variables.mvs.len());
                         for (i, mv_cfg) in model.variables.mvs.iter().enumerate() {
+                            if !mv_enabled_flags.get(i).copied().unwrap_or(true) {
+                                mv_available.push(false);
+                                mv_windup.push(config::MvWindupStatus::Both);
+                                mv_why_off_reasons.push("Disabled (Out of Service)".to_string());
+                                continue;
+                            }
+                            if let Some(il_reasons) = il_outcome.mv_freeze.get(&mv_cfg.name) {
+                                mv_available.push(false);
+                                mv_windup.push(config::MvWindupStatus::Both);
+                                mv_why_off_reasons.push(il_reasons.join("; "));
+                                continue;
+                            }
                             let mode_i = mv_modes.get(i).copied().unwrap_or(0.0) as i32;
                             if mode_i != 3 {
                                 mv_available.push(false);
@@ -1338,6 +1586,14 @@ async fn main() -> Result<()> {
                             let mut block_up = false;
                             let mut block_dn = false;
                             let mut reasons: Vec<String> = Vec::new();
+                            if let Some(il_hi) = il_outcome.mv_clamp_high.get(&mv_cfg.name) {
+                                block_up = true;
+                                reasons.extend(il_hi.iter().cloned());
+                            }
+                            if let Some(il_lo) = il_outcome.mv_clamp_low.get(&mv_cfg.name) {
+                                block_dn = true;
+                                reasons.extend(il_lo.iter().cloned());
+                            }
                             let pv_tol = live_mv_pv_tol.get(i).copied().unwrap_or(mv_cfg.mv_pv_tol).max(0.0);
                             if pv_tol > 0.0 {
                                 if let Some(mv_pv) = mv_pvs_opt.as_ref().and_then(|v| v.get(i).copied()) {
@@ -1387,18 +1643,88 @@ async fn main() -> Result<()> {
                         let good_cvs = pvs.iter().filter(|v| v.is_finite()).count() as u32;
                         let wd = &model.tuning.watchdog;
                         let mut watchdog_shed_reason: Option<String> = None;
-                        if operating_mode == 2
+                        if (operating_mode == 2 || operating_mode == 3)
                             && (good_cvs < wd.min_good_cvs || good_mvs < wd.min_good_mvs)
                         {
                             let reason = format!(
                                 "Watchdog Shed: Good CVs={}/{}, Active RCAS MVs={}/{}",
                                 good_cvs, wd.min_good_cvs, good_mvs, wd.min_good_mvs
                             );
-                            println!("🚨 {} — switching to MONITOR.", reason);
+                            println!("🚨 {} — switching to OPEN LOOP.", reason);
+                            if identify_engine.is_active() {
+                                identify_engine.stop();
+                                controller.clear_mv_excitation_targets();
+                            }
+                            operating_mode = 1;
                             let _ = opc_interface::write_int32(&session, &node_op_mode, 1).await;
                             let _ = opc_interface::write_string(&session, &node_ctrl_status, "Shed").await;
                             let _ = opc_interface::write_string(&session, &node_why_off, &reason).await;
                             watchdog_shed_reason = Some(reason);
+                        }
+
+                        // AuTHRity Identify (`OperatingMode = 3`): MV test bounds + opt-in CV guards
+                        let mut identify_plan_opt: Option<identify::IdentifyScanPlan> = None;
+                        let mut identify_completed_this_scan = false;
+                        let mut solve_mv_low = lim_l.clone();
+                        let mut solve_mv_high = lim_h.clone();
+                        let mut solve_cv_low = cv_lim_l.clone();
+                        let mut solve_cv_high = cv_lim_h.clone();
+
+                        if operating_mode == 3 && watchdog_shed_reason.is_none() {
+                            let id_plan = identify_engine.prepare_scan(
+                                model.tuning.sample_time,
+                                &current_mvs,
+                                &lim_l,
+                                &lim_h,
+                                &mv_available,
+                                &pvs,
+                                &cv_lim_l,
+                                &cv_lim_h,
+                            );
+                            if id_plan.completed {
+                                println!("✅ [{}] AuTHRity Identify session completed — dropping safely to Open Loop (Mode 1).", engine_id);
+                                controller.clear_mv_excitation_targets();
+                                operating_mode = 1;
+                                identify_completed_this_scan = true;
+                                let _ = opc_interface::write_int32(&session, &node_op_mode, 1).await;
+                            } else {
+                                solve_mv_low = id_plan.eff_mv_low.clone();
+                                solve_mv_high = id_plan.eff_mv_high.clone();
+                                if id_plan.strategy == config::IdentifyStrategy::ConstrainedSeedModel {
+                                    // Enforce ONLY explicitly protected CVs at their wide [guard_low, guard_high]
+                                    // so unchecked quality/setpoint CVs never induce MV collinearity!
+                                    solve_cv_low = id_plan.eff_cv_low.clone();
+                                    solve_cv_high = id_plan.eff_cv_high.clone();
+                                    for j in 0..model.variables.cvs.len() {
+                                        if !id_plan.protected_cv_mask.get(j).copied().unwrap_or(false) {
+                                            eff_cv_rk_hi[j] = 9999;
+                                            eff_cv_rk_lo[j] = 9999;
+                                            eff_cv_ece_hi[j] = 1e6;
+                                            eff_cv_ece_lo[j] = 1e6;
+                                            eff_cv_dyn_hi[j] = 1e6;
+                                            eff_cv_dyn_lo[j] = 1e6;
+                                        }
+                                    }
+                                    controller.set_live_cv_tuning(
+                                        &eff_cv_rk_hi,
+                                        &eff_cv_rk_lo,
+                                        &eff_cv_ece_hi,
+                                        &eff_cv_ece_lo,
+                                        &eff_cv_dyn_hi,
+                                        &eff_cv_dyn_lo,
+                                        &live_cv_kf,
+                                    );
+                                    controller.set_mv_excitation_targets(
+                                        &id_plan.dmc_target_overrides,
+                                        id_plan.excitation_weight,
+                                    );
+                                } else {
+                                    controller.clear_mv_excitation_targets();
+                                }
+                                identify_plan_opt = Some(id_plan);
+                            }
+                        } else {
+                            controller.clear_mv_excitation_targets();
                         }
 
                         // B. SOLVE
@@ -1409,14 +1735,14 @@ async fn main() -> Result<()> {
                             &current_mvs,
                             &current_dvs,
                             &mv_target_values,
-                            &lim_l,        // MV lower limits
-                            &lim_h,        // MV upper limits
-                            &cv_lim_l,     // CV lower limits (Low == High = Setpoint; Low < High = Zone)
-                            &cv_lim_h,     // CV upper limits
-                            &mv_weights,   // Dynamic MV weights from OPC UA
-                            &mv_available, // Freeze non-RCAS MVs inside QP
-                            &mv_windup,    // Directional anti-windup clamp (Free/High/Low/Both)
-                            operating_mode == 2  // Commit open-loop state only in Mode 2 (Engage)
+                            &solve_mv_low,  // MV lower limits (intersected with test_low in Identify)
+                            &solve_mv_high, // MV upper limits (intersected with test_high in Identify)
+                            &solve_cv_low,  // CV lower limits (protected guard_low in Constrained Identify)
+                            &solve_cv_high, // CV upper limits (protected guard_high in Constrained Identify)
+                            &mv_weights,    // Dynamic MV weights from OPC UA
+                            &mv_available,  // Freeze non-RCAS MVs inside QP
+                            &mv_windup,     // Directional anti-windup clamp (Free/High/Low/Both)
+                            operating_mode == 2 || operating_mode == 3  // Commit open-loop state in Closed Loop & Identify
                         );
 
                         // Calc Execution Time
@@ -1464,8 +1790,14 @@ async fn main() -> Result<()> {
                                 let _ = opc_interface::write_int32(&session, &node_op_mode, 0).await;
                             }
                             // SAFETY MODE: Multiple failures - switch to MONITOR
-                            else if consecutive_failures >= MAX_FAILURES_BEFORE_MONITOR && operating_mode == 2 {
-                                println!("🚨 {} consecutive failures while in Engage mode.", consecutive_failures);
+                            else if consecutive_failures >= MAX_FAILURES_BEFORE_MONITOR
+                                && (operating_mode == 2 || operating_mode == 3)
+                            {
+                                if identify_engine.is_active() {
+                                    identify_engine.stop();
+                                    controller.clear_mv_excitation_targets();
+                                }
+                                println!("🚨 {} consecutive failures while active.", consecutive_failures);
                                 println!("   Auto-switching to MONITOR mode (Mode 1).");
                                 println!("   Reason: Allows solver to stabilize without sending commands.");
                                 println!("   Solver will continue calculating - operator can re-engage when status recovers.");
@@ -1494,12 +1826,57 @@ async fn main() -> Result<()> {
                             // Periodic alive confirmation (every 60 ticks)
                             tick_count += 1;
                             if tick_count % 60 == 1 {
-                                let mode_str = if operating_mode == 2 { "Engage" } else { "Monitor" };
+                                let mode_str = match operating_mode {
+                                    3 => "Identify",
+                                    2 => "Engage",
+                                    _ => "Monitor",
+                                };
                                 println!("[Tick {}] {} | Solve: {}ms", tick_count, mode_str, exec_ms as i32);
                             }
                         }
 
-                        let delta_mvs = dmc_result.next_move;
+                        let mut delta_mvs = dmc_result.next_move;
+
+                        // Post-solve Identify feedback & Open-Loop / cold-start direct MV stepping
+                        if operating_mode == 3 {
+                            if let Some(ref id_plan) = identify_plan_opt {
+                                identify_engine.post_solve_feedback(
+                                    &dmc_result.mv_ss_targets,
+                                    &current_mvs,
+                                    &id_plan.eff_mv_low,
+                                    &id_plan.eff_mv_high,
+                                );
+                                for i in 0..delta_mvs.len() {
+                                    if id_plan.strategy == config::IdentifyStrategy::OpenLoopBounded {
+                                        // Pure uncorrelated stepping: zero seed-model moves on unselected MVs!
+                                        delta_mvs[i] = 0.0;
+                                    }
+                                    if let Some(direct_tgt) = id_plan.direct_targets.get(i).copied().flatten() {
+                                        if mv_available[i] {
+                                            let max_up = live_mv_max_up.get(i).copied().unwrap_or(model.variables.mvs[i].effective_max_move_up()).abs();
+                                            let max_dn = live_mv_max_dn.get(i).copied().unwrap_or(model.variables.mvs[i].effective_max_move_down()).abs();
+                                            let mut d = (direct_tgt - current_mvs[i]).clamp(-max_dn, max_up);
+                                            match mv_windup[i] {
+                                                config::MvWindupStatus::High => d = d.min(0.0),
+                                                config::MvWindupStatus::Low => d = d.max(0.0),
+                                                config::MvWindupStatus::Both => d = 0.0,
+                                                config::MvWindupStatus::Free => {}
+                                            }
+                                            let elo = id_plan.eff_mv_low[i];
+                                            let ehi = id_plan.eff_mv_high[i];
+                                            let u_next = (current_mvs[i] + d).clamp(elo, ehi);
+                                            delta_mvs[i] = u_next - current_mvs[i];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let _ = opc_interface::write_string(
+                            &session,
+                            &node_identify_status,
+                            &identify_engine.status_snapshot().to_json(),
+                        )
+                        .await;
 
                         // --- D. WRITE MV FUTURE PLAN & STEADY STATE ---
                         // Publish the full expanded trajectory across P scans (applying blocked moves
@@ -1539,8 +1916,8 @@ async fn main() -> Result<()> {
                                 let _ = opc_interface::write_single(&session, &mv_steadystate_nodes[i], last_mv.clamp(lim_l[i], lim_h[i])).await;
                             }
                             
-                            // Write last move delta (only in Engage mode)
-                            if operating_mode == 2 {
+                            // Write last move delta (in Engage or Identify mode)
+                            if operating_mode == 2 || operating_mode == 3 {
                                 let _ = opc_interface::write_single(&session, &mv_lastmove_nodes[i], delta_mvs[i]).await;
                             }
                         }
@@ -1574,8 +1951,8 @@ async fn main() -> Result<()> {
 
                             let _ = opc_interface::write_string(&session, &mv_why_off_nodes[i], &mv_why_off_reasons[i]).await;
 
-                            // 3. WRITE MV TARGET (ONLY IN MODE 2 AND RCAS; otherwise echo live SP bumplessly)
-                            if operating_mode == 2 && watchdog_shed_reason.is_none() {
+                            // 3. WRITE MV TARGET (ONLY IN MODE 2 OR MODE 3 AND RCAS; otherwise echo live SP bumplessly)
+                            if (operating_mode == 2 || operating_mode == 3) && watchdog_shed_reason.is_none() {
                                 let _ = opc_interface::write_single(&session, &mv_sp_target_nodes[i], u_proposed).await;
                                 println!("   → {}: {:.2} (Δ{:+.3})", model.variables.mvs[i].name, u_proposed, delta);
                             } else if mv_has_split_sp_target[i] && u_current.is_finite() {
@@ -1614,7 +1991,11 @@ async fn main() -> Result<()> {
                             // Compute & publish CV diagnostic status
                             let cv_ss_val = ss_cv.unwrap_or(pvs[j]);
                             let tol = ((cv_lim_h[j] - cv_lim_l[j]).abs() * 2.5e-3).max(1e-3);
-                            let cv_status = if cv_ss_val > cv_lim_h[j] + tol {
+                            let cv_status = if cv_disabled_by_il[j] {
+                                "InterlockDisabled"
+                            } else if cv_bias_frozen[j] {
+                                "BiasFrozen"
+                            } else if cv_ss_val > cv_lim_h[j] + tol {
                                 active_constraints += 1;
                                 "HighViolation"
                             } else if cv_ss_val < cv_lim_l[j] - tol {
@@ -1646,9 +2027,19 @@ async fn main() -> Result<()> {
                         let _ = opc_interface::write_int32(&session, &node_active_constraints, active_constraints).await;
                         let _ = opc_interface::write_string(&session, &node_last_run_time, &chrono::Utc::now().to_rfc3339()).await;
                         if watchdog_shed_reason.is_none() {
-                            if operating_mode == 2 {
+                            if let Some(reason) = &interlock_ctrl_reason {
+                                let _ = opc_interface::write_string(&session, &node_ctrl_status, "Shed").await;
+                                let _ = opc_interface::write_string(&session, &node_why_off, reason).await;
+                            } else if operating_mode == 3 {
+                                let snap = identify_engine.status_snapshot();
+                                let _ = opc_interface::write_string(&session, &node_ctrl_status, "Identify").await;
+                                let _ = opc_interface::write_string(&session, &node_why_off, &snap.summary).await;
+                            } else if operating_mode == 2 {
                                 let _ = opc_interface::write_string(&session, &node_ctrl_status, "Active").await;
                                 let _ = opc_interface::write_string(&session, &node_why_off, "OK").await;
+                            } else if identify_completed_this_scan {
+                                let _ = opc_interface::write_string(&session, &node_ctrl_status, "Monitor").await;
+                                let _ = opc_interface::write_string(&session, &node_why_off, "Identify Completed").await;
                             } else {
                                 let _ = opc_interface::write_string(&session, &node_ctrl_status, "Monitor").await;
                                 let _ = opc_interface::write_string(&session, &node_why_off, "Monitor Mode (Mode 1)").await;
@@ -1912,5 +2303,71 @@ mod tests {
             "Expected BTM_REFLUX_TEMP_CV steady-state to respect -0.5 lower bound (ss={})",
             res.cv_ss_targets[6]
         );
+    }
+
+    #[test]
+    fn identify_excitation_respects_cv_constraints_and_coordinates_other_mvs() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../controller_host/models/VP_HeavyOilFractionator/VP_HeavyOilFractionator.json"
+        );
+        let (model, mut ctrl) =
+            load_model_and_controller(path).expect("VP_HeavyOilFractionator.json must load cleanly");
+
+        let pvs = vec![0.0; 7];
+        let mvs = vec![0.0; 3];
+        let dvs = vec![0.0; 2];
+        let mv_targets = vec![0.0; 3];
+        let mv_min: Vec<f64> = model.variables.mvs.iter().map(|m| m.limits.low).collect();
+        let mv_max: Vec<f64> = model.variables.mvs.iter().map(|m| m.limits.high).collect();
+        let cv_min: Vec<f64> = model.variables.cvs.iter().map(|c| c.limits.low).collect();
+        let cv_max: Vec<f64> = model.variables.cvs.iter().map(|c| c.limits.high).collect();
+        let mv_weights: Vec<f64> = model.variables.mvs.iter().map(|m| m.weight_r).collect();
+
+        // Request an aggressive +0.25 step on TOP_DRAW_SP (MV0) while leaving MV1/MV2 passive to coordinate.
+        ctrl.set_mv_excitation_targets(&[Some(0.25), None, None], 15.0);
+        let res = ctrl.next_move(
+            &pvs,
+            &mvs,
+            &dvs,
+            &mv_targets,
+            &mv_min,
+            &mv_max,
+            &cv_min,
+            &cv_max,
+            &mv_weights,
+            true,
+        );
+        assert!(
+            res.mv_ss_targets[0] > 0.05,
+            "Expected Identify target to drive TOP_DRAW_SP positively (ss={})",
+            res.mv_ss_targets[0]
+        );
+        // Every active CV steady-state target must remain inside [Low, High] (with small numerical tol)!
+        for j in 0..model.variables.cvs.len() {
+            assert!(
+                res.cv_ss_targets[j] >= cv_min[j] - 0.05 && res.cv_ss_targets[j] <= cv_max[j] + 0.05,
+                "CV {} violated bounds during Identify excitation: ss={} vs [{}, {}]",
+                model.variables.cvs[j].name,
+                res.cv_ss_targets[j],
+                cv_min[j],
+                cv_max[j]
+            );
+        }
+        // Clear overrides and confirm normal LP optimization resumes
+        ctrl.clear_mv_excitation_targets();
+        let res_normal = ctrl.next_move(
+            &pvs,
+            &mvs,
+            &dvs,
+            &mv_targets,
+            &mv_min,
+            &mv_max,
+            &cv_min,
+            &cv_max,
+            &mv_weights,
+            false,
+        );
+        assert!(res_normal.mv_ss_targets[2] < -0.05);
     }
 }

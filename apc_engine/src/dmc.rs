@@ -78,6 +78,10 @@ pub struct DmcController {
     mv_lp_costs: Vec<f64>,
     mv_lp_quad_costs: Vec<f64>,
     mv_optimization_modes: Vec<crate::config::MvOptimizationMode>,
+    /// Temporary Stage-1 target overrides used during AuTHRity Identify (`OperatingMode = 3`).
+    /// Strictly lower priority than all active CV constraint ranks.
+    mv_excitation_targets: Vec<Option<f64>>,
+    mv_excitation_weight: f64,
 
     // Open-loop free-response memory (unforced trajectory for [k, k+1, ..., k+P-1], in transformed Xf space)
     free_response_state: Option<Vec<f64>>,
@@ -104,6 +108,7 @@ pub struct DmcController {
     cv_ramp_max_imbalance: Vec<f64>,
     cv_is_intermittent: Vec<bool>,
     cv_intermittent_timeout_scans: Vec<usize>,
+    cv_bias_frozen: Vec<bool>,
     cv_transforms: Vec<crate::config::VariableTransform>,
     /// Master dynamic robustness detuning dial (`0.0` = nominal .. `10.0` = conservative).
     robustness: f64,
@@ -601,6 +606,8 @@ impl DmcController {
             mv_lp_costs,
             mv_lp_quad_costs,
             mv_optimization_modes,
+            mv_excitation_targets: vec![None; num_mv],
+            mv_excitation_weight: 10.0,
             free_response_state: None,
             predicted_history: (0..num_cv).map(|_| VecDeque::new()).collect(),
             prev_mvs: None,
@@ -622,6 +629,7 @@ impl DmcController {
             cv_ramp_max_imbalance,
             cv_is_intermittent,
             cv_intermittent_timeout_scans,
+            cv_bias_frozen: vec![false; num_cv],
             cv_transforms,
             robustness: model.tuning.robustness.clamp(0.0, 10.0),
             dv_coefficients,
@@ -843,6 +851,38 @@ impl DmcController {
         }
         if active_mask_changed {
             self.rebuild_dynamic_constraints();
+        }
+    }
+
+    /// Freeze/unfreeze per-CV disturbance observer updates (e.g. during Phase-0 FreezeCvBias interlock).
+    pub fn set_cv_bias_frozen(&mut self, frozen: &[bool]) {
+        for i in 0..self.num_cv {
+            self.cv_bias_frozen[i] = frozen.get(i).copied().unwrap_or(false);
+        }
+    }
+
+    /// Set temporary Stage-1 MV excitation targets for AuTHRity Identify (`OperatingMode = 3`).
+    /// Excited MVs track their requested target strictly below all active CV constraint ranks,
+    /// while passive MVs suppress normal LP economics and coordinate to protect CV limits.
+    pub fn set_mv_excitation_targets(&mut self, targets: &[Option<f64>], weight: f64) {
+        self.mv_excitation_weight = if weight.is_finite() && weight > 0.0 {
+            weight.clamp(0.1, 1000.0)
+        } else {
+            10.0
+        };
+        for i in 0..self.num_mv {
+            self.mv_excitation_targets[i] = targets
+                .get(i)
+                .copied()
+                .flatten()
+                .filter(|v| v.is_finite());
+        }
+    }
+
+    /// Clear all Identify excitation overrides and restore normal MV optimization objectives.
+    pub fn clear_mv_excitation_targets(&mut self) {
+        for slot in &mut self.mv_excitation_targets {
+            *slot = None;
         }
     }
 
@@ -1198,7 +1238,9 @@ impl DmcController {
             let rob_bias_scale = Self::robustness_bias_scale(self.robustness);
             for cv_i in 0..self.num_cv {
                 let d_scans = self.cv_analyzer_delay_scans[cv_i];
-                let apply_update = if self.cv_is_intermittent[cv_i] {
+                let apply_update = if self.cv_bias_frozen[cv_i] {
+                    false
+                } else if self.cv_is_intermittent[cv_i] {
                     pv_fresh[cv_i]
                         && self.scans_since_pv_change[cv_i] <= self.cv_intermittent_timeout_scans[cv_i]
                 } else {
@@ -1429,8 +1471,25 @@ impl DmcController {
         let mut ss_mv_target_weights = Vec::with_capacity(self.num_mv);
         let mut ss_mv_targets_in = Vec::with_capacity(self.num_mv);
         let mut any_mv_economic = false;
+        let any_excitation_active = self.mv_excitation_targets.iter().any(|t| t.is_some());
 
         for mv_i in 0..self.num_mv {
+            if any_excitation_active {
+                // During AuTHRity Identify, suppress normal LP economics so passive MVs do not
+                // drive the unit into corners, and let excited MVs track their excitation target
+                // strictly below all active CV constraint ranks.
+                eff_mv_lp_costs.push(0.0);
+                if let Some(exc_tgt) = self.mv_excitation_targets[mv_i] {
+                    any_mv_economic = true;
+                    ss_mv_target_weights.push(self.mv_excitation_weight);
+                    ss_mv_targets_in.push(exc_tgt);
+                } else {
+                    ss_mv_target_weights.push(0.0);
+                    ss_mv_targets_in.push(current_mvs[mv_i]);
+                }
+                continue;
+            }
+
             let mode = self.mv_optimization_modes[mv_i];
             let cfg_tgt_w = self.mv_target_weights[mv_i];
 
@@ -1628,7 +1687,11 @@ impl DmcController {
                 let is_pure_integrator_mv = affects_integrating && !affects_self_reg;
 
                 let configured_weight = self.mv_target_weights[mv_i];
-                let econ_weight = if configured_weight > 0.0 {
+                let econ_weight = if self.mv_excitation_targets[mv_i].is_some() {
+                    self.mv_excitation_weight.max(1.0)
+                } else if any_excitation_active {
+                    if is_pure_integrator_mv { 0.0 } else { 1.0 }
+                } else if configured_weight > 0.0 {
                     configured_weight
                 } else if is_pure_integrator_mv {
                     0.0
