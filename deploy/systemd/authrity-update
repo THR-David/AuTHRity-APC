@@ -2,13 +2,15 @@
 set -euo pipefail
 
 # AuTHRity Linux Runtime Updater (safe in-place upgrade from GitHub Releases)
+# Role-aware: works identically on Full Stack and Controller-Host-only nodes.
 # Usage:
 #   authrity-update            # install/update to latest GitHub release
-#   authrity-update v0.1.0     # install/update to a specific release tag
+#   authrity-update v0.2.0     # install/update to a specific release tag
 
 REPO="${AUTHRITY_REPO:-THR-David/AuTHRity-APC}"
 INSTALL_DIR="${AUTHRITY_DIR:-/opt/authrity}"
 PLAIN_HTTP="${AUTHRITY_PLAIN_HTTP:-false}"
+OPC_BIND_HOST="${AUTHRITY_OPC_BIND_HOST:-}"
 REQUESTED_TAG="${1:-}"
 
 SERVICES_STOP=(
@@ -23,6 +25,21 @@ if [[ "$(id -u)" -ne 0 ]]; then
     exit 1
 fi
 
+svc_enabled() {
+    systemctl is-enabled --quiet "$1" 2>/dev/null
+}
+
+# Detect whether this node is running Full Stack or Controller-Host-only
+if [[ -n "${AUTHRITY_ROLE:-}" ]]; then
+    ROLE="${AUTHRITY_ROLE}"
+elif svc_enabled authrity-opcua.service || svc_enabled authrity-hmi.service; then
+    ROLE="full"
+elif svc_enabled authrity-controller-host.service; then
+    ROLE="controller-host"
+else
+    ROLE="full"
+fi
+
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
@@ -32,7 +49,7 @@ else
     API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 fi
 
-echo "=== AuTHRity Runtime Updater (${REPO}) ==="
+echo "=== AuTHRity Runtime Updater (${REPO}, profile=${ROLE}) ==="
 echo "Querying release metadata: ${API_URL}"
 
 RELEASE_JSON="${TMP_DIR}/release.json"
@@ -84,7 +101,7 @@ echo "Extracting release archive..."
 mkdir -p "${TMP_DIR}/unpack"
 tar -xzf "${TMP_DIR}/${TAR_NAME}" -C "${TMP_DIR}/unpack"
 SRC_DIR="$(find "${TMP_DIR}/unpack" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-if [[ -z "${SRC_DIR}" || ! -d "${SRC_DIR}/hmi" ]]; then
+if [[ -z "${SRC_DIR}" || ! -d "${SRC_DIR}/controller_host" ]]; then
     echo "Unexpected archive layout in ${TAR_NAME}" >&2
     exit 1
 fi
@@ -96,27 +113,7 @@ for svc in "${SERVICES_STOP[@]}"; do
     fi
 done
 
-echo "Updating binaries and HMI frontend in ${INSTALL_DIR} (preserving configs, PKI, DB, and deployed models)..."
-mkdir -p \
-    "${INSTALL_DIR}/opcua_server/config" \
-    "${INSTALL_DIR}/opcua_server/models" \
-    "${INSTALL_DIR}/controller_host/models" \
-    "${INSTALL_DIR}/hmi/config" \
-    "${INSTALL_DIR}/hmi/frontend" \
-    "${INSTALL_DIR}/virtual_plant/config"
-
-# 1. Always update binaries
-install -m 0755 "${SRC_DIR}/opcua_server/authrity-opcua-server" "${INSTALL_DIR}/opcua_server/authrity-opcua-server"
-install -m 0755 "${SRC_DIR}/controller_host/controller_host" "${INSTALL_DIR}/controller_host/controller_host"
-install -m 0755 "${SRC_DIR}/controller_host/authrity-apc-engine" "${INSTALL_DIR}/controller_host/authrity-apc-engine"
-install -m 0755 "${SRC_DIR}/hmi/authrity-hmi" "${INSTALL_DIR}/hmi/authrity-hmi"
-install -m 0755 "${SRC_DIR}/virtual_plant/authrity-virtual-plant" "${INSTALL_DIR}/virtual_plant/authrity-virtual-plant"
-
-# 2. Always replace compiled HMI frontend dist cleanly
-rm -rf "${INSTALL_DIR}/hmi/frontend/dist"
-cp -r "${SRC_DIR}/hmi/frontend/dist" "${INSTALL_DIR}/hmi/frontend/dist"
-
-# 3. Seed default configs & demo models ONLY if missing (never overwrite live customizations!)
+# Helper: seed a default file ONLY if missing (never overwrite live customizations!)
 seed_file() {
     local src="$1"
     local dst="$2"
@@ -127,41 +124,99 @@ seed_file() {
     fi
 }
 
-seed_file "${SRC_DIR}/opcua_server/config/config.toml" "${INSTALL_DIR}/opcua_server/config/config.toml"
-seed_file "${SRC_DIR}/opcua_server/config/serversettings.env.sample" "${INSTALL_DIR}/opcua_server/config/serversettings.env.sample"
-for f in "${SRC_DIR}"/opcua_server/models/VP_*.yaml; do
-    [[ -f "${f}" ]] && seed_file "${f}" "${INSTALL_DIR}/opcua_server/models/$(basename "${f}")"
-done
+echo "Updating binaries in ${INSTALL_DIR} (preserving configs, PKI, DB, and deployed models)..."
+mkdir -p "${INSTALL_DIR}/controller_host/config" "${INSTALL_DIR}/controller_host/models"
+install -m 0755 "${SRC_DIR}/controller_host/controller_host" "${INSTALL_DIR}/controller_host/controller_host"
+install -m 0755 "${SRC_DIR}/controller_host/authrity-apc-engine" "${INSTALL_DIR}/controller_host/authrity-apc-engine"
 
-for d in "${SRC_DIR}"/controller_host/models/VP_*; do
-    if [[ -d "${d}" ]]; then
-        base="$(basename "${d}")"
-        mkdir -p "${INSTALL_DIR}/controller_host/models/${base}"
-        for f in "${d}"/*.json; do
-            [[ -f "${f}" ]] && seed_file "${f}" "${INSTALL_DIR}/controller_host/models/${base}/$(basename "${f}")"
-        done
+if [[ "${ROLE}" == "full" ]]; then
+    mkdir -p \
+        "${INSTALL_DIR}/opcua_server/config" \
+        "${INSTALL_DIR}/opcua_server/models" \
+        "${INSTALL_DIR}/hmi/config" \
+        "${INSTALL_DIR}/hmi/frontend" \
+        "${INSTALL_DIR}/virtual_plant/config"
+
+    install -m 0755 "${SRC_DIR}/opcua_server/authrity-opcua-server" "${INSTALL_DIR}/opcua_server/authrity-opcua-server"
+    install -m 0755 "${SRC_DIR}/hmi/authrity-hmi" "${INSTALL_DIR}/hmi/authrity-hmi"
+    install -m 0755 "${SRC_DIR}/virtual_plant/authrity-virtual-plant" "${INSTALL_DIR}/virtual_plant/authrity-virtual-plant"
+
+    rm -rf "${INSTALL_DIR}/hmi/frontend/dist"
+    cp -r "${SRC_DIR}/hmi/frontend/dist" "${INSTALL_DIR}/hmi/frontend/dist"
+
+    OPC_ENV_NEW=false
+    if [[ ! -e "${INSTALL_DIR}/opcua_server/config/serversettings.env" ]]; then
+        OPC_ENV_NEW=true
     fi
-done
+    seed_file "${SRC_DIR}/opcua_server/config/config.toml" "${INSTALL_DIR}/opcua_server/config/config.toml"
+    seed_file "${SRC_DIR}/opcua_server/config/serversettings.env.sample" "${INSTALL_DIR}/opcua_server/config/serversettings.env.sample"
+    for f in "${SRC_DIR}"/opcua_server/models/VP_*.yaml; do
+        [[ -f "${f}" ]] && seed_file "${f}" "${INSTALL_DIR}/opcua_server/models/$(basename "${f}")"
+    done
 
-HMI_SETTINGS_NEW=false
-if [[ ! -e "${INSTALL_DIR}/hmi/config/settings.toml" ]]; then
-    HMI_SETTINGS_NEW=true
-fi
-seed_file "${SRC_DIR}/hmi/config/settings.toml" "${INSTALL_DIR}/hmi/config/settings.toml"
-seed_file "${SRC_DIR}/hmi/config/hosts.json" "${INSTALL_DIR}/hmi/config/hosts.json"
-seed_file "${SRC_DIR}/virtual_plant/config/settings.toml" "${INSTALL_DIR}/virtual_plant/config/settings.toml"
+    for d in "${SRC_DIR}"/controller_host/models/VP_*; do
+        if [[ -d "${d}" ]]; then
+            base="$(basename "${d}")"
+            mkdir -p "${INSTALL_DIR}/controller_host/models/${base}"
+            for f in "${d}"/*.json; do
+                [[ -f "${f}" ]] && seed_file "${f}" "${INSTALL_DIR}/controller_host/models/${base}/$(basename "${f}")"
+            done
+        fi
+    done
 
-if [[ "${HMI_SETTINGS_NEW}" == "true" && "${PLAIN_HTTP}" == "true" ]]; then
-    sed -i 's/^session_cookie_secure = true/session_cookie_secure = false/' "${INSTALL_DIR}/hmi/config/settings.toml"
-    echo "  Configured session_cookie_secure = false for plain-HTTP LAN access"
+    HMI_SETTINGS_NEW=false
+    [[ ! -e "${INSTALL_DIR}/hmi/config/settings.toml" ]] && HMI_SETTINGS_NEW=true
+    HMI_HOSTS_NEW=false
+    [[ ! -e "${INSTALL_DIR}/hmi/config/hosts.json" ]] && HMI_HOSTS_NEW=true
+    VP_SETTINGS_NEW=false
+    [[ ! -e "${INSTALL_DIR}/virtual_plant/config/settings.toml" ]] && VP_SETTINGS_NEW=true
+
+    seed_file "${SRC_DIR}/hmi/config/settings.toml" "${INSTALL_DIR}/hmi/config/settings.toml"
+    seed_file "${SRC_DIR}/hmi/config/hosts.json" "${INSTALL_DIR}/hmi/config/hosts.json"
+    seed_file "${SRC_DIR}/virtual_plant/config/settings.toml" "${INSTALL_DIR}/virtual_plant/config/settings.toml"
+
+    if [[ "${HMI_SETTINGS_NEW}" == "true" && "${PLAIN_HTTP}" == "true" ]]; then
+        sed -i 's/^session_cookie_secure = true/session_cookie_secure = false/' "${INSTALL_DIR}/hmi/config/settings.toml"
+        echo "  Configured session_cookie_secure = false for plain-HTTP LAN access"
+    fi
+
+    # Optional LAN binding for Full Stack (makes OPC UA reachable by remote Controller Host nodes out of the box)
+    if [[ -n "${OPC_BIND_HOST}" && "${OPC_BIND_HOST}" != "localhost" && "${OPC_BIND_HOST}" != "127.0.0.1" ]]; then
+        if [[ "${OPC_ENV_NEW}" == "true" && -f "${INSTALL_DIR}/opcua_server/config/serversettings.env.sample" ]]; then
+            cp -p "${INSTALL_DIR}/opcua_server/config/serversettings.env.sample" "${INSTALL_DIR}/opcua_server/config/serversettings.env"
+            sed -i "s/^  host: localhost$/  host: ${OPC_BIND_HOST}/" "${INSTALL_DIR}/opcua_server/config/serversettings.env"
+            sed -i "s|opc\.tcp://localhost:4855/|opc.tcp://${OPC_BIND_HOST}:4855/|g" "${INSTALL_DIR}/opcua_server/config/serversettings.env"
+            echo "  Configured OPC UA server bind host -> ${OPC_BIND_HOST}:4855"
+        fi
+        if [[ "${HMI_HOSTS_NEW}" == "true" ]]; then
+            sed -i "s|opc\.tcp://localhost:4855|opc.tcp://${OPC_BIND_HOST}:4855|g" "${INSTALL_DIR}/hmi/config/hosts.json"
+        fi
+        if [[ "${VP_SETTINGS_NEW}" == "true" ]]; then
+            sed -i "s|opc\.tcp://localhost:4855|opc.tcp://${OPC_BIND_HOST}:4855|g" "${INSTALL_DIR}/virtual_plant/config/settings.toml"
+        fi
+        if [[ ! -e "${INSTALL_DIR}/controller_host/config/opc_client.env" ]]; then
+            cat <<EOF > "${INSTALL_DIR}/controller_host/config/opc_client.env"
+# Controller Host OPC client defaults
+OPC_URL=opc.tcp://${OPC_BIND_HOST}:4855
+AUTH_MODE=username
+SECURITY_POLICY=Basic256Sha256
+MESSAGE_MODE=SignAndEncrypt
+USERNAME=apc_engine
+PASSWORD=password
+EOF
+            echo "  Seeded controller_host OPC client default -> opc.tcp://${OPC_BIND_HOST}:4855"
+        fi
+    fi
 fi
 
 cp -f "${SRC_DIR}/LICENSE" "${INSTALL_DIR}/LICENSE" 2>/dev/null || true
 cp -f "${SRC_DIR}/README.md" "${INSTALL_DIR}/README.md" 2>/dev/null || true
 printf '%s\n' "${TAG}" > "${INSTALL_DIR}/VERSION"
 
-# 4. Start services in order
-if systemctl list-unit-files authrity-opcua.service --no-legend 2>/dev/null | grep -q authrity-opcua.service; then
+# Start ONLY enabled services in dependency order
+STARTED_ANY=false
+if svc_enabled authrity-opcua.service; then
+    STARTED_ANY=true
     echo "Starting authrity-opcua.service..."
     systemctl start authrity-opcua.service
 
@@ -174,17 +229,32 @@ if systemctl list-unit-files authrity-opcua.service --no-legend 2>/dev/null | gr
         sleep 0.5
         echo -n "."
     done
+fi
 
+if svc_enabled authrity-controller-host.service; then
+    STARTED_ANY=true
     systemctl start authrity-controller-host.service
     sleep 1
-    systemctl start authrity-hmi.service
-    systemctl start authrity-virtual-plant.service
+fi
 
+if svc_enabled authrity-hmi.service; then
+    STARTED_ANY=true
+    systemctl start authrity-hmi.service
+fi
+
+if svc_enabled authrity-virtual-plant.service; then
+    STARTED_ANY=true
+    systemctl start authrity-virtual-plant.service
+fi
+
+if [[ "${STARTED_ANY}" == "true" ]]; then
     echo ""
-    echo "=== AuTHRity ${TAG} Status ==="
+    echo "=== AuTHRity ${TAG} Status (${ROLE}) ==="
     for svc in authrity-opcua.service authrity-controller-host.service authrity-hmi.service authrity-virtual-plant.service; do
-        printf "  %-34s %s\n" "${svc}" "$(systemctl is-active "${svc}" || true)"
+        if svc_enabled "${svc}"; then
+            printf "  %-34s %s\n" "${svc}" "$(systemctl is-active "${svc}" || true)"
+        fi
     done
 else
-    echo "Updated ${INSTALL_DIR} to ${TAG} (systemd units not installed yet)."
+    echo "Updated ${INSTALL_DIR} to ${TAG} (no systemd units enabled yet)."
 fi

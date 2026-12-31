@@ -27,40 +27,60 @@ impl ModelStudioApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                    tokens.section_micro_label(ui, "Project", tokens.accent_primary);
-                    ui.add_space(3.0);
-                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.project.project_name)
-                                .desired_width(0.0),
-                        );
-                    });
-
-                    ui.add_space(8.0);
-                    // Crisp 2-tab Sidebar Switcher: Datasets | Controller (gives 100% height to active workflow!)
-                    ui.columns(2, |cols| {
-                        let is_ds = self.sidebar_section == SidebarSection::Datasets;
-                        if tokens
-                            .icon_tab_button(&mut cols[0], is_ds, Icon::Database, "Datasets", tokens.accent_datasets)
-                            .clicked()
-                        {
-                            self.sidebar_section = SidebarSection::Datasets;
-                            self.active_view = ActiveView::Datasets;
-                        }
-                        let is_ctrl = self.sidebar_section == SidebarSection::Controller;
-                        if tokens
-                            .icon_tab_button(&mut cols[1], is_ctrl, Icon::MatrixGrid, "Controller", tokens.accent_master)
-                            .clicked()
-                        {
-                            self.sidebar_section = SidebarSection::Controller;
-                            if self.active_view == ActiveView::Datasets {
-                                self.active_view = ActiveView::MasterMatrix;
+                    if self.sidebar_section == SidebarSection::Online {
+                        let back_lbl = if self.last_project_view == ActiveView::Welcome {
+                            "<- Back to Start"
+                        } else {
+                            "<- Back to Project"
+                        };
+                        ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                            if ui
+                                .button(RichText::new(back_lbl).strong().color(tokens.text_primary))
+                                .on_hover_text("Return to your local project workspace")
+                                .clicked()
+                            {
+                                self.leave_online_workspace();
                             }
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(6.0);
+                        });
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                    } else {
+                        tokens.section_micro_label(ui, "Project", tokens.accent_primary);
+                        ui.add_space(3.0);
+                        ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.project.project_name)
+                                    .desired_width(0.0),
+                            );
+                        });
+
+                        ui.add_space(8.0);
+                        // Crisp 2-tab Sidebar Switcher: Datasets | Controller (gives 100% height to active workflow!)
+                        ui.columns(2, |cols| {
+                            let is_ds = self.sidebar_section == SidebarSection::Datasets;
+                            if tokens
+                                .icon_tab_button(&mut cols[0], is_ds, Icon::Database, "Datasets", tokens.accent_datasets)
+                                .clicked()
+                            {
+                                self.sidebar_section = SidebarSection::Datasets;
+                                self.active_view = ActiveView::Datasets;
+                            }
+                            let is_ctrl = self.sidebar_section == SidebarSection::Controller;
+                            if tokens
+                                .icon_tab_button(&mut cols[1], is_ctrl, Icon::MatrixGrid, "Controller", tokens.accent_master)
+                                .clicked()
+                            {
+                                self.sidebar_section = SidebarSection::Controller;
+                                if matches!(self.active_view, ActiveView::Datasets | ActiveView::Welcome) {
+                                    self.active_view = ActiveView::MasterMatrix;
+                                }
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                    }
 
                     if self.sidebar_section == SidebarSection::Datasets {
                     // --- 1. DATASETS, FOLDERS & VECTORS (Name, Description, Units) ---
@@ -797,7 +817,7 @@ impl ModelStudioApp {
                             }
                         }
                     }
-                    } else {
+                    } else if self.sidebar_section == SidebarSection::Controller {
                     // =============================================================
                     // CONTROLLER SIDEBAR (Multi-Controller + Real APC Lifecycle):
                     //   0. Controllers List (share Datasets; New / Duplicate / Rename / Delete)
@@ -1473,6 +1493,119 @@ impl ModelStudioApp {
                     {
                         self.active_view = ActiveView::Deploy;
                     }
+                    } else if self.sidebar_section == SidebarSection::Online {
+                        // --- 3. ONLINE HOSTS & LIVE CONTROLLERS ---
+                        self.prefs.ensure_default_host();
+                        ui.horizontal(|ui| {
+                            tokens.section_micro_label(
+                                ui,
+                                &format!("Saved Hosts ({})", self.prefs.saved_hosts.len()),
+                                tokens.teal,
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui
+                                    .small_button("+ New")
+                                    .on_hover_text("Clear host fields in Online workspace to add a new Controller Host")
+                                    .clicked()
+                                {
+                                    self.deploy_state.host_profile_name = String::new();
+                                    self.deploy_state.supervisor_url = "http://".to_string();
+                                    self.active_view = ActiveView::Online;
+                                }
+                            });
+                        });
+                        ui.add_space(3.0);
+
+                        let mut select_host: Option<usize> = None;
+                        for (idx, host) in self.prefs.saved_hosts.iter().enumerate() {
+                            let is_sel = self.prefs.selected_host_idx == idx
+                                && self.active_view == ActiveView::Online;
+                            let resp = tokens
+                                .icon_tree_item(
+                                    ui,
+                                    Icon::Deploy,
+                                    &host.name,
+                                    0.0,
+                                    is_sel,
+                                    tokens.teal,
+                                )
+                                .on_hover_text(&host.url);
+                            if resp.clicked() {
+                                select_host = Some(idx);
+                            }
+                        }
+                        if let Some(idx) = select_host {
+                            self.prefs.selected_host_idx = idx;
+                            self.prefs.save();
+                            let active = self.prefs.active_host();
+                            self.deploy_state.sync_from_host_profile(&active);
+                            self.deploy_state.log_tail_viewer = None;
+                            self.active_view = ActiveView::Online;
+                            self.deploy_state.trigger_connect_refresh();
+                        }
+
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+
+                        ui.horizontal(|ui| {
+                            tokens.section_micro_label(
+                                ui,
+                                &format!(
+                                    "Live Controllers ({})",
+                                    self.deploy_state.remote_controllers.len()
+                                ),
+                                tokens.accent_master,
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui
+                                    .add_enabled(
+                                        !self.deploy_state.is_busy(),
+                                        egui::Button::new("Refresh").small(),
+                                    )
+                                    .clicked()
+                                {
+                                    self.active_view = ActiveView::Online;
+                                    self.deploy_state.trigger_connect_refresh();
+                                }
+                            });
+                        });
+                        ui.add_space(3.0);
+
+                        if self.deploy_state.remote_controllers.is_empty() {
+                            ui.label(
+                                RichText::new("Not connected yet. Click a host above or Refresh.")
+                                    .small()
+                                    .color(tokens.text_muted),
+                            );
+                        } else {
+                            let remotes: Vec<(String, String, bool, usize)> = self
+                                .deploy_state
+                                .remote_controllers
+                                .iter()
+                                .map(|rc| {
+                                    let (st, running) = rc.state_label();
+                                    (rc.id.clone(), st, running, rc.models.len())
+                                })
+                                .collect();
+                            for (cid, st_lbl, running, vcnt) in remotes {
+                                let col = if running {
+                                    tokens.ok
+                                } else if st_lbl == "Failed" {
+                                    tokens.danger
+                                } else {
+                                    tokens.text_muted
+                                };
+                                let label = format!("{}  [{}v]", cid, vcnt);
+                                if tokens
+                                    .icon_tree_item(ui, Icon::MatrixGrid, &label, 0.0, false, col)
+                                    .on_hover_text(format!("{} — {}", cid, st_lbl))
+                                    .clicked()
+                                {
+                                    self.active_view = ActiveView::Online;
+                                }
+                            }
+                        }
                     }
                 });
             });

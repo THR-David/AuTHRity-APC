@@ -2376,7 +2376,26 @@ impl StudioProject {
     }
 }
 
-/// Persistent workstation preferences (Recent Projects list & Theme choice),
+/// Saved `controller_host` connection profile persisted in workstation preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedHostProfile {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub api_key: String,
+}
+
+impl SavedHostProfile {
+    pub fn default_localhost() -> Self {
+        Self {
+            name: "Localhost".to_string(),
+            url: "http://127.0.0.1:8080".to_string(),
+            api_key: "secret-deploy-key".to_string(),
+        }
+    }
+}
+
+/// Persistent workstation preferences (Recent Projects, Theme & Saved Controller Host profiles),
 /// stored under `~/.config/authrity_model_studio/settings.json`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppPreferences {
@@ -2384,6 +2403,10 @@ pub struct AppPreferences {
     pub recent_projects: Vec<String>,
     #[serde(default)]
     pub theme_name: String,
+    #[serde(default)]
+    pub saved_hosts: Vec<SavedHostProfile>,
+    #[serde(default)]
+    pub selected_host_idx: usize,
 }
 
 impl AppPreferences {
@@ -2399,24 +2422,89 @@ impl AppPreferences {
     }
 
     pub fn load() -> Self {
-        let Some(path) = Self::config_path() else {
-            return Self::default();
+        let mut prefs = Self::config_path()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|s| serde_json::from_str::<Self>(&s).ok())
+            .unwrap_or_default();
+        prefs.ensure_default_host();
+        prefs
+    }
+
+    pub fn ensure_default_host(&mut self) {
+        if self.saved_hosts.is_empty() {
+            self.saved_hosts.push(SavedHostProfile::default_localhost());
+            self.selected_host_idx = 0;
+        } else if self.selected_host_idx >= self.saved_hosts.len() {
+            self.selected_host_idx = 0;
+        }
+    }
+
+    pub fn active_host(&self) -> SavedHostProfile {
+        self.saved_hosts
+            .get(self.selected_host_idx)
+            .cloned()
+            .unwrap_or_else(SavedHostProfile::default_localhost)
+    }
+
+    pub fn upsert_host(&mut self, name: &str, url: &str, api_key: &str) -> usize {
+        let clean_url = url.trim().trim_end_matches('/').to_string();
+        let clean_name = if name.trim().is_empty() {
+            clean_url.clone()
+        } else {
+            name.trim().to_string()
         };
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        let clean_key = api_key.trim().to_string();
+        if let Some(pos) = self
+            .saved_hosts
+            .iter()
+            .position(|h| h.url.eq_ignore_ascii_case(&clean_url) || h.name.eq_ignore_ascii_case(&clean_name))
+        {
+            self.saved_hosts[pos].name = clean_name;
+            self.saved_hosts[pos].url = clean_url;
+            self.saved_hosts[pos].api_key = clean_key;
+            self.selected_host_idx = pos;
+            self.save();
+            pos
+        } else {
+            self.saved_hosts.push(SavedHostProfile {
+                name: clean_name,
+                url: clean_url,
+                api_key: clean_key,
+            });
+            self.selected_host_idx = self.saved_hosts.len() - 1;
+            self.save();
+            self.selected_host_idx
+        }
+    }
+
+    pub fn remove_host(&mut self, idx: usize) -> bool {
+        if self.saved_hosts.len() <= 1 || idx >= self.saved_hosts.len() {
+            return false;
+        }
+        self.saved_hosts.remove(idx);
+        if self.selected_host_idx >= self.saved_hosts.len() {
+            self.selected_host_idx = self.saved_hosts.len() - 1;
+        }
+        self.save();
+        true
     }
 
     pub fn save(&self) {
-        let Some(path) = Self::config_path() else {
+        #[cfg(test)]
+        {
             return;
-        };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, json);
+        #[cfg(not(test))]
+        {
+            let Some(path) = Self::config_path() else {
+                return;
+            };
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(json) = serde_json::to_string_pretty(self) {
+                let _ = std::fs::write(path, json);
+            }
         }
     }
 

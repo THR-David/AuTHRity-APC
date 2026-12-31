@@ -37,6 +37,7 @@ use ui::{
 pub(crate) enum SidebarSection {
     Datasets,
     Controller,
+    Online,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -49,6 +50,7 @@ pub(crate) enum ActiveView {
     Optimization,
     Simulator,
     Deploy,
+    Online,
 }
 
 impl ActiveView {
@@ -61,19 +63,21 @@ impl ActiveView {
             ActiveView::Optimization => tokens.warn,
             ActiveView::Simulator => tokens.accent_sim,
             ActiveView::Deploy => tokens.accent_deploy,
+            ActiveView::Online => tokens.teal,
         }
     }
 
     pub(crate) fn breadcrumb(&self) -> &'static str {
         match self {
-            ActiveView::Welcome => "START  /  New Project, Open Project & Recent Projects",
+            ActiveView::Welcome => "START  /  New Project, Open Project & Connect Online",
             ActiveView::Datasets => "DATASETS & VECTORS  /  Historian, Formulas & Slice Editor",
             ActiveView::MasterVariables => "CONTROLLER  /  Master Variables, Limits, Ramps & Watchdog",
             ActiveView::MasterMatrix => "CONTROLLER  /  Master Step-Response Matrix & RGA Conditioning",
             ActiveView::CaseWorkbench => "CONTROLLER  /  MISO Identification Case Workbench",
             ActiveView::Optimization => "OPTIMIZATION  /  Objectives, Priority Ladder & Live Steady-State Simulator",
             ActiveView::Simulator => "SIMULATION  /  Closed-Loop Clarabel DMC Simulator & Dynamic Tuning",
-            ActiveView::Deploy => "DEPLOY  /  UnifiedModel JSON, Pure-RCAS YAML & Live Push",
+            ActiveView::Deploy => "DEPLOY  /  Pre-Deploy Readiness, IO Contract & Live Push",
+            ActiveView::Online => "ONLINE  /  Live Controller Hosts, Snapshots & Engine Logs",
         }
     }
 }
@@ -100,6 +104,10 @@ pub(crate) enum PendingUnsavedAction {
     NewProject,
     OpenProjectDialog,
     OpenProjectPath(PathBuf),
+    OpenOnlineModel {
+        model: Box<model::StudioModel>,
+        label: String,
+    },
 }
 
 pub(crate) struct ModelStudioApp {
@@ -115,6 +123,7 @@ pub(crate) struct ModelStudioApp {
     pub(crate) prefs: AppPreferences,
     pub(crate) active_view: ActiveView,
     pub(crate) sidebar_section: SidebarSection,
+    pub(crate) last_project_view: ActiveView,
     pub(crate) theme_preset: ThemePreset,
     pub(crate) theme_applied: Option<ThemePreset>,
     pub(crate) show_sidebar: bool,
@@ -148,6 +157,8 @@ impl Default for ModelStudioApp {
         let project = StudioProject::new_blank();
         let undo_history = UndoHistory::new(&project);
         let saved_fingerprint = project.structural_fingerprint();
+        let mut deploy_state = DeployTabState::default();
+        deploy_state.sync_from_host_profile(&prefs.active_host());
         Self {
             project,
             undo_history,
@@ -161,6 +172,7 @@ impl Default for ModelStudioApp {
             prefs,
             active_view: ActiveView::Welcome,
             sidebar_section: SidebarSection::Datasets,
+            last_project_view: ActiveView::Welcome,
             theme_preset,
             theme_applied: None,
             show_sidebar: true,
@@ -171,7 +183,7 @@ impl Default for ModelStudioApp {
             cases_state: CasesTabState::default(),
             opt_state: OptTabState::default(),
             sim_state: SimTabState::default(),
-            deploy_state: DeployTabState::default(),
+            deploy_state,
             project_status: "Ready".to_string(),
             collapsed_datasets: HashSet::new(),
             expanded_all_vectors: HashSet::from([0]),
@@ -216,6 +228,113 @@ impl ModelStudioApp {
             PendingUnsavedAction::NewProject => self.new_project(),
             PendingUnsavedAction::OpenProjectDialog => self.open_project_dialog(),
             PendingUnsavedAction::OpenProjectPath(p) => self.open_project_path(&p),
+            PendingUnsavedAction::OpenOnlineModel { model, label } => {
+                self.open_online_model_as_project(*model, label);
+            }
+        }
+    }
+
+    pub(crate) fn open_online_workspace(&mut self, auto_connect: bool) {
+        if self.active_view != ActiveView::Online {
+            self.last_project_view = self.active_view;
+        }
+        self.sidebar_section = SidebarSection::Online;
+        self.active_view = ActiveView::Online;
+        if auto_connect && !self.deploy_state.is_busy() {
+            self.deploy_state.trigger_connect_refresh();
+        }
+    }
+
+    pub(crate) fn leave_online_workspace(&mut self) {
+        let target_view = if self.last_project_view == ActiveView::Online {
+            if !self.project.ctrl().master.cvs.is_empty()
+                || !self.project.ctrl().master.mvs.is_empty()
+            {
+                ActiveView::MasterMatrix
+            } else if !self.project.datasets.is_empty() {
+                ActiveView::Datasets
+            } else {
+                ActiveView::Welcome
+            }
+        } else {
+            self.last_project_view
+        };
+        let target_sidebar = match target_view {
+            ActiveView::Datasets => SidebarSection::Datasets,
+            ActiveView::Welcome => SidebarSection::Datasets,
+            _ => SidebarSection::Controller,
+        };
+        self.active_view = target_view;
+        self.sidebar_section = target_sidebar;
+    }
+
+    fn open_online_model_as_project(&mut self, mut model: model::StudioModel, label: String) {
+        let mut proj = StudioProject::new_blank();
+        if model.name.trim().is_empty() {
+            model.name = label.clone();
+        }
+        proj.project_name = if label.trim().is_empty() {
+            model.clean_name()
+        } else {
+            label.clone()
+        };
+        proj.controllers[0].master = model;
+        proj.controllers[0].sync_dimensions(0);
+        proj.active_controller = 0;
+        proj.sync_all();
+
+        self.project = proj;
+        self.current_project_path = None;
+        self.datasets_state = DatasetsTabState::default();
+        self.matrix_state = MatrixTabState::default();
+        self.cases_state = CasesTabState::default();
+        self.opt_state = OptTabState::default();
+        self.sim_state = SimTabState::default();
+        self.collapsed_datasets.clear();
+        self.expanded_all_vectors = HashSet::from([0]);
+        self.expanded_folders.clear();
+        self.collapsed_case_folders.clear();
+        self.sidebar_section = SidebarSection::Controller;
+        self.active_view = ActiveView::MasterMatrix;
+        self.undo_history.reset(&self.project);
+        self.mark_clean();
+        self.project_status = format!(
+            "Opened '{}' from Controller Host as standalone project (use Ctrl+S to save as .amsp).",
+            self.project.project_name
+        );
+    }
+
+    fn handle_deploy_nav_action(
+        &mut self,
+        nav: ui::deploy_tab::DeployNavAction,
+        ctx: &egui::Context,
+    ) {
+        match nav {
+            ui::deploy_tab::DeployNavAction::CompareWithController(idx) => {
+                if idx < self.project.controllers.len() {
+                    self.matrix_state.compare_controller = Some(idx);
+                    self.matrix_state.show_diff_drawer = true;
+                    self.sidebar_section = SidebarSection::Controller;
+                    self.active_view = ActiveView::MasterMatrix;
+                }
+            }
+            ui::deploy_tab::DeployNavAction::SwitchToController(idx) => {
+                if idx < self.project.controllers.len() {
+                    self.switch_active_controller(idx);
+                    self.sidebar_section = SidebarSection::Controller;
+                    self.active_view = ActiveView::MasterMatrix;
+                }
+            }
+            ui::deploy_tab::DeployNavAction::OpenAsNewProject { model, label } => {
+                self.request_guarded_action(
+                    PendingUnsavedAction::OpenOnlineModel { model, label },
+                    ctx,
+                );
+            }
+            ui::deploy_tab::DeployNavAction::OpenOnlineWorkspace => {
+                let should_connect = self.deploy_state.remote_controllers.is_empty();
+                self.open_online_workspace(should_connect);
+            }
         }
     }
 
@@ -468,15 +587,17 @@ impl ModelStudioApp {
         let mut clear_recent = false;
         let mut trigger_new = false;
         let mut trigger_open = false;
+        let mut trigger_online = false;
         let mut trigger_import_file = false;
         let mut trigger_questdb = false;
+        let active_host = self.prefs.active_host();
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             let avail_w = ui.available_width();
-            let content_w = 720.0_f32.min((avail_w - 24.0).max(360.0));
+            let content_w = 880.0_f32.min((avail_w - 24.0).max(360.0));
             let side_pad = ((avail_w - content_w) * 0.5).max(0.0);
 
-            ui.add_space(44.0);
+            ui.add_space(40.0);
             ui.horizontal(|ui| {
                 ui.add_space(side_pad);
                 ui.vertical(|ui| {
@@ -500,8 +621,8 @@ impl ModelStudioApp {
 
                     ui.add_space(24.0);
 
-                    // Top 2 Equal Action Cards: New Project | Open Project
-                    ui.columns(2, |cols| {
+                    // Top 3 Equal Action Cards: New Project | Open Project | Connect Online
+                    ui.columns(3, |cols| {
                         tokens.card_block(&mut cols[0], |ui| {
                             ui.vertical(|ui| {
                                 tokens.section_micro_label(ui, "START FRESH", tokens.accent_primary);
@@ -532,7 +653,7 @@ impl ModelStudioApp {
 
                         tokens.card_block(&mut cols[1], |ui| {
                             ui.vertical(|ui| {
-                                tokens.section_micro_label(ui, "RESUME WORK", tokens.teal);
+                                tokens.section_micro_label(ui, "RESUME WORK", tokens.accent_master);
                                 ui.add_space(4.0);
                                 ui.label(
                                     RichText::new("Open Project")
@@ -550,10 +671,39 @@ impl ModelStudioApp {
                                 );
                                 ui.add_space(10.0);
                                 if tokens
-                                    .icon_accent_button(ui, Icon::FolderOpen, "Open Project...", tokens.teal)
+                                    .icon_accent_button(ui, Icon::FolderOpen, "Open Project...", tokens.accent_master)
                                     .clicked()
                                 {
                                     trigger_open = true;
+                                }
+                            });
+                        });
+
+                        tokens.card_block(&mut cols[2], |ui| {
+                            ui.vertical(|ui| {
+                                tokens.section_micro_label(ui, "LIVE CONTROLLER HOST", tokens.teal);
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("Connect Online")
+                                        .size(15.0)
+                                        .strong()
+                                        .color(tokens.text_primary),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Inspect live controllers, pull HMI snapshots, and view engine logs on {} ({}).",
+                                        active_host.name, active_host.url
+                                    ))
+                                    .small()
+                                    .color(tokens.text_muted),
+                                );
+                                ui.add_space(10.0);
+                                if tokens
+                                    .icon_accent_button(ui, Icon::Deploy, "Connect Online", tokens.teal)
+                                    .clicked()
+                                {
+                                    trigger_online = true;
                                 }
                             });
                         });
@@ -666,6 +816,8 @@ impl ModelStudioApp {
             self.request_guarded_action(PendingUnsavedAction::NewProject, ui.ctx());
         } else if trigger_open {
             self.request_guarded_action(PendingUnsavedAction::OpenProjectDialog, ui.ctx());
+        } else if trigger_online {
+            self.open_online_workspace(true);
         } else if let Some(path) = open_recent {
             self.request_guarded_action(PendingUnsavedAction::OpenProjectPath(path), ui.ctx());
         } else if trigger_import_file {
@@ -988,6 +1140,11 @@ impl eframe::App for ModelStudioApp {
 
                     // --- TOOLS MENU ---
                     ui.menu_button("Tools", |ui| {
+                        if ui.button("Connect Online (Controller Host)").clicked() {
+                            let should_connect = self.deploy_state.remote_controllers.is_empty();
+                            self.open_online_workspace(should_connect);
+                            ui.close();
+                        }
                         if ui.button("Connect QuestDB Historian...").clicked() {
                             self.active_view = ActiveView::Datasets;
                             self.sidebar_section = SidebarSection::Datasets;
@@ -1019,7 +1176,7 @@ impl eframe::App for ModelStudioApp {
                         }
                     });
 
-                    // Right side: Active Project File Indicator + Quick Save
+                    // Right side: Global Online Mode Switcher + Active Project File Indicator + Quick Save
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if tokens
                             .icon_small_button(ui, Icon::Save, tokens.text_primary)
@@ -1047,6 +1204,49 @@ impl eframe::App for ModelStudioApp {
                             tokens.warn
                         };
                         tokens.kpi_pill(ui, "PROJECT", &file_label, file_col);
+
+                        ui.separator();
+
+                        let mut in_online = self.active_view == ActiveView::Online;
+                        let connected = !self.deploy_state.remote_controllers.is_empty();
+                        let online_accent = if connected { tokens.ok } else { tokens.teal };
+                        let online_lbl = if connected {
+                            let running_cnt = self
+                                .deploy_state
+                                .remote_controllers
+                                .iter()
+                                .filter(|c| c.state_label().1)
+                                .count();
+                            format!(
+                                "Online · {} ({}/{})",
+                                self.prefs.active_host().name,
+                                running_cnt,
+                                self.deploy_state.remote_controllers.len()
+                            )
+                        } else {
+                            "Online".to_string()
+                        };
+                        let online_resp = tokens
+                            .icon_toggle_button(
+                                ui,
+                                &mut in_online,
+                                Icon::Deploy,
+                                &online_lbl,
+                                online_accent,
+                            )
+                            .on_hover_text(if self.active_view == ActiveView::Online {
+                                "Return to your local project workspace"
+                            } else {
+                                "Open global Online Controller Host workspace (browse live controllers, snapshots & logs)"
+                            });
+                        if online_resp.clicked() {
+                            if in_online {
+                                let should_connect = self.deploy_state.remote_controllers.is_empty();
+                                self.open_online_workspace(should_connect);
+                            } else {
+                                self.leave_online_workspace();
+                            }
+                        }
                     });
                 });
 
@@ -1187,27 +1387,27 @@ impl eframe::App for ModelStudioApp {
                             ui::deploy_tab::show(
                                 ui,
                                 &mut self.project,
+                                &mut self.prefs,
                                 &mut self.deploy_state,
                                 &tokens,
                             )
                         })
                         .inner;
                     if let Some(nav) = nav {
-                        match nav {
-                            ui::deploy_tab::DeployNavAction::CompareWithController(idx) => {
-                                if idx < self.project.controllers.len() {
-                                    self.matrix_state.compare_controller = Some(idx);
-                                    self.matrix_state.show_diff_drawer = true;
-                                    self.active_view = ActiveView::MasterMatrix;
-                                }
-                            }
-                            ui::deploy_tab::DeployNavAction::SwitchToController(idx) => {
-                                if idx < self.project.controllers.len() {
-                                    self.switch_active_controller(idx);
-                                    self.active_view = ActiveView::MasterMatrix;
-                                }
-                            }
-                        }
+                        self.handle_deploy_nav_action(nav, ctx);
+                    }
+                    self.project.sync_all();
+                }
+                ActiveView::Online => {
+                    let nav = ui::deploy_tab::show_online(
+                        ui,
+                        &mut self.project,
+                        &mut self.prefs,
+                        &mut self.deploy_state,
+                        &tokens,
+                    );
+                    if let Some(nav) = nav {
+                        self.handle_deploy_nav_action(nav, ctx);
                     }
                     self.project.sync_all();
                 }
@@ -1241,6 +1441,9 @@ impl eframe::App for ModelStudioApp {
                         PendingUnsavedAction::NewProject => "creating a new project",
                         PendingUnsavedAction::OpenProjectDialog
                         | PendingUnsavedAction::OpenProjectPath(_) => "opening another project",
+                        PendingUnsavedAction::OpenOnlineModel { .. } => {
+                            "opening a live controller as a new project"
+                        }
                     };
                     ui.label(
                         RichText::new("You have unsaved project changes.")
@@ -3146,5 +3349,34 @@ mod tests {
             (proj.ctrl().master.step_coefficients[0][0][59] - last_dst).abs() < 1e-9,
             "Locked cell curve must not change on paste"
         );
+    }
+
+    #[test]
+    fn test_saved_host_profiles_upsert_dedup_and_remove() {
+        let mut prefs = AppPreferences::default();
+        prefs.ensure_default_host();
+        assert_eq!(prefs.saved_hosts.len(), 1);
+        assert_eq!(prefs.active_host().name, "Localhost");
+
+        // Adding a new Proxmox LXC profile selects it
+        let idx = prefs.upsert_host("Proxmox LXC", "http://192.168.50.219:8080/", "prod-key");
+        assert_eq!(idx, 1);
+        assert_eq!(prefs.saved_hosts.len(), 2);
+        assert_eq!(prefs.active_host().url, "http://192.168.50.219:8080");
+        assert_eq!(prefs.active_host().api_key, "prod-key");
+
+        // Updating existing URL updates in-place instead of duplicating
+        let idx2 = prefs.upsert_host("Proxmox Lab", "http://192.168.50.219:8080", "new-key");
+        assert_eq!(idx2, 1);
+        assert_eq!(prefs.saved_hosts.len(), 2);
+        assert_eq!(prefs.active_host().name, "Proxmox Lab");
+        assert_eq!(prefs.active_host().api_key, "new-key");
+
+        // Removing selected host succeeds down to 1, then refuses removing the last host
+        assert!(prefs.remove_host(1));
+        assert_eq!(prefs.saved_hosts.len(), 1);
+        assert_eq!(prefs.active_host().name, "Localhost");
+        assert!(!prefs.remove_host(0));
+        assert_eq!(prefs.saved_hosts.len(), 1);
     }
 }

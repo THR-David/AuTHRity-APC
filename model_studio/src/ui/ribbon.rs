@@ -34,10 +34,39 @@ impl ModelStudioApp {
                                 self.request_guarded_action(PendingUnsavedAction::NewProject, ctx);
                             }
                             if tokens
-                                .icon_accent_button(ui, Icon::FolderOpen, "Open Project...", tokens.teal)
+                                .icon_accent_button(ui, Icon::FolderOpen, "Open Project...", tokens.accent_master)
                                 .clicked()
                             {
                                 self.request_guarded_action(PendingUnsavedAction::OpenProjectDialog, ctx);
+                            }
+                            if tokens
+                                .icon_accent_button(ui, Icon::Deploy, "Connect Online", tokens.teal)
+                                .clicked()
+                            {
+                                self.open_online_workspace(true);
+                            }
+                        }
+                        ActiveView::Online => {
+                            let busy = self.deploy_state.is_busy();
+                            if ui
+                                .add_enabled_ui(!busy, |ui| {
+                                    tokens.icon_accent_button(ui, Icon::Deploy, "Connect / Refresh", tokens.teal)
+                                })
+                                .inner
+                                .on_hover_text("Fetch controllers, snapshots, and runtime status from selected host")
+                                .clicked()
+                            {
+                                self.deploy_state.trigger_connect_refresh();
+                            }
+                            ui.separator();
+                            if ui
+                                .add_enabled(!busy, egui::Button::new("Import Offline Snapshot (.json)..."))
+                                .on_hover_text("Import an offline model or HMI-saved snapshot .json as a sibling controller")
+                                .clicked()
+                            {
+                                self.deploy_state.trigger_import_offline_snapshot(&mut self.project);
+                                self.project.sync_all();
+                                self.project_status = self.deploy_state.status_message.clone();
                             }
                         }
                         ActiveView::Datasets => {
