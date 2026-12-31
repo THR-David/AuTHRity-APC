@@ -132,7 +132,7 @@ Open `http://localhost:3000` (for production, place HMI behind HTTPS/TLS reverse
 cargo run --release -p authrity-virtual-plant -- \
   --generate-steptest splitter --hours 120 --sample-sec 15
 
-# Extract nominal AuTHRity 2.0 step_response JSON & pure-RCAS YAML
+# Extract nominal AuTHRity step_response JSON & pure-RCAS YAML
 cargo run --release -p authrity-virtual-plant -- --extract-model splitter     # add --feed-as-dv for 4-MV + 2-DV variant
 cargo run --release -p authrity-virtual-plant -- --extract-model fractionator
 ```

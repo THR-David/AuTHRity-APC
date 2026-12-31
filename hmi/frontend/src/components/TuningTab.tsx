@@ -891,7 +891,7 @@ export const TuningTab: React.FC<TuningTabProps> = ({
 
               <div className="mt-4 p-3 bg-slate-800/50 rounded border border-slate-700/50">
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  <span className="font-bold text-slate-200">AuTHRity 2.0 Live Tuning:</span> CV Setpoint vs. Zone is owned by <span className="font-mono text-slate-200">[Low, High]</span> (<span className="font-mono text-slate-200">Low == High</span> = Setpoint). All edits take effect on the next scan — use <span className="font-mono text-slate-200">Manage → Save Configuration</span> to persist live overrides to disk.
+                  <span className="font-bold text-slate-200">AuTHRity Live Tuning:</span> CV Setpoint vs. Zone is owned by <span className="font-mono text-slate-200">[Low, High]</span> (<span className="font-mono text-slate-200">Low == High</span> = Setpoint). All edits take effect on the next scan — use <span className="font-mono text-slate-200">Manage → Save Configuration</span> to persist live overrides to disk.
                 </p>
               </div>
             </div>

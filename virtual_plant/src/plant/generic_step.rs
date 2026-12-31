@@ -1,6 +1,6 @@
 // src/plant/generic_step.rs
 //
-// Generic Step-Response Plant Simulator driven directly by any AuTHRity 2.0 `step_response`
+// Generic Step-Response Plant Simulator driven directly by any AuTHRity `step_response`
 // `UnifiedModel` JSON file. Allows live closed-loop testing of any locally exported controller
 // against `opcua_server` + `apc_engine` + `hmi` without hardcoding plant physics.
 

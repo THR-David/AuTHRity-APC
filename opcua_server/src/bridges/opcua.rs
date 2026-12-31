@@ -530,7 +530,7 @@ mod tests {
                     req
                 );
             }
-            // Enforce AuTHRity 2.0 pure-RCAS invariant: never emit ModeTarget
+            // Enforce AuTHRity pure-RCAS invariant: never emit ModeTarget
             assert!(
                 !node_ids.iter().any(|id| id.ends_with(":ModeTarget")),
                 "{} must not contain legacy ModeTarget nodes",

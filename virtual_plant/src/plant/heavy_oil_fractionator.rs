@@ -452,7 +452,7 @@ impl HeavyOilFractionatorPlant {
         Ok(total_samples)
     }
 
-    /// Build a complete, ready-to-run AuTHRity 2.0 `step_response` UnifiedModel JSON for `VP_HeavyOilFractionator`.
+    /// Build a complete, ready-to-run AuTHRity `step_response` UnifiedModel JSON for `VP_HeavyOilFractionator`.
     pub fn build_unified_model_json() -> Value {
         let (step_coeffs, dv_coeffs) = Self::extract_nominal_step_coefficients(HOF_HORIZON_MIN);
 
@@ -654,7 +654,7 @@ impl HeavyOilFractionatorPlant {
     /// (including live mismatch uncertainty tags `Eps1`, `Eps2`, `Eps3` and `DisturbanceEnable`).
     pub fn build_opcua_yaml() -> String {
         let mut lines: Vec<String> = Vec::new();
-        lines.push("# Auto-generated AuTHRity 2.0 Pure-RCAS OPC UA Node Map for VP_HeavyOilFractionator".to_string());
+        lines.push("# Auto-generated AuTHRity Pure-RCAS OPC UA Node Map for VP_HeavyOilFractionator".to_string());
         lines.push("nodes:".to_string());
 
         let push_obj = |out: &mut Vec<String>, id: &str, name: &str, desc: &str| {

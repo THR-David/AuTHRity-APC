@@ -1,6 +1,6 @@
 // src/main.rs
 //
-// AuTHRity 2.0 Virtual Plant Simulator
+// AuTHRity Virtual Plant Simulator
 //   • Runs `VP_PassBalancing` (6-pass furnace balancing with cyclic coking disturbances)
 //   • Optionally runs a generic step-response plant from `[generic_plant] model_path`
 //   • Implements Pure Native DCS RCAS:
@@ -141,14 +141,14 @@ fn maybe_run_offline_cli() -> Result<bool> {
     let flag = args[1].as_str();
     match flag {
         "--help" | "-h" => {
-            println!("AuTHRity 2.0 Virtual Plant Simulator");
+            println!("AuTHRity Virtual Plant Simulator");
             println!("Usage:");
             println!("  authrity-virtual-plant");
             println!("      Run live OPC UA virtual plants configured in config/settings.toml");
             println!("  authrity-virtual-plant --generate-steptest <splitter|fractionator> [--hours N] [--sample-sec N] [--out path.csv]");
             println!("      Generate an offline step-test CSV dataset for Model Studio");
             println!("  authrity-virtual-plant --extract-model <splitter|fractionator> [--feed-as-dv] [--json path.json] [--yaml path.yaml]");
-            println!("      Extract nominal AuTHRity 2.0 step_response model JSON and pure-RCAS OPC UA YAML");
+            println!("      Extract nominal AuTHRity step_response model JSON and pure-RCAS OPC UA YAML");
             Ok(true)
         }
         "--generate-steptest" => {
@@ -265,7 +265,7 @@ fn maybe_run_offline_cli() -> Result<bool> {
             }
             std::fs::write(&yaml_path, yaml_str)?;
 
-            println!("Extracted {} AuTHRity 2.0 model:", label);
+            println!("Extracted {} AuTHRity model:", label);
             println!("  - JSON: {}", json_path.display());
             println!("  - YAML: {}", yaml_path.display());
             Ok(true)
@@ -283,7 +283,7 @@ async fn main() -> Result<()> {
     if maybe_run_offline_cli()? {
         return Ok(());
     }
-    println!("Starting AuTHRity 2.0 Virtual Plant Simulator...");
+    println!("Starting AuTHRity Virtual Plant Simulator...");
 
     let settings_path = "config/settings.toml";
     let settings = AppSettings::load(settings_path)

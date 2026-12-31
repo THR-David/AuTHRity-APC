@@ -1541,7 +1541,7 @@ async fn deploy_model(
                 return (
                     StatusCode::BAD_REQUEST,
                     format!(
-                        "Unsupported model_type '{}' — AuTHRity 2.0 requires 'step_response'.",
+                        "Unsupported model_type '{}' — AuTHRity requires 'step_response'.",
                         model_type
                     ),
                 )

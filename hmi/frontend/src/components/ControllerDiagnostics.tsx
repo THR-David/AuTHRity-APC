@@ -131,7 +131,7 @@ export const ControllerDiagnostics: React.FC<Props> = ({ controllerId, summary }
         </div>
       </div>
 
-      {/* Live AuTHRity 2.0 Runtime Diagnostics (OPC UA) */}
+      {/* Live AuTHRity Runtime Diagnostics (OPC UA) */}
       <div className="bg-slate-800/80 border border-slate-700 rounded-lg p-4 grid grid-cols-2 md:grid-cols-4 gap-4">
         <div>
           <p className="text-xs text-slate-500 mb-1">Controller Status</p>

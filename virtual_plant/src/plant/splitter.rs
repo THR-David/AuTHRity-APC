@@ -919,7 +919,7 @@ impl SplitterPlant {
         (step_coeffs, dv_coeffs, y0)
     }
 
-    /// Build a complete, ready-to-run AuTHRity 2.0 `step_response` UnifiedModel JSON for `VP_Splitter`.
+    /// Build a complete, ready-to-run AuTHRity `step_response` UnifiedModel JSON for `VP_Splitter`.
     ///
     /// - `feed_as_mv = true` *(default)*: 5 MVs (including `FC_FEED_SP` with negative LP cost to maximize
     ///   throughput against flooding/valve/quality limits) + 1 DV (`TI_FEED_PV`).
@@ -1179,7 +1179,7 @@ impl SplitterPlant {
         let control_horizon = 20usize;
 
         let mut lines: Vec<String> = Vec::new();
-        lines.push("# Auto-generated AuTHRity 2.0 Pure-RCAS OPC UA Node Map for VP_Splitter".to_string());
+        lines.push("# Auto-generated AuTHRity Pure-RCAS OPC UA Node Map for VP_Splitter".to_string());
         lines.push("nodes:".to_string());
 
         let push_obj = |out: &mut Vec<String>, id: &str, name: &str, desc: &str| {

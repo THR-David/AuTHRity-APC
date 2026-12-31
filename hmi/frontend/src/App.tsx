@@ -860,7 +860,7 @@ function App() {
                         </div>
                     )}
                     <div className="text-center text-xs text-slate-600 mt-8 mb-4">
-                        AuTHRity 2.0 Web HMI • Powered by Rust & React
+                        AuTHRity Web HMI • Powered by Rust & React
                     </div>
                 </main>
             </>

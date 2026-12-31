@@ -907,7 +907,7 @@ pub async fn deploy_bundle(
         }
     }
 
-    // 2. Optional legacy YAML override (not needed in normal AuTHRity 2.0 single-gateway deploys)
+    // 2. Optional legacy YAML override (not needed in normal AuTHRity single-gateway deploys)
     if let Some(yaml_bytes) = yaml_content {
         println!("   -> Applying optional legacy OPC UA YAML override on: {}", target_opc);
         let hot_reload_url = format!("{}/api/nodes", target_opc);

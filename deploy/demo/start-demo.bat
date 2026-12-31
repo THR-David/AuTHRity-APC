@@ -2,7 +2,7 @@
 setlocal
 set "ROOT=%~dp0"
 
-echo === AuTHRity 2.0 Runtime Demo Launcher ===
+echo === AuTHRity Runtime Demo Launcher ===
 echo.
 
 echo [1/4] Starting OPC UA Server...

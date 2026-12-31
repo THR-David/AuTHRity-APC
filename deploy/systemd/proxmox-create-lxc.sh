@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Proxmox VE Helper Script — Create an Ubuntu 24.04 LXC running AuTHRity 2.0 Runtime
+# Proxmox VE Helper Script — Create an Ubuntu 24.04 LXC running AuTHRity Runtime
 # Supports both Full Stack and Controller-Host-only worker nodes!
 #
 # Run directly on your Proxmox VE host shell:
@@ -36,7 +36,7 @@ IP_CFG="${IP_CFG:-dhcp}"
 TAG_ARG="${AUTHRITY_TAG:-}"
 
 if [[ -t 0 && -z "${CTID:-}" ]]; then
-    echo "=== AuTHRity 2.0 Proxmox LXC Setup ==="
+    echo "=== AuTHRity Proxmox LXC Setup ==="
     if [[ -z "${ROLE}" ]]; then
         echo ""
         echo "Install Profile:"
@@ -205,7 +205,7 @@ pct exec "${CTID}" -- bash -c "apt-get update -qq && apt-get install -y -qq curl
 echo ""
 echo "==================================================================="
 if [[ "${ROLE}" == "controller-host" ]]; then
-    echo "  AuTHRity 2.0 Controller Host LXC ${CTID} (${HOSTNAME}) is ready!"
+    echo "  AuTHRity Controller Host LXC ${CTID} (${HOSTNAME}) is ready!"
     echo "  Controller Host:  http://${CT_IP:-<lxc-ip>}:8080"
     echo "  Target OPC UA:    opc.tcp://${OPC_HOST}:${OPC_PORT}"
     echo "  Target Sync API:  http://${OPC_HOST}:${OPC_API_PORT}"
@@ -214,7 +214,7 @@ if [[ "${ROLE}" == "controller-host" ]]; then
     echo "  Update anytime:   pct exec ${CTID} -- authrity-update"
     echo "  View logs:        pct exec ${CTID} -- journalctl -u authrity-controller-host -f"
 else
-    echo "  AuTHRity 2.0 Full Stack LXC ${CTID} (${HOSTNAME}) is ready!"
+    echo "  AuTHRity Full Stack LXC ${CTID} (${HOSTNAME}) is ready!"
     echo "  Web HMI:          http://${CT_IP:-<lxc-ip>}:3000  (admin / password)"
     echo "  Controller Host:  http://${CT_IP:-<lxc-ip>}:8080"
     if [[ "${OPC_BIND_LAN}" == "yes" && -n "${CT_IP}" ]]; then

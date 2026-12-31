@@ -31,7 +31,7 @@ start_service() {
     PIDS+=("$!")
 }
 
-echo "=== AuTHRity 2.0 Runtime Demo Launcher ==="
+echo "=== AuTHRity Runtime Demo Launcher ==="
 
 # 1. Start OPC UA Server first and wait until port 9090 is accepting connections
 start_service "opcua_server" "opcua_server" "authrity-opcua-server"

@@ -70,7 +70,7 @@ fn sibling_node_id(base_node_id: &str, fallback_var: &str, suffix: &str) -> Stri
     }
 }
 
-/// Generate a pure-RCAS AuTHRity 2.0 OPC UA node YAML directly from a `UnifiedModel` JSON.
+/// Generate a pure-RCAS AuTHRity OPC UA node YAML directly from a `UnifiedModel` JSON.
 /// Returns `(clean_controller_name, yaml_string)`.
 ///
 /// Invariants enforced:
