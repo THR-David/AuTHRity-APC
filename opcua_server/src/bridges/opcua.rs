@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use opcua::crypto::{X509, X509Data};
 use opcua::nodes::AccessLevel;
 use log::warn;
 use opcua::server::address_space::Variable;
@@ -14,8 +16,210 @@ use serde_yaml::Value as YamlValue;
 use crate::config;
 use crate::models::NodesFile;
 
+fn extract_host_from_opc_url(url: &str) -> Option<String> {
+    let rest = url.trim().strip_prefix("opc.tcp://")?;
+    let authority = rest.split('/').next()?;
+    let host = if authority.starts_with('[') {
+        authority.split(']').next()?.trim_start_matches('[')
+    } else {
+        authority.split(':').next()?
+    };
+    let h = host.trim();
+    if h.is_empty() {
+        None
+    } else {
+        Some(h.to_string())
+    }
+}
+
+fn encode_pem(label: &str, der: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut b64 = String::with_capacity((der.len() + 2) / 3 * 4);
+    for chunk in der.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        b64.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        b64.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        b64.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        b64.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    let mut out = format!("-----BEGIN {}-----\n", label);
+    for line in b64.as_bytes().chunks(64) {
+        out.push_str(std::str::from_utf8(line).unwrap_or(""));
+        out.push('\n');
+    }
+    out.push_str(&format!("-----END {}-----\n", label));
+    out
+}
+
+/// Ensures the auto-generated self-signed OPC UA server certificate includes `tcp_config.host`
+/// and every host/IP in `discovery_urls` inside its X.509 Subject Alternative Name (SAN).
+///
+/// On Linux containers (e.g. Proxmox LXC), `/etc/hosts` maps the hostname to `127.0.1.1`, so
+/// default hostname-only SAN generation omits the LAN IP and triggers `BadCertificateHostNameInvalid`
+/// when remote clients connect over `Basic256Sha256` + `SignAndEncrypt`.
+fn ensure_server_cert_includes_configured_hosts(conf_path: &Path) {
+    let Ok(raw) = fs::read_to_string(conf_path) else {
+        return;
+    };
+    let Ok(yaml) = serde_yaml::from_str::<YamlValue>(&raw) else {
+        return;
+    };
+
+    if !yaml
+        .get("create_sample_keypair")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return;
+    }
+
+    let app_name = yaml
+        .get("application_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("AuTHRity_OPC_UA_Server");
+    let app_uri = yaml
+        .get("application_uri")
+        .and_then(|v| v.as_str())
+        .unwrap_or("authrity:opcua-server");
+    let pki_dir = PathBuf::from(
+        yaml.get("pki_dir")
+            .and_then(|v| v.as_str())
+            .unwrap_or("./pki"),
+    );
+    let cert_rel = yaml
+        .get("certificate_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("own/cert.der");
+    let key_rel = yaml
+        .get("private_key_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("private/private.pem");
+
+    let tcp_host = yaml
+        .get("tcp_config")
+        .and_then(|t| t.get("host"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .unwrap_or("localhost");
+
+    let mut required_hosts: BTreeSet<String> = BTreeSet::new();
+    required_hosts.insert("localhost".to_string());
+    required_hosts.insert("127.0.0.1".to_string());
+    if tcp_host != "0.0.0.0" && tcp_host != "::" {
+        required_hosts.insert(tcp_host.to_string());
+    }
+    if let Some(urls) = yaml.get("discovery_urls").and_then(|v| v.as_sequence()) {
+        for u in urls.iter().filter_map(|v| v.as_str()) {
+            if let Some(h) = extract_host_from_opc_url(u) {
+                if h != "0.0.0.0" && h != "::" {
+                    required_hosts.insert(h);
+                }
+            }
+        }
+    }
+
+    let cert_fs_path = pki_dir.join(cert_rel);
+    let key_fs_path = pki_dir.join(key_rel);
+
+    // Check if an existing matched cert+key already covers every configured host/IP
+    let mut needs_regen = !cert_fs_path.exists() || !key_fs_path.exists();
+    if !needs_regen {
+        match fs::read(&cert_fs_path).ok().and_then(|b| X509::from_der(&b).ok()) {
+            Some(cert) => {
+                for h in &required_hosts {
+                    if cert.is_hostname_valid(h).is_err() {
+                        println!(
+                            "🔐 Regenerating OPC UA server certificate to include '{}' in SAN...",
+                            h
+                        );
+                        needs_regen = true;
+                        break;
+                    }
+                }
+            }
+            None => {
+                needs_regen = true;
+            }
+        }
+    }
+
+    if !needs_regen {
+        return;
+    }
+
+    let mut alt_host_names = vec![app_uri.to_string()];
+    for h in required_hosts {
+        alt_host_names.push(h);
+    }
+    let x509_data = X509Data {
+        key_size: 2048,
+        common_name: app_name.to_string(),
+        organization: "AuTHRity".to_string(),
+        organizational_unit: "OPC UA Server".to_string(),
+        country: "NO".to_string(),
+        state: String::new(),
+        alt_host_names: alt_host_names.into(),
+        certificate_duration_days: 3650,
+    };
+
+    match X509::cert_and_pkey(&x509_data) {
+        Ok((cert, pkey)) => {
+            let write_res = (|| -> std::io::Result<()> {
+                if let Some(p) = cert_fs_path.parent() {
+                    fs::create_dir_all(p)?;
+                }
+                if let Some(p) = key_fs_path.parent() {
+                    fs::create_dir_all(p)?;
+                }
+                let cert_der = cert
+                    .to_der()
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("{:?}", e)))?;
+                let key_der = pkey
+                    .to_der()
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("{:?}", e)))?;
+                // Try PKCS#8 first, fall back to PKCS#1 header so `PrivateKey::from_pem` always round-trips cleanly
+                let pkcs8_pem = encode_pem("PRIVATE KEY", key_der.as_bytes());
+                let key_pem = if opcua::crypto::PrivateKey::from_pem(pkcs8_pem.as_bytes()).is_ok() {
+                    pkcs8_pem
+                } else {
+                    encode_pem("RSA PRIVATE KEY", key_der.as_bytes())
+                };
+                fs::write(&cert_fs_path, cert_der)?;
+                fs::write(&key_fs_path, key_pem)?;
+                Ok(())
+            })();
+            match write_res {
+                Ok(()) => println!(
+                    "🔐 Generated OPC UA server certificate covering configured host '{}' ({})",
+                    tcp_host,
+                    cert_fs_path.display()
+                ),
+                Err(e) => warn!("Failed to write OPC UA server certificate/key: {}", e),
+            }
+        }
+        Err(e) => warn!(
+            "Failed to generate OPC UA server certificate with configured host SAN: {:?}",
+            e
+        ),
+    }
+}
+
 /// Build and configure the OPC UA server
 pub fn build_opcua_server() -> (Server, ServerHandle) {
+    ensure_server_cert_includes_configured_hosts(Path::new(config::SERVER_CONF));
+
     ServerBuilder::new()
         .with_config_from(config::SERVER_CONF)
         .build_info(BuildInfo {
@@ -333,5 +537,60 @@ mod tests {
                 file_name
             );
         }
+    }
+
+    #[test]
+    fn server_cert_auto_includes_configured_lan_ip_and_regenerates_on_change() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "authrity_opcua_cert_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        let pki_dir = tmp_dir.join("pki");
+        let conf_path = tmp_dir.join("serversettings.env");
+        let write_conf = |host: &str| {
+            let content = format!(
+                "application_name: AuTHRity_OPC_UA_Server\n\
+                 application_uri: authrity:opcua-server\n\
+                 create_sample_keypair: true\n\
+                 certificate_path: own/cert.der\n\
+                 private_key_path: private/private.pem\n\
+                 pki_dir: {}\n\
+                 tcp_config:\n\
+                   host: {}\n\
+                   port: 4855\n\
+                 discovery_urls:\n\
+                 - opc.tcp://{}:4855/\n",
+                pki_dir.display(),
+                host,
+                host
+            );
+            fs::write(&conf_path, content).unwrap();
+        };
+
+        // 1. Fresh generation covers configured LAN IP + localhost
+        write_conf("192.168.1.10");
+        ensure_server_cert_includes_configured_hosts(&conf_path);
+
+        let cert_bytes = fs::read(pki_dir.join("own/cert.der")).expect("cert.der created");
+        let key_bytes = fs::read(pki_dir.join("private/private.pem")).expect("private.pem created");
+        let _pkey = opcua::crypto::PrivateKey::from_pem(&key_bytes).expect("valid PEM private key");
+        let cert = X509::from_der(&cert_bytes).expect("valid DER cert");
+        assert!(cert.is_hostname_valid("192.168.1.10").is_ok());
+        assert!(cert.is_hostname_valid("localhost").is_ok());
+        assert!(cert.is_hostname_valid("127.0.0.1").is_ok());
+        assert!(cert.is_hostname_valid("192.168.1.25").is_err());
+
+        // 2. Changing configured host triggers automatic regeneration covering the new IP
+        write_conf("192.168.1.25");
+        ensure_server_cert_includes_configured_hosts(&conf_path);
+
+        let cert2_bytes = fs::read(pki_dir.join("own/cert.der")).expect("cert.der regenerated");
+        let cert2 = X509::from_der(&cert2_bytes).expect("valid regenerated DER cert");
+        assert!(cert2.is_hostname_valid("192.168.1.25").is_ok());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

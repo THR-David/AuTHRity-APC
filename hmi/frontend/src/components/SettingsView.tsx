@@ -576,8 +576,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isAdmin }) => {
         setResetPasswords(prev => ({ ...prev, [userId]: '' }));
     };
 
+    const generateId = () => {
+        if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+            return crypto.randomUUID();
+        }
+        return `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    };
+
     const addSupervisor = () => {
-        const newSup = { id: crypto.randomUUID(), name: 'New Supervisor', url: 'http://127.0.0.1:8080' };
+        const newSup = { id: generateId(), name: 'New Supervisor', url: 'http://127.0.0.1:8080' };
         setSupervisors([...supervisors, newSup]);
         setControllerHostClients([...controllerHostClients, defaultControllerHostClient(newSup.id)]);
     };
@@ -585,7 +592,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isAdmin }) => {
     const addOpc = () => {
         const primary = opcServers[0];
         const newOpc = {
-            id: crypto.randomUUID(),
+            id: generateId(),
             name: 'New OPC Server',
             url: 'http://127.0.0.1:9090',
             opc_endpoint: 'opc.tcp://localhost:4855',
@@ -680,9 +687,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isAdmin }) => {
                             <h3 className="font-bold text-indigo-300 text-sm uppercase flex items-center gap-2">
                                 <Server size={16}/> Controller Host Registry
                             </h3>
-                            <button onClick={addSupervisor} className="text-xs bg-indigo-600 hover:bg-indigo-500 text-white px-2 py-1 rounded flex items-center gap-1">
-                                <Plus size={12}/> Add
-                            </button>
+                            <div className="flex items-center gap-2">
+                                <button onClick={addSupervisor} className="text-xs bg-indigo-600 hover:bg-indigo-500 text-white px-2 py-1 rounded flex items-center gap-1">
+                                    <Plus size={12}/> Add
+                                </button>
+                                <button onClick={() => saveHmiClientSettings(false)} className="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2.5 py-1 rounded">
+                                    Save
+                                </button>
+                            </div>
                         </div>
                         <div className="p-4 space-y-3">
                             {supervisors.map(sup => (
@@ -712,9 +724,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isAdmin }) => {
                             <h3 className="font-bold text-indigo-300 text-sm uppercase flex items-center gap-2">
                                 <Network size={16}/> OPC UA Servers
                             </h3>
-                            <button onClick={addOpc} className="text-xs bg-indigo-600 hover:bg-indigo-500 text-white px-2 py-1 rounded flex items-center gap-1">
-                                <Plus size={12}/> Add
-                            </button>
+                            <div className="flex items-center gap-2">
+                                <button onClick={addOpc} className="text-xs bg-indigo-600 hover:bg-indigo-500 text-white px-2 py-1 rounded flex items-center gap-1">
+                                    <Plus size={12}/> Add
+                                </button>
+                                <button onClick={() => saveHmiClientSettings(true)} className="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2.5 py-1 rounded">
+                                    Save & Reconnect
+                                </button>
+                            </div>
                         </div>
                         <div className="p-4 space-y-3">
                             {opcServers.map(opc => (
