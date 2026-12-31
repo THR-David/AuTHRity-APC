@@ -32,15 +32,15 @@ Goal: When a Windows Server (e.g., after Windows Updates / power cycle) or Linux
 
 ### 1.2 Windows Job Objects & Cross-Platform Graceful Bumpless Shutdown
 - [ ] **Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)**: Attach every spawned `apc_engine.exe` child process to a Windows Job Object owned by `controller_host.exe` so if `controller_host.exe` ever crashes or is killed, Windows **guarantees no orphaned `apc_engine.exe` worker can remain running and writing to the DCS**.
-- [ ] **Cross-Platform Graceful Stop Handshake**:
-  - Intercept Windows SCM `SERVICE_CONTROL_STOP` / `SERVICE_CONTROL_SHUTDOWN` (and POSIX `SIGTERM` / `SIGINT`) in `controller_host`.
-  - Signal each running `apc_engine` worker via a clean cross-platform stop trigger (instead of immediate `TerminateProcess`) so `apc_engine` performs a bumpless shed (`SP_Target = SP`, `ControllerStatus = "Off"`, `WhyOff = "Service Stopped"`) and closes its OPC UA session cleanly before a bounded timeout fallback.
+- [x] **Cross-Platform Graceful Stop Handshake**:
+  - `controller_host` intercepts `SIGTERM`/`SIGINT` (`with_graceful_shutdown`) and signals each running `apc_engine` worker via a cross-platform `--stop-file` trigger (+ `SIGTERM` on Unix) with a 5s timeout fallback before force-kill.
+  - `apc_engine` performs a bumpless shed (`SP_Target = SP`, `OperatingMode = 0`, `ControllerStatus = "Off"`, `WhyOff = "Service Stopped"`, `NextRun = 0`) and cleanly closes its OPC UA session before exit.
 
-### 1.3 Desired-State Persistence & Safe Boot Auto-Resume
-- [ ] **Persist Desired Controller State (`runtime_state.json`)**: Record each controller's desired state (`Running` / `Stopped`), `active_model` filename, and OPC client parameters on every `/start` and `/stop`.
-- [ ] **Safe Boot Auto-Resume (`auto_resume_on_boot`)**: On `controller_host` startup, automatically re-spawn every controller that was previously `Running`, **starting safely in `Mode 0 (Off)` or `Mode 1 (Monitor)`** (never blindly re-engaging live DCS control after an unplanned reboot — operator re-engages `Mode 2` once plant conditions are verified).
-- [ ] **OPC UA Server Readiness Backoff**: During boot, retry OPC UA sync and worker launch cleanly with backoff if `opcua_server` is still initializing on another host.
-- [ ] **Active Worker Crash Supervision**: Monitor child `apc_engine` exit status in a background supervisor loop, apply bounded exponential-backoff restarts with crash-loop protection (e.g., max 5 restarts in 10 minutes → mark `Failed` with `last_error`), and log clearly to rotating log files + Windows Event Log.
+### 1.3 Desired-State Persistence & Safe Boot Auto-Resume *(Completed)*
+- [x] **Persist Desired Controller State (`config/runtime_state.json`)**: Atomically persists per-controller `autostart`, `boot_mode` (strictly clamped `0 = Off` or `1 = Open Loop`), `model_filename`, and `desired_running` on `/start`, `/stop`, and `POST /api/controllers/{id}/autostart` (wired to the **Auto-Start on Boot** checkbox + **Boot Mode** selector in the HMI **Manage** tab).
+- [x] **Safe Boot Auto-Resume**: On `controller_host` startup (unless `--no-auto-resume`), automatically spawns every `autostart`-enabled controller with `--boot-mode 0|1` (never blindly re-engaging live Closed Loop control after an unplanned reboot).
+- [x] **OPC UA Server Readiness Backoff**: Probes `opcua_server` readiness with bounded exponential backoff (up to 60s) before launching auto-resumed workers.
+- [x] **Active Worker Crash Supervision**: Monitors child `apc_engine` exit status in a background supervisor loop, applies bounded exponential-backoff restarts (`2s → 4s → 8s → 16s → 30s`) in safe boot mode with crash-loop protection (max 5 restarts in 10 minutes → mark `Failed` with `last_error` surfaced in HMI).
 
 ---
 

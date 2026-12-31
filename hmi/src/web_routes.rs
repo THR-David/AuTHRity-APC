@@ -1485,6 +1485,52 @@ pub async fn stop_controller_proxy(
     }
 }
 
+pub async fn set_controller_autostart_proxy(
+    AxumPath(id): AxumPath<String>,
+    State(state): State<AppState>,
+    _: CsrfVerified,
+    user: CurrentUser,
+    Json(payload): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    if let Err(e) = user.require(Permission::ControllerLifecycle) {
+        return e.into_response();
+    }
+
+    let target_sup = resolve_primary_supervisor_url(&state).await;
+    let api_key = state.settings.services.supervisor_api_key.clone();
+
+    let client = Client::new();
+    let url = format!("{}/api/controllers/{}/autostart", target_sup, id);
+
+    match client
+        .post(&url)
+        .header("x-api-key", api_key)
+        .json(&payload)
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let status = resp.status();
+            if status.is_success() {
+                let detail = format!(
+                    "autostart={}, boot_mode={}",
+                    payload.get("autostart").and_then(|v| v.as_bool()).unwrap_or(false),
+                    payload.get("boot_mode").and_then(|v| v.as_i64()).unwrap_or(1)
+                );
+                state
+                    .auth
+                    .audit(Some(&user), "controller.autostart", Some(&id), "success", Some(&detail))
+                    .await;
+            }
+            match resp.text().await {
+                Ok(body) => (status, body).into_response(),
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+            }
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("Supervisor unreachable: {}", e)).into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 pub struct LogTailQuery {
     pub lines: Option<usize>,

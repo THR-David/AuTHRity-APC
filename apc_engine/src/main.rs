@@ -9,7 +9,11 @@ use clap::Parser;
 use config::{UnifiedModel, AppSettings, AuthMode};
 use dmc::DmcController;
 use modelloader::load_stepresponse_model;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::Duration;
 use serde_json::json;
 
@@ -58,6 +62,100 @@ struct Args {
     /// Password for OPC UA username/password auth
     #[arg(long)]
     password: Option<String>,
+
+    /// Optional safe initial OperatingMode on startup (0=Off, 1=Open Loop; strictly clamped to 0..=1)
+    #[arg(long)]
+    boot_mode: Option<i32>,
+
+    /// Optional cross-platform graceful stop trigger file created by controller_host
+    #[arg(long)]
+    stop_file: Option<PathBuf>,
+}
+
+fn shutdown_requested(flag: &AtomicBool, stop_file: Option<&Path>) -> bool {
+    flag.load(Ordering::SeqCst) || stop_file.is_some_and(|p| p.exists())
+}
+
+async fn wait_for_os_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                if let Some(ref mut s) = sigterm {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+async fn sleep_or_shutdown(
+    duration: Duration,
+    flag: &AtomicBool,
+    notify: &tokio::sync::Notify,
+    stop_file: Option<&Path>,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + duration;
+    loop {
+        if shutdown_requested(flag, stop_file) {
+            return true;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let step = (deadline - now).min(Duration::from_millis(200));
+        tokio::select! {
+            _ = tokio::time::sleep(step) => {}
+            _ = notify.notified() => {
+                if shutdown_requested(flag, stop_file) {
+                    return true;
+                }
+            }
+        }
+    }
+}
+
+async fn perform_graceful_shutdown(
+    session: &Arc<Session>,
+    mv_sp_nodes: &[NodeId],
+    mv_sp_target_nodes: &[NodeId],
+    mv_has_split_sp_target: &[bool],
+    node_op_mode: &NodeId,
+    node_ctrl_status: &NodeId,
+    node_why_off: &NodeId,
+    node_next_run: &NodeId,
+    node_config_status: &NodeId,
+    stop_file: Option<&Path>,
+) {
+    println!("🛑 Graceful shutdown requested — performing bumpless shed (SP_Target = SP, Mode = 0)...");
+    if let Ok(current_mvs) = opc_interface::read_bulk(session, mv_sp_nodes).await {
+        for (i, &u_cur) in current_mvs.iter().enumerate() {
+            if mv_has_split_sp_target.get(i).copied().unwrap_or(false) && u_cur.is_finite() {
+                let _ = opc_interface::write_single(session, &mv_sp_target_nodes[i], u_cur).await;
+            }
+        }
+    }
+    let _ = opc_interface::write_int32(session, node_op_mode, 0).await;
+    let _ = opc_interface::write_string(session, node_ctrl_status, "Off").await;
+    let _ = opc_interface::write_string(session, node_why_off, "Service Stopped").await;
+    let _ = opc_interface::write_single(session, node_next_run, 0.0).await;
+    let _ = opc_interface::write_string(session, node_config_status, "Stopped").await;
+
+    let _ = tokio::time::timeout(Duration::from_secs(2), session.disconnect()).await;
+    if let Some(p) = stop_file {
+        let _ = std::fs::remove_file(p);
+    }
+    println!("✅ Graceful bumpless shutdown complete.");
 }
 
 fn parse_auth_mode(mode: &str) -> Result<AuthMode> {
@@ -457,8 +555,30 @@ async fn main() -> Result<()> {
         None
     };
 
+    let shutdown_flag = Arc::new(AtomicBool::new(false));
+    let shutdown_notify = Arc::new(tokio::sync::Notify::new());
+    {
+        let flag_bg = shutdown_flag.clone();
+        let notify_bg = shutdown_notify.clone();
+        tokio::spawn(async move {
+            wait_for_os_shutdown_signal().await;
+            flag_bg.store(true, Ordering::SeqCst);
+            notify_bg.notify_waiters();
+        });
+    }
+    let safe_boot_mode = args.boot_mode.map(|m| m.clamp(0, 1));
+    let mut boot_mode_applied = false;
+
     // --- OUTER LOOP: RECONNECTION MANAGER ---
     loop {
+        if shutdown_requested(&shutdown_flag, args.stop_file.as_deref()) {
+            if let Some(p) = args.stop_file.as_deref() {
+                let _ = std::fs::remove_file(p);
+            }
+            println!("🛑 Shutdown requested before OPC UA connection. Exiting cleanly.");
+            return Ok(());
+        }
+
         println!("🔄 Connecting to server...");
 
         let (token_type, identity_token) = match settings.auth.mode {
@@ -768,6 +888,26 @@ async fn main() -> Result<()> {
             Ok(_) => println!("✅ Successfully wrote ConfigurationStatus"),
             Err(e) => println!("❌ Failed to write ConfigurationStatus: {}", e),
         }
+
+        // Safe boot / recovery mode enforcement (strictly 0=Off or 1=Open Loop, never 2=Closed Loop)
+        if !boot_mode_applied {
+            if let Some(mode_val) = safe_boot_mode {
+                let label = if mode_val == 1 { "Open Loop (1)" } else { "Off (0)" };
+                let _ = opc_interface::write_int32(&session, &node_op_mode, mode_val).await;
+                let _ = opc_interface::write_string(
+                    &session,
+                    &node_why_off,
+                    if mode_val == 1 {
+                        "Auto-Resumed in Safe Open Loop"
+                    } else {
+                        "Auto-Resumed Safely in Off"
+                    },
+                )
+                .await;
+                println!("🛡️ Safe boot mode applied: OperatingMode = {}", label);
+            }
+            boot_mode_applied = true;
+        }
         
         // --- SOLVER & WATCHDOG TRACKING ---
         let mut consecutive_failures: u32 = 0;
@@ -781,6 +921,23 @@ async fn main() -> Result<()> {
 
         // --- INNER LOOP: CONTROL LOGIC ---
         loop {
+            if shutdown_requested(&shutdown_flag, args.stop_file.as_deref()) {
+                perform_graceful_shutdown(
+                    &session,
+                    &mv_nodes,
+                    &mv_sp_target_nodes,
+                    &mv_has_split_sp_target,
+                    &node_op_mode,
+                    &node_ctrl_status,
+                    &node_why_off,
+                    &node_next_run,
+                    &node_config_status,
+                    args.stop_file.as_deref(),
+                )
+                .await;
+                return Ok(());
+            }
+
             let tick_start = tokio::time::Instant::now();
 
             // NOTE: Model Hot-Swap Logic Removed (Engine is now process-isolated)
@@ -1559,13 +1716,48 @@ async fn main() -> Result<()> {
                 } else {
                     remaining // Precise sleep for the final milliseconds
                 };
-                
-                tokio::time::sleep(sleep_step).await;
+
+                if sleep_or_shutdown(
+                    sleep_step,
+                    &shutdown_flag,
+                    &shutdown_notify,
+                    args.stop_file.as_deref(),
+                )
+                .await
+                {
+                    perform_graceful_shutdown(
+                        &session,
+                        &mv_nodes,
+                        &mv_sp_target_nodes,
+                        &mv_has_split_sp_target,
+                        &node_op_mode,
+                        &node_ctrl_status,
+                        &node_why_off,
+                        &node_next_run,
+                        &node_config_status,
+                        args.stop_file.as_deref(),
+                    )
+                    .await;
+                    return Ok(());
+                }
             }
         }
 
         println!("⏳ Waiting 5s before reconnecting...");
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        if sleep_or_shutdown(
+            Duration::from_secs(5),
+            &shutdown_flag,
+            &shutdown_notify,
+            args.stop_file.as_deref(),
+        )
+        .await
+        {
+            if let Some(p) = args.stop_file.as_deref() {
+                let _ = std::fs::remove_file(p);
+            }
+            println!("🛑 Shutdown requested during reconnect backoff. Exiting cleanly.");
+            return Ok(());
+        }
     }
 }
 

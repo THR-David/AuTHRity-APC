@@ -10,12 +10,44 @@ use axum::{
 };
 use clap::Parser;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, net::SocketAddr, path::{Path as StdPath, PathBuf}, sync::{Arc, Mutex}, fs::File};
+use std::{
+    collections::HashMap,
+    fs::File,
+    net::SocketAddr,
+    path::{Path as StdPath, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
 use tokio::{fs, process::Command};
 use std::process::Stdio;
 use tracing::{info, error, warn};
 use serde_json::json;
 use chrono::{Local, DateTime, Utc};
+
+const CRASH_LOOP_MAX_RESTARTS: usize = 5;
+const CRASH_LOOP_WINDOW_SECS: i64 = 600;
+const GRACEFUL_STOP_TIMEOUT_MS: u64 = 5_000;
+
+fn default_boot_mode() -> i32 {
+    1 // Safe Open Loop (Monitor) — never auto-engages Closed Loop (2)
+}
+
+fn clamp_safe_boot_mode(mode: i32) -> i32 {
+    mode.clamp(0, 1)
+}
+
+fn crash_backoff_secs(attempt_index: usize) -> u64 {
+    match attempt_index {
+        0 => 2,
+        1 => 4,
+        2 => 8,
+        3 => 16,
+        _ => 30,
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(author, version, about)]
@@ -44,9 +76,46 @@ struct Args {
     #[arg(long, default_value = "./config/opc_client.env")]
     opc_defaults_path: String,
 
+    /// Path to persisted controller desired-state JSON (autostart, boot mode, active model)
+    #[arg(long, default_value = "./config/runtime_state.json")]
+    state_path: String,
+
+    /// Disable automatic startup of autostart-enabled controllers on boot
+    #[arg(long, default_value_t = false)]
+    no_auto_resume: bool,
+
     /// Internal OPC UA server hot-reload API URL (auto-synced on /api/deploy; empty to disable)
     #[arg(long, env = "OPC_API_URL", default_value = "http://127.0.0.1:9090")]
     opc_api_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct RuntimeStateFile {
+    #[serde(default)]
+    controllers: HashMap<String, ControllerDesiredState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ControllerDesiredState {
+    #[serde(default)]
+    autostart: bool,
+    #[serde(default = "default_boot_mode")]
+    boot_mode: i32,
+    #[serde(default)]
+    model_filename: Option<String>,
+    #[serde(default)]
+    desired_running: bool,
+}
+
+impl Default for ControllerDesiredState {
+    fn default() -> Self {
+        Self {
+            autostart: false,
+            boot_mode: default_boot_mode(),
+            model_filename: None,
+            desired_running: false,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -55,11 +124,13 @@ struct AppState {
     engine_bin: PathBuf,
     pki_dir: PathBuf,
     opc_defaults_path: PathBuf,
+    runtime_state_path: PathBuf,
     opc_api_url: String,
     api_key: String,
     opc_client_defaults: Arc<Mutex<OpcClientDefaults>>,
-    // Map of ModelID -> ProcessHandle (Simulator for now, in real life need Child handle management)
+    runtime_state: Arc<Mutex<RuntimeStateFile>>,
     processes: Arc<Mutex<HashMap<String, ProcessStatus>>>,
+    shutting_down: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +159,12 @@ struct ProcessStatus {
     started_at: Option<DateTime<Utc>>,
     stopped_at: Option<DateTime<Utc>>,
     last_log_path: Option<String>,
+    #[serde(skip)]
+    stop_file: Option<PathBuf>,
+    #[serde(default)]
+    restart_count: u32,
+    #[serde(skip)]
+    recent_restarts: Vec<DateTime<Utc>>,
 }
 
 #[tokio::main]
@@ -157,41 +234,79 @@ async fn main() {
     let initial_defaults = load_opc_client_defaults(&opc_defaults_path).unwrap_or_else(|| OpcClientDefaults {
         opc_url: "opc.tcp://127.0.0.1:4855".to_string(),
         auth_mode: "username".to_string(),
-        username: None,
-        password: None,
+        username: Some("apc_engine".to_string()),
+        password: Some("password".to_string()),
         security_policy: "Basic256Sha256".to_string(),
         message_mode: "SignAndEncrypt".to_string(),
     });
+
+    let runtime_state_path = PathBuf::from(&args.state_path);
+    let initial_runtime_state = load_runtime_state(&runtime_state_path);
+    let autostart_count = initial_runtime_state
+        .controllers
+        .values()
+        .filter(|c| c.autostart)
+        .count();
+    info!(
+        "Loaded runtime state from {:?} ({} autostart controller(s))",
+        runtime_state_path, autostart_count
+    );
 
     let shared_state = AppState {
         model_dir,
         engine_bin,
         pki_dir: abs_pki,
         opc_defaults_path,
+        runtime_state_path,
         opc_api_url: args.opc_api_url.clone(),
         api_key: args.api_key.clone(),
         opc_client_defaults: Arc::new(Mutex::new(initial_defaults)),
+        runtime_state: Arc::new(Mutex::new(initial_runtime_state)),
         processes: Arc::new(Mutex::new(HashMap::new())),
+        shutting_down: Arc::new(AtomicBool::new(false)),
     };
+
+    if !args.no_auto_resume {
+        let resume_state = shared_state.clone();
+        tokio::spawn(async move {
+            run_boot_auto_resume(resume_state).await;
+        });
+    } else {
+        info!("Boot auto-resume disabled via --no-auto-resume");
+    }
 
     let app = Router::new()
         .route("/api/controllers", get(list_controllers))
         .route("/api/opc-client/defaults", get(get_opc_client_defaults).post(set_opc_client_defaults))
         .route("/api/controllers/{id}/start", post(start_controller))
         .route("/api/controllers/{id}/stop", post(stop_controller))
+        .route("/api/controllers/{id}/autostart", post(set_controller_autostart))
         .route("/api/controllers/{id}/logs/tail", get(get_log_tail))
         .route("/api/controllers/{id}/config", get(get_model_config)) // <--- Added: Access to Single Source of Truth for Physics
         .route("/api/controllers/{id}/models/{filename}", get(get_model_file)) // <--- Added: Fetch specific model file
         .route("/api/deploy", post(deploy_model))
         .layer(middleware::from_fn_with_state(shared_state.clone(), auth_middleware))
         .route("/api/health", get(health_check)) // Health check bypasses auth
-        .with_state(shared_state);
+        .with_state(shared_state.clone());
 
     let addr = SocketAddr::from(([0, 0, 0, 0], args.port));
     info!("🚀 Supervisor listening on {}", addr);
-    
+
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-    axum::serve(listener, app).await.unwrap();
+    let shutdown_state = shared_state.clone();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            wait_for_host_shutdown_signal().await;
+            info!("🛑 Controller Host shutdown signal received — stopping workers gracefully...");
+            shutdown_state.shutting_down.store(true, Ordering::SeqCst);
+        })
+        .await
+        .unwrap();
+
+    // Gracefully shed & stop all running apc_engine children before exiting
+    shared_state.shutting_down.store(true, Ordering::SeqCst);
+    stop_all_running_controllers(&shared_state).await;
+    info!("✅ Controller Host exited cleanly.");
 }
 
 async fn auth_middleware(
@@ -273,6 +388,9 @@ struct ControllerSummary {
     started_at: Option<DateTime<Utc>>,
     stopped_at: Option<DateTime<Utc>>,
     last_log_path: Option<String>,
+    autostart: bool,
+    boot_mode: i32,
+    restart_count: u32,
 }
 
 /// List all available model folders and their running state
@@ -305,14 +423,31 @@ async fn list_controllers(State(state): State<AppState>) -> Json<Vec<ControllerS
                     models.reverse(); // Newest timestamped version first
 
                     // Get process status
-                    let processes = state.processes.lock().unwrap();
-                    let (current_state, active_model, last_error, started_at, stopped_at, last_log_path) =
+                    let (current_state, active_model, last_error, started_at, stopped_at, last_log_path, restart_count) = {
+                        let processes = state.processes.lock().unwrap();
                         if let Some(p) = processes.get(&id) {
-                            (p.state.clone(), p.active_model.clone(), p.last_error.clone(),
-                             p.started_at, p.stopped_at, p.last_log_path.clone())
+                            (
+                                p.state.clone(),
+                                p.active_model.clone(),
+                                p.last_error.clone(),
+                                p.started_at,
+                                p.stopped_at,
+                                p.last_log_path.clone(),
+                                p.restart_count,
+                            )
                         } else {
-                            (ProcessState::Stopped, None, None, None, None, None)
-                        };
+                            (ProcessState::Stopped, None, None, None, None, None, 0)
+                        }
+                    };
+
+                    let (autostart, boot_mode) = {
+                        let rs = state.runtime_state.lock().unwrap();
+                        if let Some(cfg) = rs.controllers.get(&id) {
+                            (cfg.autostart, clamp_safe_boot_mode(cfg.boot_mode))
+                        } else {
+                            (false, default_boot_mode())
+                        }
+                    };
 
                     summaries.push(ControllerSummary {
                         id,
@@ -323,6 +458,9 @@ async fn list_controllers(State(state): State<AppState>) -> Json<Vec<ControllerS
                         started_at,
                         stopped_at,
                         last_log_path,
+                        autostart,
+                        boot_mode,
+                        restart_count,
                     });
                 }
             }
@@ -455,15 +593,15 @@ async fn start_controller(
         return (StatusCode::NOT_FOUND, format!("Model file not found inside {}", id)).into_response();
     }
 
-    let processes = state.processes.lock().unwrap();
-    
-    // Check if THIS specific controller slot is running
-    if let Some(status) = processes.get(&id) {
-        if matches!(status.state, ProcessState::Running(_)) {
-             return (StatusCode::CONFLICT, "Controller is already running").into_response();
-        }
+    let already_running = {
+        let processes = state.processes.lock().unwrap();
+        processes
+            .get(&id)
+            .is_some_and(|status| matches!(status.state, ProcessState::Running(_)))
+    };
+    if already_running {
+        return (StatusCode::CONFLICT, "Controller is already running").into_response();
     }
-    drop(processes);
 
     info!("Starting controller {} with model {}...", id, payload.model_filename);
     
@@ -498,173 +636,729 @@ async fn start_controller(
         return (StatusCode::BAD_REQUEST, msg).into_response();
     }
 
-    let opc_url = defaults.opc_url.clone();
-    let auth_mode = defaults.auth_mode.clone();
-    let security_policy = defaults.security_policy.clone();
-    let message_mode = defaults.message_mode.clone();
-    let username = defaults.username.clone();
-    let password = defaults.password.clone();
-    let auth_mode_normalized = auth_mode.to_ascii_lowercase();
-
     // Persist resolved settings as the new default for subsequent starts
     {
         let mut default_guard = state.opc_client_defaults.lock().unwrap();
-        *default_guard = defaults;
+        *default_guard = defaults.clone();
         if let Err(err) = persist_opc_client_defaults(&state.opc_defaults_path, &default_guard) {
             warn!("Failed to persist resolved controller defaults after start: {}", err);
         }
     }
 
-    info!("   -> Targeting OPC Server: {}", opc_url);
-    info!("   -> OPC Auth Mode: {}", auth_mode);
-    info!("   -> OPC Security Policy: {}", security_policy);
-    info!("   -> OPC Message Mode: {}", message_mode);
-    info!("   -> Using PKI: {:?}", state.pki_dir);
+    // Record desired running state + active model filename in runtime_state.json
+    update_controller_desired_state(&state, &id, |entry| {
+        entry.desired_running = true;
+        entry.model_filename = Some(payload.model_filename.clone());
+    });
 
-    // Prepare Log File
-    let log_dir = PathBuf::from("./logs");
-    if !log_dir.exists() {
-        if let Err(e) = std::fs::create_dir_all(&log_dir) {
-             error!("Failed to create log dir: {}", e);
-             return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to create log dir").into_response();
+    match spawn_controller_worker(
+        state.clone(),
+        id,
+        payload.model_filename,
+        defaults,
+        None,
+        true,
+    )
+    .await
+    {
+        Ok(pid) => (StatusCode::OK, Json(json!({"pid": pid}))).into_response(),
+        Err(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SetAutostartRequest {
+    autostart: bool,
+    boot_mode: Option<i32>,
+    model_filename: Option<String>,
+}
+
+async fn set_controller_autostart(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(payload): Json<SetAutostartRequest>,
+) -> impl IntoResponse {
+    if let Some(bm) = payload.boot_mode {
+        if bm != 0 && bm != 1 {
+            return (
+                StatusCode::BAD_REQUEST,
+                "boot_mode must be 0 (Off) or 1 (Open Loop) — Closed Loop auto-engage on boot is not permitted",
+            )
+                .into_response();
         }
     }
 
-    let timestamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
-    let log_filename = format!("{}_{}.log", id, timestamp);
-    let log_path = log_dir.join(&log_filename);
-    
-    info!("   -> Logging to: {:?}", log_path);
+    let safe_id = StdPath::new(&id)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&id)
+        .to_string();
+    let controller_dir = state.model_dir.join(&safe_id);
+    if !controller_dir.is_dir() {
+        return (StatusCode::NOT_FOUND, format!("Controller '{}' not found", safe_id)).into_response();
+    }
 
-    let log_file = match File::create(&log_path) {
-        Ok(f) => f,
-        Err(e) => {
-            error!("Failed to create log file: {}", e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to create log file").into_response();
+    let active_model_now = {
+        let processes = state.processes.lock().unwrap();
+        processes.get(&safe_id).and_then(|p| p.active_model.clone())
+    };
+    let latest_model_on_disk = find_latest_model_filename(&controller_dir);
+
+    let saved = update_controller_desired_state(&state, &safe_id, |entry| {
+        entry.autostart = payload.autostart;
+        if let Some(bm) = payload.boot_mode {
+            entry.boot_mode = clamp_safe_boot_mode(bm);
         }
-    };
-    
-    // Clone file handle for stderr (stdout and stderr go to same file)
-    let log_file_err = match log_file.try_clone() {
-        Ok(f) => f,
-        Err(e) => {
-             error!("Failed to clone log file handle: {}", e);
-             return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to setup logging").into_response();
+        if let Some(ref mf) = payload.model_filename {
+            if !mf.trim().is_empty() {
+                entry.model_filename = Some(mf.trim().to_string());
+            }
+        } else if entry.model_filename.is_none() {
+            entry.model_filename = active_model_now.clone().or_else(|| latest_model_on_disk.clone());
         }
-    };
+    });
 
-    // Spawn Process
-    let mut command = Command::new(&state.engine_bin);
-    command
-        .arg("--model")
-        .arg(&model_path)
-        .arg("--opc")
-        .arg(&opc_url)
-        .arg("--pki")
-        .arg(&state.pki_dir)
-        .arg("--auth-mode")
-        .arg(&auth_mode)
-        .arg("--security-policy")
-        .arg(&security_policy)
-        .arg("--message-mode")
-        .arg(&message_mode)
-        .stdout(Stdio::from(log_file))
-        .stderr(Stdio::from(log_file_err));
+    info!(
+        "Updated autostart for '{}': autostart={}, boot_mode={}, model={:?}",
+        safe_id, saved.autostart, saved.boot_mode, saved.model_filename
+    );
 
-    let child_res = if auth_mode_normalized == "username" {
-        command
-            .arg("--username")
-            .arg(username.as_deref().unwrap_or_default())
-            .arg("--password")
-            .arg(password.as_deref().unwrap_or_default())
-            .spawn()
-    } else {
-        command.spawn()
-    };
+    (
+        StatusCode::OK,
+        Json(json!({
+            "id": safe_id,
+            "autostart": saved.autostart,
+            "boot_mode": saved.boot_mode,
+            "model_filename": saved.model_filename
+        })),
+    )
+        .into_response()
+}
 
-    match child_res {
-        Ok(mut child) => {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    error!(
-                        "Controller process exited immediately with status {}. See log: {:?}",
-                        status,
-                        log_path
-                    );
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!(
-                            "Controller failed to start (exit: {}). Check log: {}",
-                            status,
-                            log_path.display()
-                        ),
-                    )
-                        .into_response();
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    warn!("Could not query child process status after spawn: {}", e);
+fn find_latest_model_filename(controller_dir: &StdPath) -> Option<String> {
+    let mut models = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(controller_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("json") {
+                if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
+                    models.push(fname.to_string());
                 }
             }
+        }
+    }
+    models.sort();
+    models.reverse();
+    models.into_iter().next()
+}
 
-            // tokio::process::Child::id() returns Option<u32>; unwrap_or(0) is safe here
-            // since a successfully spawned process will always have a PID at this point
-            let pid = child.id().unwrap_or(0);
-            info!("Started controller {} with PID {}", id, pid);
-            let log_path_str = log_path.to_string_lossy().to_string();
-            {
-                let mut processes = state.processes.lock().unwrap();
-                processes.insert(id.clone(), ProcessStatus {
+fn load_runtime_state(path: &StdPath) -> RuntimeStateFile {
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return RuntimeStateFile::default();
+    };
+    match serde_json::from_str::<RuntimeStateFile>(&content) {
+        Ok(mut parsed) => {
+            for cfg in parsed.controllers.values_mut() {
+                cfg.boot_mode = clamp_safe_boot_mode(cfg.boot_mode);
+            }
+            parsed
+        }
+        Err(e) => {
+            warn!("Failed to parse {:?}: {} (starting with default runtime state)", path, e);
+            RuntimeStateFile::default()
+        }
+    }
+}
+
+fn persist_runtime_state(path: &StdPath, state_file: &RuntimeStateFile) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create runtime_state parent dir failed: {}", e))?;
+        }
+    }
+    let serialized = serde_json::to_string_pretty(state_file)
+        .map_err(|e| format!("serialize runtime_state failed: {}", e))?;
+    let tmp_path = path.with_extension("json.tmp");
+    std::fs::write(&tmp_path, serialized)
+        .map_err(|e| format!("write temp runtime_state failed: {}", e))?;
+    std::fs::rename(&tmp_path, path)
+        .map_err(|e| format!("rename temp runtime_state failed: {}", e))?;
+    Ok(())
+}
+
+fn update_controller_desired_state<F>(
+    state: &AppState,
+    id: &str,
+    mutate: F,
+) -> ControllerDesiredState
+where
+    F: FnOnce(&mut ControllerDesiredState),
+{
+    let (snapshot, entry_clone) = {
+        let mut guard = state.runtime_state.lock().unwrap();
+        let entry = guard.controllers.entry(id.to_string()).or_default();
+        mutate(entry);
+        entry.boot_mode = clamp_safe_boot_mode(entry.boot_mode);
+        let entry_clone = entry.clone();
+        (guard.clone(), entry_clone)
+    };
+    if let Err(err) = persist_runtime_state(&state.runtime_state_path, &snapshot) {
+        warn!("Failed to persist runtime_state.json: {}", err);
+    }
+    entry_clone
+}
+
+fn extract_host_port(url: &str, default_port: u16) -> Option<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split('/').next().unwrap_or("").trim();
+    if authority.is_empty() {
+        return None;
+    }
+    if authority.contains(':') {
+        Some(authority.to_string())
+    } else {
+        Some(format!("{}:{}", authority, default_port))
+    }
+}
+
+async fn wait_for_opc_readiness(state: &AppState) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let opc_url = state.opc_client_defaults.lock().unwrap().opc_url.clone();
+    let probe_addr = extract_host_port(&state.opc_api_url, 9090)
+        .or_else(|| extract_host_port(&opc_url, 4855));
+    let mut backoff_secs = 1u64;
+
+    loop {
+        if state.shutting_down.load(Ordering::SeqCst) {
+            return false;
+        }
+        let ready = match probe_addr.as_deref() {
+            Some(addr) => matches!(
+                tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(addr)).await,
+                Ok(Ok(_))
+            ),
+            None => true,
+        };
+
+        if ready {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            warn!("OPC UA readiness probe timed out after 60s — attempting auto-resume anyway.");
+            return true;
+        }
+        info!(
+            "Waiting {}s for OPC UA server readiness ({}) before auto-resuming controllers...",
+            backoff_secs,
+            probe_addr.as_deref().unwrap_or("unknown")
+        );
+        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+        backoff_secs = (backoff_secs * 2).min(5);
+    }
+}
+
+async fn run_boot_auto_resume(state: AppState) {
+    let targets: Vec<(String, ControllerDesiredState)> = {
+        let guard = state.runtime_state.lock().unwrap();
+        let mut list: Vec<_> = guard
+            .controllers
+            .iter()
+            .filter(|(_, cfg)| cfg.autostart)
+            .map(|(id, cfg)| (id.clone(), cfg.clone()))
+            .collect();
+        list.sort_by(|a, b| a.0.cmp(&b.0));
+        list
+    };
+
+    if targets.is_empty() {
+        return;
+    }
+
+    info!("Boot auto-resume queued for {} controller(s)...", targets.len());
+    if !wait_for_opc_readiness(&state).await {
+        return;
+    }
+
+    let defaults = state.opc_client_defaults.lock().unwrap().clone();
+    if let Err(msg) = validate_auth_payload(&defaults.auth_mode, &defaults.username, &defaults.password) {
+        warn!("Cannot auto-resume controllers: invalid OPC defaults ({})", msg);
+        return;
+    }
+
+    for (id, cfg) in targets {
+        if state.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
+        let ctrl_dir = state.model_dir.join(&id);
+        let chosen_model = cfg
+            .model_filename
+            .clone()
+            .filter(|f| ctrl_dir.join(f).exists())
+            .or_else(|| find_latest_model_filename(&ctrl_dir));
+
+        let Some(model_filename) = chosen_model else {
+            warn!("Skipping boot auto-resume for '{}': no JSON model file found in {:?}", id, ctrl_dir);
+            continue;
+        };
+
+        let safe_mode = clamp_safe_boot_mode(cfg.boot_mode);
+        let mode_label = if safe_mode == 1 { "OPEN LOOP (1)" } else { "OFF (0)" };
+        info!(
+            "🛡️ Auto-resuming controller '{}' ({}) in safe mode {}",
+            id, model_filename, mode_label
+        );
+        update_controller_desired_state(&state, &id, |entry| {
+            entry.desired_running = true;
+            entry.model_filename = Some(model_filename.clone());
+        });
+
+        if let Err(e) = spawn_controller_worker(
+            state.clone(),
+            id.clone(),
+            model_filename,
+            defaults.clone(),
+            Some(safe_mode),
+            true,
+        )
+        .await
+        {
+            error!("Failed to auto-resume controller '{}': {}", id, e);
+        }
+    }
+}
+
+fn spawn_controller_worker(
+    state: AppState,
+    id: String,
+    model_filename: String,
+    defaults: OpcClientDefaults,
+    boot_mode_override: Option<i32>,
+    reset_restart_history: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<u32, String>> + Send>> {
+    Box::pin(async move {
+        let model_path = state.model_dir.join(&id).join(&model_filename);
+        if !model_path.exists() {
+            return Err(format!("Model file not found: {}", model_path.display()));
+        }
+
+        let opc_url = defaults.opc_url.clone();
+        let auth_mode = defaults.auth_mode.clone();
+        let security_policy = defaults.security_policy.clone();
+        let message_mode = defaults.message_mode.clone();
+        let username = defaults.username.clone();
+        let password = defaults.password.clone();
+        let auth_mode_normalized = auth_mode.to_ascii_lowercase();
+
+        info!("   -> Targeting OPC Server: {}", opc_url);
+        info!("   -> OPC Auth Mode: {}", auth_mode);
+        info!("   -> OPC Security Policy: {}", security_policy);
+        info!("   -> OPC Message Mode: {}", message_mode);
+        info!("   -> Using PKI: {:?}", state.pki_dir);
+
+        // Prepare Log File
+        let log_dir = PathBuf::from("./logs");
+        if !log_dir.exists() {
+            if let Err(e) = std::fs::create_dir_all(&log_dir) {
+                error!("Failed to create log dir: {}", e);
+                return Err("Failed to create log dir".to_string());
+            }
+        }
+
+        let stop_dir = PathBuf::from("./runtime_stop");
+        let _ = std::fs::create_dir_all(&stop_dir);
+
+        let timestamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
+        let log_filename = format!("{}_{}.log", id, timestamp);
+        let log_path = log_dir.join(&log_filename);
+        let stop_file = stop_dir.join(format!("{}_{}_{}.stop", id, timestamp, Utc::now().timestamp_subsec_millis()));
+        let _ = std::fs::remove_file(&stop_file);
+
+        info!("   -> Logging to: {:?}", log_path);
+
+        let log_file = File::create(&log_path)
+            .map_err(|e| format!("Failed to create log file: {}", e))?;
+        let log_file_err = log_file
+            .try_clone()
+            .map_err(|e| format!("Failed to clone log file handle: {}", e))?;
+
+        let mut command = Command::new(&state.engine_bin);
+        command
+            .arg("--model")
+            .arg(&model_path)
+            .arg("--opc")
+            .arg(&opc_url)
+            .arg("--pki")
+            .arg(&state.pki_dir)
+            .arg("--auth-mode")
+            .arg(&auth_mode)
+            .arg("--security-policy")
+            .arg(&security_policy)
+            .arg("--message-mode")
+            .arg(&message_mode)
+            .arg("--stop-file")
+            .arg(&stop_file)
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_file_err));
+
+        if let Some(bm) = boot_mode_override {
+            command.arg("--boot-mode").arg(clamp_safe_boot_mode(bm).to_string());
+        }
+
+        if auth_mode_normalized == "username" {
+            command
+                .arg("--username")
+                .arg(username.as_deref().unwrap_or_default())
+                .arg("--password")
+                .arg(password.as_deref().unwrap_or_default());
+        }
+
+        let mut child = command.spawn().map_err(|e| format!("Failed to spawn: {}", e))?;
+
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let _ = std::fs::remove_file(&stop_file);
+                error!(
+                    "Controller process exited immediately with status {}. See log: {:?}",
+                    status, log_path
+                );
+                return Err(format!(
+                    "Controller failed to start (exit: {}). Check log: {}",
+                    status,
+                    log_path.display()
+                ));
+            }
+            Ok(None) => {}
+            Err(e) => warn!("Could not query child process status after spawn: {}", e),
+        }
+
+        let pid = child.id().unwrap_or(0);
+        info!("Started controller {} with PID {}", id, pid);
+        let log_path_str = log_path.to_string_lossy().to_string();
+
+        {
+            let mut processes = state.processes.lock().unwrap();
+            let (prev_count, prev_recent) = if reset_restart_history {
+                (0, Vec::new())
+            } else {
+                processes
+                    .get(&id)
+                    .map(|p| (p.restart_count, p.recent_restarts.clone()))
+                    .unwrap_or((0, Vec::new()))
+            };
+
+            processes.insert(
+                id.clone(),
+                ProcessStatus {
                     id: id.clone(),
-                    active_model: Some(payload.model_filename.clone()),
+                    active_model: Some(model_filename.clone()),
                     state: ProcessState::Running(pid),
                     last_error: None,
                     started_at: Some(Utc::now()),
                     stopped_at: None,
                     last_log_path: Some(log_path_str),
-                });
-            }
+                    stop_file: Some(stop_file.clone()),
+                    restart_count: prev_count,
+                    recent_restarts: prev_recent,
+                },
+            );
+        }
 
-            // Background task: watch for child exit and update state
-            let processes_watcher = state.processes.clone();
-            let watch_id = id.clone();
-            tokio::spawn(async move {
-                let exit_status = child.wait().await;
-                let mut processes = processes_watcher.lock().unwrap();
+        // Background task: active crash supervision with bounded exponential backoff
+        let watch_state = state.clone();
+        let watch_id = id.clone();
+        let watch_model = model_filename.clone();
+        let watch_defaults = defaults.clone();
+        let watch_stop_file = stop_file.clone();
+
+        tokio::spawn(async move {
+            let exit_status = child.wait().await;
+            let _ = std::fs::remove_file(&watch_stop_file);
+
+            let is_host_shutting_down = watch_state.shutting_down.load(Ordering::SeqCst);
+            let (desired_running, safe_boot_mode) = {
+                let rs = watch_state.runtime_state.lock().unwrap();
+                rs.controllers
+                    .get(&watch_id)
+                    .map(|c| (c.desired_running, clamp_safe_boot_mode(c.boot_mode)))
+                    .unwrap_or((false, default_boot_mode()))
+            };
+
+            let mut schedule_restart_delay: Option<u64> = None;
+            let mut trip_crash_loop = false;
+
+            {
+                let mut processes = watch_state.processes.lock().unwrap();
                 if let Some(status) = processes.get_mut(&watch_id) {
-                    // Only update if we're still the running instance (same PID)
-                    if matches!(status.state, ProcessState::Running(p) if p == pid) {
-                        status.stopped_at = Some(Utc::now());
-                        match exit_status {
-                            Ok(s) if s.success() => {
-                                info!("Controller {} exited cleanly.", watch_id);
-                                status.state = ProcessState::Stopped;
-                                status.last_error = None;
-                            }
-                            Ok(s) => {
-                                let msg = format!("Exited with code: {}", s.code().unwrap_or(-1));
-                                warn!("Controller {} failed: {}", watch_id, msg);
-                                status.state = ProcessState::Failed;
-                                status.last_error = Some(msg);
-                            }
-                            Err(e) => {
-                                let msg = format!("Wait error: {}", e);
-                                error!("Controller {} wait error: {}", watch_id, e);
-                                status.state = ProcessState::Failed;
-                                status.last_error = Some(msg);
-                            }
-                        }
+                    if !matches!(status.state, ProcessState::Running(p) if p == pid) {
+                        return;
+                    }
+                    status.stopped_at = Some(Utc::now());
+                    status.stop_file = None;
+
+                    if is_host_shutting_down || !desired_running {
+                        info!("Controller {} stopped cleanly.", watch_id);
+                        status.state = ProcessState::Stopped;
+                        status.last_error = None;
+                        return;
+                    }
+
+                    let exit_msg = match &exit_status {
+                        Ok(s) if s.success() => "Exited unexpectedly (code 0)".to_string(),
+                        Ok(s) => format!("Exited with code: {}", s.code().unwrap_or(-1)),
+                        Err(e) => format!("Wait error: {}", e),
+                    };
+
+                    let now = Utc::now();
+                    status
+                        .recent_restarts
+                        .retain(|t| now.signed_duration_since(*t).num_seconds() <= CRASH_LOOP_WINDOW_SECS);
+
+                    if status.recent_restarts.len() >= CRASH_LOOP_MAX_RESTARTS {
+                        let msg = format!(
+                            "Crash-loop protection tripped ({} restarts in 10m; last: {}) — manual intervention required",
+                            CRASH_LOOP_MAX_RESTARTS, exit_msg
+                        );
+                        error!("🚨 Controller {}: {}", watch_id, msg);
+                        status.state = ProcessState::Failed;
+                        status.last_error = Some(msg);
+                        trip_crash_loop = true;
+                    } else {
+                        let attempt_idx = status.recent_restarts.len();
+                        let delay_secs = crash_backoff_secs(attempt_idx);
+                        status.recent_restarts.push(now);
+                        status.restart_count = status.restart_count.saturating_add(1);
+                        status.state = ProcessState::Failed;
+                        status.last_error = Some(format!(
+                            "{} — auto-restarting in {}s (attempt {}/{})",
+                            exit_msg,
+                            delay_secs,
+                            attempt_idx + 1,
+                            CRASH_LOOP_MAX_RESTARTS
+                        ));
+                        warn!(
+                            "⚠️ Controller {} crashed ({}). Scheduling safe restart in {}s (attempt {}/{})",
+                            watch_id,
+                            exit_msg,
+                            delay_secs,
+                            attempt_idx + 1,
+                            CRASH_LOOP_MAX_RESTARTS
+                        );
+                        schedule_restart_delay = Some(delay_secs);
                     }
                 }
-            });
+            }
 
-            (StatusCode::OK, Json(json!({"pid": pid}))).into_response()
-        }
-        Err(e) => {
-            error!("Failed to spawn: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
+            if trip_crash_loop {
+                update_controller_desired_state(&watch_state, &watch_id, |entry| {
+                    entry.desired_running = false;
+                });
+                return;
+            }
+
+            if let Some(delay_secs) = schedule_restart_delay {
+                tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+
+                if watch_state.shutting_down.load(Ordering::SeqCst) {
+                    return;
+                }
+                let still_desired = {
+                    let rs = watch_state.runtime_state.lock().unwrap();
+                    rs.controllers
+                        .get(&watch_id)
+                        .map(|c| c.desired_running)
+                        .unwrap_or(false)
+                };
+                if !still_desired {
+                    return;
+                }
+                let already_running = {
+                    let processes = watch_state.processes.lock().unwrap();
+                    processes
+                        .get(&watch_id)
+                        .is_some_and(|p| matches!(p.state, ProcessState::Running(_)))
+                };
+                if already_running {
+                    return;
+                }
+
+                info!(
+                    "🔁 Crash-supervision restarting '{}' in safe mode {}...",
+                    watch_id, safe_boot_mode
+                );
+                if let Err(err) = spawn_controller_worker(
+                    watch_state.clone(),
+                    watch_id.clone(),
+                    watch_model,
+                    watch_defaults,
+                    Some(safe_boot_mode),
+                    false,
+                )
+                .await
+                {
+                    error!("Crash-supervision restart failed for '{}': {}", watch_id, err);
+                    let mut processes = watch_state.processes.lock().unwrap();
+                    if let Some(status) = processes.get_mut(&watch_id) {
+                        status.state = ProcessState::Failed;
+                        status.last_error = Some(format!("Restart failed: {}", err));
+                    }
+                }
+            }
+        });
+
+        Ok(pid)
+    })
+}
+
+async fn wait_for_host_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                if let Some(ref mut s) = sigterm {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
         }
     }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+async fn graceful_stop_controller_inner(
+    state: &AppState,
+    id: &str,
+    mark_desired_stopped: bool,
+) -> bool {
+    if mark_desired_stopped {
+        update_controller_desired_state(state, id, |entry| {
+            entry.desired_running = false;
+        });
+    }
+
+    let (pid, stop_file) = {
+        let processes = state.processes.lock().unwrap();
+        match processes.get(id) {
+            Some(status) => match status.state {
+                ProcessState::Running(pid) => (pid, status.stop_file.clone()),
+                _ => return false,
+            },
+            None => return false,
+        }
+    };
+
+    info!(
+        "🛑 Requesting graceful bumpless stop for controller {} (PID {})...",
+        id, pid
+    );
+
+    // 1. Cross-platform stop trigger file (works on Windows + Linux)
+    if let Some(ref sf) = stop_file {
+        if let Some(parent) = sf.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(sf, "stop\n");
+    }
+
+    // 2. Also send SIGTERM on Unix so apc_engine wakes immediately
+    #[cfg(not(target_os = "windows"))]
+    let _ = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .output()
+        .await;
+
+    // 3. Wait up to GRACEFUL_STOP_TIMEOUT_MS for bumpless shed + clean exit
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(GRACEFUL_STOP_TIMEOUT_MS);
+    let mut exited_cleanly = false;
+    while tokio::time::Instant::now() < deadline {
+        let still_running = {
+            let processes = state.processes.lock().unwrap();
+            processes
+                .get(id)
+                .is_some_and(|p| matches!(p.state, ProcessState::Running(p_id) if p_id == pid))
+        };
+        if !still_running {
+            exited_cleanly = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // 4. Force-kill fallback if worker did not exit within timeout
+    if !exited_cleanly {
+        warn!(
+            "⚠️ Controller {} (PID {}) did not exit within {}ms — forcing termination.",
+            id, pid, GRACEFUL_STOP_TIMEOUT_MS
+        );
+        #[cfg(target_os = "windows")]
+        let _ = Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .output()
+            .await;
+
+        #[cfg(not(target_os = "windows"))]
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .output()
+            .await;
+
+        let mut processes = state.processes.lock().unwrap();
+        if let Some(status) = processes.get_mut(id) {
+            if matches!(status.state, ProcessState::Running(p_id) if p_id == pid) {
+                status.state = ProcessState::Stopped;
+                status.stopped_at = Some(Utc::now());
+                status.stop_file = None;
+            }
+        }
+    }
+
+    if let Some(ref sf) = stop_file {
+        let _ = std::fs::remove_file(sf);
+    }
+
+    true
+}
+
+async fn stop_all_running_controllers(state: &AppState) {
+    let running_ids: Vec<String> = {
+        let processes = state.processes.lock().unwrap();
+        processes
+            .iter()
+            .filter(|(_, p)| matches!(p.state, ProcessState::Running(_)))
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+
+    if running_ids.is_empty() {
+        return;
+    }
+
+    info!(
+        "Gracefully stopping {} active controller worker(s)...",
+        running_ids.len()
+    );
+    let mut join_set = tokio::task::JoinSet::new();
+    for id in running_ids {
+        let s = state.clone();
+        join_set.spawn(async move {
+            graceful_stop_controller_inner(&s, &id, false).await;
+        });
+    }
+    while join_set.join_next().await.is_some() {}
 }
 
 fn load_opc_client_defaults(path: &PathBuf) -> Option<OpcClientDefaults> {
@@ -748,28 +1442,11 @@ async fn stop_controller(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let mut processes = state.processes.lock().unwrap();
-
-    if let Some(status) = processes.get(&id) {
-        if let ProcessState::Running(pid) = status.state {
-            info!("Stopping controller {} (PID {})...", id, pid);
-            
-            // On Windows this kills the process
-            #[cfg(target_os = "windows")]
-            let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output();
-            
-            #[cfg(not(target_os = "windows"))]
-            let _ = Command::new("kill").arg(pid.to_string()).output();
-            
-            if let Some(status) = processes.get_mut(&id) {
-                status.state = ProcessState::Stopped;
-                status.stopped_at = Some(Utc::now());
-            }
-            return (StatusCode::OK, "Stopped").into_response();
-        }
+    if graceful_stop_controller_inner(&state, &id, true).await {
+        (StatusCode::OK, "Stopped").into_response()
+    } else {
+        (StatusCode::NOT_FOUND, "Not running").into_response()
     }
-
-    (StatusCode::NOT_FOUND, "Not running").into_response()
 }
 
 // Multipart upload handler for /deploy
@@ -1058,5 +1735,64 @@ async fn get_model_file(
     } else {
         println!("⚠️ Model file not found: {}", model_path.display());
         (StatusCode::NOT_FOUND, format!("Model file not found: {}", safe_filename)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod runtime_state_tests {
+    use super::*;
+
+    #[test]
+    fn runtime_state_roundtrip_and_safe_boot_mode_clamp() {
+        let dir = std::env::temp_dir().join(format!(
+            "authrity_ch_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let path = dir.join("runtime_state.json");
+
+        let mut state_file = RuntimeStateFile::default();
+        state_file.controllers.insert(
+            "VP_Splitter".to_string(),
+            ControllerDesiredState {
+                autostart: true,
+                boot_mode: 2, // unsafe Mode 2 in raw file must clamp to 1 on load
+                model_filename: Some("VP_Splitter.json".to_string()),
+                desired_running: true,
+            },
+        );
+        state_file.controllers.insert(
+            "VP_PassBalancing".to_string(),
+            ControllerDesiredState {
+                autostart: true,
+                boot_mode: 0,
+                model_filename: Some("VP_PassBalancing.json".to_string()),
+                desired_running: false,
+            },
+        );
+
+        persist_runtime_state(&path, &state_file).expect("persist runtime_state.json");
+        let loaded = load_runtime_state(&path);
+
+        let sp = loaded.controllers.get("VP_Splitter").expect("VP_Splitter present");
+        assert!(sp.autostart);
+        assert_eq!(sp.boot_mode, 1, "Unsafe boot_mode=2 must clamp to 1 (Open Loop)");
+        assert_eq!(sp.model_filename.as_deref(), Some("VP_Splitter.json"));
+        assert!(sp.desired_running);
+
+        let pb = loaded.controllers.get("VP_PassBalancing").expect("VP_PassBalancing present");
+        assert!(pb.autostart);
+        assert_eq!(pb.boot_mode, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crash_backoff_is_bounded_exponential() {
+        assert_eq!(crash_backoff_secs(0), 2);
+        assert_eq!(crash_backoff_secs(1), 4);
+        assert_eq!(crash_backoff_secs(2), 8);
+        assert_eq!(crash_backoff_secs(3), 16);
+        assert_eq!(crash_backoff_secs(4), 30);
+        assert_eq!(crash_backoff_secs(99), 30);
     }
 }

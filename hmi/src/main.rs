@@ -124,6 +124,7 @@ async fn main() -> Result<()> {
         .route("/api/prox/controllers", get(web_routes::list_controllers_proxy))
         .route("/api/prox/controllers/{id}/start", post(web_routes::start_controller_proxy))
         .route("/api/prox/controllers/{id}/stop", post(web_routes::stop_controller_proxy))
+        .route("/api/prox/controllers/{id}/autostart", post(web_routes::set_controller_autostart_proxy))
         .route("/api/prox/controllers/{id}/logs/tail", get(web_routes::get_controller_logs_proxy))
         .fallback_service(ServeDir::new(assets_dir))
         .with_state(app_state)

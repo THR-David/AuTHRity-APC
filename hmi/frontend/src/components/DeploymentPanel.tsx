@@ -7,6 +7,10 @@ interface ControllerInfo {
   models: string[]; // JSON filenames
   active_model?: string; // Currently running model (filename)
   state: any; // Raw state
+  last_error?: string | null;
+  autostart?: boolean;
+  boot_mode?: number; // 0 = Off, 1 = Open Loop
+  restart_count?: number;
 }
 
 // Helper to parse the Rust Enum JSON serialization
@@ -114,6 +118,39 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
         }
     };
 
+    const handleAutostartChange = async (
+        controllerId: string,
+        autostart: boolean,
+        bootMode: number,
+    ) => {
+        if (!canManage) return;
+        const model = selections[controllerId];
+        setActionId(controllerId);
+        try {
+            const res = await apiFetch(
+                `/api/prox/controllers/${controllerId}/autostart`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        autostart,
+                        boot_mode: bootMode === 0 ? 0 : 1,
+                        model_filename: model || undefined,
+                    }),
+                },
+                true,
+            );
+            if (!res.ok) {
+                throw new Error(await res.text());
+            }
+            await fetchControllers();
+        } catch (err: any) {
+            setError(err?.message || 'Failed to update auto-start setting');
+        } finally {
+            setActionId(null);
+        }
+    };
+
     const handleUploadDeploy = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
@@ -215,22 +252,51 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                 {controllers.map(c => {
                     const { status, pid } = parseState(c.state);
                     const isRunning = status === 'Running';
+                    const isFailed = status === 'Failed';
+                    const autostart = Boolean(c.autostart);
+                    const bootMode = c.boot_mode === 0 ? 0 : 1;
                     
                     return (
-                        <div key={c.id} className={`border rounded-lg p-4 transition-all ${isRunning ? 'bg-slate-800/60 border-emerald-500/30' : 'bg-slate-800/30 border-slate-700'}`}>
+                        <div key={c.id} className={`border rounded-lg p-4 transition-all ${
+                            isRunning
+                                ? 'bg-slate-800/60 border-emerald-500/30'
+                                : isFailed
+                                    ? 'bg-red-950/20 border-red-500/40'
+                                    : 'bg-slate-800/30 border-slate-700'
+                        }`}>
                             <div className="flex items-start justify-between mb-4">
                                 <div className="flex items-center gap-3">
-                                    <div className={`p-2 rounded-lg ${isRunning ? 'bg-emerald-500/10 text-emerald-400' : 'bg-blue-500/10 text-blue-400'}`}>
+                                    <div className={`p-2 rounded-lg ${isRunning ? 'bg-emerald-500/10 text-emerald-400' : isFailed ? 'bg-red-500/10 text-red-400' : 'bg-blue-500/10 text-blue-400'}`}>
                                         <Folder size={20} />
                                     </div>
                                     <div>
                                         <h4 className="font-bold text-slate-200 text-sm">{c.id}</h4>
                                         <div className="flex items-center gap-2 mt-1">
-                                            <div className={`w-1.5 h-1.5 rounded-full ${isRunning ? 'bg-emerald-500 animate-pulse' : 'bg-slate-600'}`} />
-                                            <span className="text-[10px] font-mono text-slate-400 uppercase">
-                                                {isRunning ? `Running (PID: ${pid})` : 'Stopped'}
+                                            <div className={`w-1.5 h-1.5 rounded-full ${
+                                                isRunning
+                                                    ? 'bg-emerald-500 animate-pulse'
+                                                    : isFailed
+                                                        ? 'bg-red-500'
+                                                        : 'bg-slate-600'
+                                            }`} />
+                                            <span className={`text-[10px] font-mono uppercase ${isFailed ? 'text-red-400 font-bold' : 'text-slate-400'}`}>
+                                                {isRunning
+                                                    ? `Running (PID: ${pid})`
+                                                    : isFailed
+                                                        ? 'Failed'
+                                                        : 'Stopped'}
                                             </span>
+                                            {typeof c.restart_count === 'number' && c.restart_count > 0 && (
+                                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-500/30 text-amber-300">
+                                                    Restarts: {c.restart_count}
+                                                </span>
+                                            )}
                                         </div>
+                                        {c.last_error && (
+                                            <div className="text-[11px] font-mono text-red-400 mt-1 break-all">
+                                                {c.last_error}
+                                            </div>
+                                        )}
                                     </div>
                                 </div>
                                 <div className="text-right">
@@ -259,7 +325,7 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                                 <button
                                     onClick={() => canManage && (isRunning ? handleStop(c.id) : handleStart(c.id))}
                                     disabled={!canManage || actionId === c.id || (!isRunning && !selections[c.id])}
-                                    title={canManage ? (isRunning ? 'Stop controller worker' : 'Start controller worker') : 'Engineer or Admin role required'}
+                                    title={canManage ? (isRunning ? 'Stop controller worker (bumpless shed)' : 'Start controller worker') : 'Engineer or Admin role required'}
                                     className={`px-4 rounded text-xs font-bold transition-all flex items-center gap-2 min-w-[100px] justify-center ${
                                         isRunning 
                                         ? 'bg-rose-900/30 text-rose-400 border border-rose-800 hover:bg-rose-900/50' 
@@ -269,6 +335,43 @@ export const DeploymentPanel: React.FC<DeploymentPanelProps> = ({ filterId, onSa
                                     {actionId === c.id ? <RefreshCw size={14} className="animate-spin"/> : isRunning ? <Square size={14} fill="currentColor"/> : <Play size={14} fill="currentColor"/>}
                                     {isRunning ? 'STOP' : 'START'}
                                 </button>
+                            </div>
+
+                            {/* Auto-Start on Boot & Safe Boot Mode */}
+                            <div className="mt-3 pt-3 border-t border-slate-700/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <label
+                                    className={`inline-flex items-center gap-2 select-none ${canManage ? 'cursor-pointer text-slate-300 hover:text-white' : 'cursor-not-allowed text-slate-500'}`}
+                                    title="Automatically start this controller when Controller Host boots (always starts in safe OFF or OPEN LOOP mode — never auto-engages Closed Loop)"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={autostart}
+                                        disabled={!canManage || actionId === c.id}
+                                        onChange={(e) => handleAutostartChange(c.id, e.target.checked, bootMode)}
+                                        className="rounded border-slate-600 bg-slate-900 text-emerald-500 focus:ring-emerald-500/40"
+                                    />
+                                    <span className="font-semibold">Auto-Start on Boot</span>
+                                </label>
+
+                                <div className="flex items-center gap-2">
+                                    <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+                                        Boot Mode
+                                    </span>
+                                    <select
+                                        value={bootMode}
+                                        disabled={!canManage || actionId === c.id || !autostart}
+                                        onChange={(e) => handleAutostartChange(c.id, autostart, Number(e.target.value))}
+                                        title="Safe OperatingMode enforced on boot auto-resume or crash recovery (Closed Loop auto-engage is disabled for safety)"
+                                        className={`text-[11px] font-mono rounded px-2 py-1 border bg-slate-900 focus:outline-none ${
+                                            autostart && canManage
+                                                ? 'border-slate-600 text-slate-200 focus:border-blue-500'
+                                                : 'border-slate-800 text-slate-500 cursor-not-allowed'
+                                        }`}
+                                    >
+                                        <option value={1}>OPEN LOOP (Safe)</option>
+                                        <option value={0}>OFF (Standby)</option>
+                                    </select>
+                                </div>
                             </div>
                         </div>
                     );
