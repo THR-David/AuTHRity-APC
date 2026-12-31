@@ -22,7 +22,7 @@ pub fn build_opcua_server() -> (Server, ServerHandle) {
             product_uri: "urn:ModelPredictiveControlServer".into(),
             manufacturer_name: "David Thor".into(),
             product_name: "Rust OPC-UA".into(),
-            software_version: "0.1.0".into(),
+            software_version: env!("CARGO_PKG_VERSION").into(),
             build_number: "1".into(),
             build_date: DateTime::now(),
         })
