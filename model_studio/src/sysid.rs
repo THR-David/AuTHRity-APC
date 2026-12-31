@@ -313,16 +313,19 @@ pub fn load_dataset_from_clc(path: &Path) -> Result<StudioDataset> {
         t.len() >= 10 && t.chars().all(|c| c == '=')
     };
 
-    // Split file into sections delimited by `========...` separator lines
+    // Split file into sections delimited by `========...` separator lines.
+    // Preserve blank lines inside Section 0 (header) so an empty Description line
+    // never shifts `n_tags` / `tags_per_block` / `start_time` / `sample_time` indices!
     let mut sections: Vec<Vec<&str>> = Vec::new();
     let mut current: Vec<&str> = Vec::new();
     for line in raw.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
         if is_sep(trimmed) {
             sections.push(std::mem::take(&mut current));
+        } else if trimmed.is_empty() {
+            if sections.is_empty() {
+                current.push("");
+            }
         } else {
             current.push(trimmed);
         }
@@ -340,40 +343,47 @@ pub fn load_dataset_from_clc(path: &Path) -> Result<StudioDataset> {
     // --- Section 0: Header ---
     let header = &sections[0];
     let title = header
-        .first()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .iter()
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
+        .map(|s| s.to_string())
         .unwrap_or_else(|| {
             path.file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("CLC_Dataset")
                 .to_string()
         });
-    let expected_tags: usize = header
-        .get(2)
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(0);
-    let tags_per_block: usize = header
-        .get(3)
-        .and_then(|s| s.parse::<usize>().ok())
+    // Locate the date/time start-timestamp line robustly (must contain ':' so plain integers like n_tags aren't matched);
+    // the line immediately following it holds the plant sample interval in seconds (e.g. 20).
+    let ts_line_idx = header
+        .iter()
+        .position(|s| {
+            let t = s.trim();
+            t.contains(':') && parse_clc_timestamp(t).is_some()
+        });
+    let header_start_epoch = ts_line_idx.and_then(|i| parse_clc_timestamp(header[i].trim()));
+    let header_dt_sec: Option<f64> = ts_line_idx
+        .and_then(|i| header.get(i + 1))
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|&v| v.is_finite() && v > 0.0)
+        .or_else(|| {
+            header
+                .get(5)
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .filter(|&v| v.is_finite() && v > 0.0)
+        });
+    let header_tags_per_block: usize = ts_line_idx
+        .and_then(|i| i.checked_sub(1))
+        .and_then(|i| header.get(i))
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .or_else(|| header.get(3).and_then(|s| s.trim().parse::<usize>().ok()))
         .unwrap_or(10)
         .max(1);
-    let header_start_epoch = header
-        .get(4)
-        .and_then(|s| parse_clc_timestamp(s.trim()));
-    // Header line 6 in ASCII .clc step-test exports is the plant sample interval in seconds (e.g. 20s).
-    let header_dt_sec: Option<f64> = header
-        .get(5)
-        .and_then(|s| s.parse::<f64>().ok())
-        .filter(|&v| v.is_finite() && v > 0.0);
 
     // --- Section 1: Tag Metadata (`Tag~~~Alias~~~Description~~~Units`) ---
+    // Always trust the actual tag metadata list in Section 1 (never truncate via a shifted header count).
     let tag_lines = &sections[1];
-    let n_tags = if expected_tags > 0 {
-        expected_tags.min(tag_lines.len())
-    } else {
-        tag_lines.len()
-    };
+    let n_tags = tag_lines.len();
     if n_tags == 0 {
         return Err(anyhow!("No tags found in .CLC tag metadata section"));
     }
@@ -384,7 +394,7 @@ pub fn load_dataset_from_clc(path: &Path) -> Result<StudioDataset> {
         units: String,
     }
     let mut metas = Vec::with_capacity(n_tags);
-    for line in tag_lines.iter().take(n_tags) {
+    for line in tag_lines {
         let parts: Vec<&str> = line.split("~~~").collect();
         let name = parts.first().map(|s| s.trim()).unwrap_or("").to_string();
         let desc = parts.get(2).map(|s| s.trim()).unwrap_or("").to_string();
@@ -400,16 +410,22 @@ pub fn load_dataset_from_clc(path: &Path) -> Result<StudioDataset> {
         });
     }
 
-    // --- Sections 2..: Data Blocks (each block has up to `tags_per_block` tags) ---
-    let data_blocks = &sections[2..];
+    // --- Sections 2..: Data Blocks (ignore trailing non-CSV footer sections) ---
+    let data_blocks: Vec<&Vec<&str>> = sections[2..]
+        .iter()
+        .filter(|blk| blk.first().is_some_and(|l| l.contains(',')))
+        .collect();
+    if data_blocks.is_empty() {
+        return Err(anyhow!("CLC file contains no valid data blocks"));
+    }
     let n_rows = data_blocks.iter().map(|b| b.len()).min().unwrap_or(0);
     if n_rows < 2 {
         return Err(anyhow!("CLC data blocks contain fewer than 2 rows"));
     }
 
-    // Build timeline anchored at Header Start Time (line 5) with Header Sample Time (line 6, seconds).
+    // Build timeline anchored at Header Start Time with Header Sample Time (seconds).
     // (In accelerated simulator .clc exports, wall-clock row timestamps may be 10x accelerated
-    //  while header line 6 holds the true plant sample period, e.g. 20s.)
+    //  while header holds the true plant sample period, e.g. 20s.)
     let row0_epoch = data_blocks[0]
         .first()
         .and_then(|l| l.split(',').next())
@@ -431,17 +447,24 @@ pub fn load_dataset_from_clc(path: &Path) -> Result<StudioDataset> {
         }
     }
 
-    // Parse values & quality flags across all blocks
+    // Parse values & quality flags across all blocks.
+    // Auto-detect each block's tag count from its CSV column count `(fields - 1) / 2`
+    // (falling back to `header_tags_per_block`) so non-10 block widths never drop tags.
     let mut raw_values: Vec<Vec<Option<f64>>> = vec![vec![None; n_rows]; n_tags];
     let mut row_has_any_good = vec![false; n_rows];
     let mut bad_sample_count = 0usize;
+    let mut tag_offset = 0usize;
 
-    for (blk_i, block_lines) in data_blocks.iter().enumerate() {
-        let tag_offset = blk_i * tags_per_block;
+    for block_lines in &data_blocks {
         if tag_offset >= n_tags {
             break;
         }
-        let blk_tags = (n_tags - tag_offset).min(tags_per_block);
+        let detected_cols = block_lines
+            .first()
+            .map(|l| l.split(',').count().saturating_sub(1) / 2)
+            .filter(|&c| c > 0)
+            .unwrap_or(header_tags_per_block);
+        let blk_tags = (n_tags - tag_offset).min(detected_cols);
 
         for (row_i, line) in block_lines.iter().take(n_rows).enumerate() {
             let mut fields = line.split(',');
@@ -449,8 +472,9 @@ pub fn load_dataset_from_clc(path: &Path) -> Result<StudioDataset> {
             for local_j in 0..blk_tags {
                 let val_str = fields.next().map(|s| s.trim()).unwrap_or("");
                 let qual_str = fields.next().map(|s| s.trim()).unwrap_or("G");
-                let is_good = !qual_str.eq_ignore_ascii_case("B")
-                    && !qual_str.eq_ignore_ascii_case("BAD");
+                let is_good = qual_str.is_empty()
+                    || qual_str.eq_ignore_ascii_case("G")
+                    || qual_str.eq_ignore_ascii_case("GOOD");
                 if is_good {
                     if let Ok(v) = val_str.parse::<f64>() {
                         if v.is_finite() {
@@ -463,6 +487,7 @@ pub fn load_dataset_from_clc(path: &Path) -> Result<StudioDataset> {
                 bad_sample_count += 1;
             }
         }
+        tag_offset += blk_tags;
     }
 
     // Drop trailing all-bad sentinel rows (e.g., `-9999.00,B` at end of step-test .clc files)
@@ -2479,6 +2504,75 @@ mod tests {
                 best.r2
             );
         }
+    }
+
+    #[test]
+    fn clc_parser_handles_blank_description_variable_blocks_and_footer() {
+        // 15 tags split into 6 + 6 + 3 columns per block, blank description line in header,
+        // plus a trailing footer section after the last separator.
+        let mut content = String::new();
+        content.push_str("Unit_StepTest\n");
+        content.push_str("\n"); // Blank description line!
+        content.push_str("15\n");
+        content.push_str("6\n");
+        content.push_str("03-15-2026 12:00:00\n");
+        content.push_str("30\n");
+        content.push_str("3\n");
+        content.push_str("==================================================\n");
+        for i in 1..=15 {
+            content.push_str(&format!("TAG_{:02}~~~TAG_{:02}~~~Desc {}~~~%\n", i, i, i));
+        }
+        // Block 1: tags 1..=6 (row 0 tag 1 has Missing flag 'M' with sentinel -1000.)
+        content.push_str("==================================================\n");
+        for r in 0..3 {
+            content.push_str(&format!("03-15-2026 12:00:{:02}", r * 30 % 60));
+            for i in 1..=6 {
+                if r == 0 && i == 1 {
+                    content.push_str(",-1000.,M");
+                } else {
+                    content.push_str(&format!(",{:.1},G", (i * 10 + r) as f64));
+                }
+            }
+            content.push('\n');
+        }
+        // Block 2: tags 7..=12
+        content.push_str("==================================================\n");
+        for r in 0..3 {
+            content.push_str(&format!("03-15-2026 12:00:{:02}", r * 30 % 60));
+            for i in 7..=12 {
+                content.push_str(&format!(",{:.1},G", (i * 10 + r) as f64));
+            }
+            content.push('\n');
+        }
+        // Block 3: tags 13..=15
+        content.push_str("==================================================\n");
+        for r in 0..3 {
+            content.push_str(&format!("03-15-2026 12:00:{:02}", r * 30 % 60));
+            for i in 13..=15 {
+                content.push_str(&format!(",{:.1},G", (i * 10 + r) as f64));
+            }
+            content.push('\n');
+        }
+        // Trailing non-CSV footer
+        content.push_str("==================================================\n");
+        content.push_str("END OF FILE\n");
+
+        let tmp = std::env::temp_dir().join("authrity_test_blank_desc_15tags.clc");
+        std::fs::write(&tmp, content).expect("write temp clc");
+        let ds = load_dataset_from_clc(&tmp).expect("CLC with blank desc & 6-col blocks must load");
+        let _ = std::fs::remove_file(&tmp);
+
+        assert_eq!(ds.vectors.len(), 15, "All 15 tags must be imported without truncation");
+        assert_eq!(ds.timestamps_sec.len(), 3);
+        assert!((ds.timestamps_sec[1] - 30.0).abs() < 1e-6);
+        assert_eq!(ds.vectors[0].name, "TAG_01");
+        assert!(
+            (ds.vectors[0].raw_values[0] - 11.0).abs() < 1e-6,
+            "Leading Missing ('M') sentinel -1000. must be backfilled from first good sample (11.0), got {}",
+            ds.vectors[0].raw_values[0]
+        );
+        assert_eq!(ds.vectors[14].name, "TAG_15");
+        assert!((ds.vectors[14].raw_values[2] - 152.0).abs() < 1e-6);
     }
 }
 
