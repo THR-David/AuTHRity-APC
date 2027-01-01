@@ -514,7 +514,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "authrity-apc-engine"
-version = "0.4.0"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "approx 0.7.2",
@@ -533,7 +533,7 @@ dependencies = [
 
 [[package]]
 name = "authrity-hmi"
-version = "0.4.0"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "argon2",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "authrity-model-studio"
-version = "0.4.0"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "authrity-apc-engine",
@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "authrity-opcua-server"
-version = "0.4.0"
+version = "0.4.2"
 dependencies = [
  "async-opcua",
  "axum",
@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "authrity-virtual-plant"
-version = "0.4.0"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "async-opcua",
@@ -1108,7 +1108,7 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "controller_host"
-version = "0.4.0"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "axum",

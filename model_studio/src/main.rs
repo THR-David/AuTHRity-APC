@@ -18,7 +18,7 @@ mod theme;
 mod ui;
 mod vector_ops;
 
-use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, Stroke};
+use eframe::egui::{self, Frame, Margin, RichText, Stroke};
 use icons::Icon;
 use project::{AppPreferences, IdCase, StudioDataset, StudioProject, UndoHistory, VectorList};
 use std::collections::HashSet;
@@ -937,20 +937,6 @@ impl eframe::App for ModelStudioApp {
             )
             .show(root_ui, |ui| {
                 egui::MenuBar::new().ui(ui, |ui| {
-                    // Geometric CAD Brand Mark
-                    Frame::new()
-                        .fill(tokens.accent_primary)
-                        .corner_radius(CornerRadius::same(tokens.radius_sm))
-                        .inner_margin(Margin::symmetric(7, 2))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new("AT")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(tokens.text_on_accent),
-                            );
-                        });
-
                     ui.label(
                         RichText::new("MODEL STUDIO")
                             .size(12.5)
@@ -1682,6 +1668,8 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1460.0, 900.0])
             .with_min_inner_size([1024.0, 640.0])
+            .with_app_id("authrity-model-studio")
+            .with_icon(std::sync::Arc::new(icons::app_window_icon()))
             .with_title("AuTHRity Model Studio — APC Modeling Workbench"),
         ..Default::default()
     };

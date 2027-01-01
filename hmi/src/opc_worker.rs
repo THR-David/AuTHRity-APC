@@ -251,50 +251,38 @@ pub async fn run_opc_worker(
         // --- SUBSCRIBE & COLLECT TAGS ---
         let ns = settings.opcua.namespace_index;
         let mut all_monitored_nodes: Vec<NodeId> = Vec::new();
+        let mut subscribed_node_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut node_data_types: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        // Discover nodes from remote OPC management API only.
-        if let Ok(infra) = InfrastructureConfig::load_from_db(&settings.hmi_auth.database_url).await {
-            if let Some(opc_srv) = infra.opc_servers.first() {
-                let mgmt_url = &opc_srv.url;
-                println!("🔍 Discovering nodes from: {}", mgmt_url);
-                
-                let client = Client::new();
-                
-                // Fetch list of models
-                match client.get(&format!("{}/api/nodes", mgmt_url)).send().await {
-                    Ok(resp) => {
-                        if let Ok(models) = resp.json::<Vec<String>>().await {
-                            println!("   -> Found {} remote models.", models.len());
-                            
-                            for model_id in models {
-                                let model_url = format!("{}/api/nodes/{}", mgmt_url, model_id);
-                                if let Ok(resp) = client.get(&model_url).send().await {
-                                    if let Ok(content) = resp.text().await {
-                                        if let Ok(nodes_file) = serde_yaml::from_str::<NodesFile>(&content) {
-                                            for spec in &nodes_file.nodes {
-                                                if let Some(dt) = &spec.data_type {
-                                                    node_data_types.insert(spec.node_id.clone(), dt.clone());
-                                                }
-                                            }
-                                            println!("   -> Subscribing to model: {}", model_id);
-                                            match subscribe_to_nodes(&session, ns, nodes_file, tx.clone()).await {
-                                                Ok(nodes) => {
-                                                    all_monitored_nodes.extend(nodes);
-                                                }
-                                                Err(e) => println!("   -> Failed to subscribe: {}", e),
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    Err(e) => println!("⚠️ Remote discovery failed: {}", e),
-                }
-            }
+        let http_client = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+
+        let opc_mgmt_url: Option<String> =
+            InfrastructureConfig::load_from_db(&settings.hmi_auth.database_url)
+                .await
+                .ok()
+                .and_then(|infra| infra.opc_servers.first().map(|s| s.url.clone()));
+
+        if let Some(mgmt_url) = opc_mgmt_url.as_deref() {
+            println!("🔍 Discovering nodes from: {}", mgmt_url);
+            let added = sync_new_nodes_from_opc_api(
+                &http_client,
+                mgmt_url,
+                &session,
+                ns,
+                &mut all_monitored_nodes,
+                &mut subscribed_node_ids,
+                &mut node_data_types,
+                &tx,
+            )
+            .await;
+            println!("✅ Worker Ready. Tracking {} tags (+{} newly subscribed).", all_monitored_nodes.len(), added);
+        } else {
+            println!("✅ Worker Ready. Tracking {} tags.", all_monitored_nodes.len());
         }
 
-        println!("✅ Worker Ready. Tracking {} tags.", all_monitored_nodes.len());
+        let mut discovery_ticks: u32 = 0;
 
         // 5. Main Loop
         loop {
@@ -374,6 +362,22 @@ pub async fn run_opc_worker(
                         
                         OpcCommand::ReadAll => {
                             println!("♻️ Refreshing all tags for new client...");
+                            if let Some(mgmt_url) = opc_mgmt_url.as_deref() {
+                                let added = sync_new_nodes_from_opc_api(
+                                    &http_client,
+                                    mgmt_url,
+                                    &session,
+                                    ns,
+                                    &mut all_monitored_nodes,
+                                    &mut subscribed_node_ids,
+                                    &mut node_data_types,
+                                    &tx,
+                                )
+                                .await;
+                                if added > 0 {
+                                    println!("🆕 Auto-subscribed {} newly deployed OPC UA tags (total {}).", added, all_monitored_nodes.len());
+                                }
+                            }
                             if !all_monitored_nodes.is_empty() {
                                 let _ = read_and_broadcast(&session, &all_monitored_nodes, &tx).await;
                                 broadcast_sys(&tx, "PlcConnection", 1);
@@ -403,10 +407,88 @@ pub async fn run_opc_worker(
                         println!("⚠️ Heartbeat Failed. Reconnecting...");
                         break; 
                     }
+
+                    // Periodically pick up newly hot-reloaded models or tags (e.g. from remote controller hosts)
+                    discovery_ticks += 1;
+                    if discovery_ticks >= 15 {
+                        discovery_ticks = 0;
+                        if let Some(mgmt_url) = opc_mgmt_url.as_deref() {
+                            let added = sync_new_nodes_from_opc_api(
+                                &http_client,
+                                mgmt_url,
+                                &session,
+                                ns,
+                                &mut all_monitored_nodes,
+                                &mut subscribed_node_ids,
+                                &mut node_data_types,
+                                &tx,
+                            )
+                            .await;
+                            if added > 0 {
+                                println!("🆕 Auto-subscribed {} newly deployed OPC UA tags (total {}).", added, all_monitored_nodes.len());
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+// --- HELPER: INCREMENTAL DISCOVERY & SUBSCRIPTION FOR HOT-RELOADED MODELS ---
+
+async fn sync_new_nodes_from_opc_api(
+    client: &Client,
+    mgmt_url: &str,
+    session: &Arc<Session>,
+    ns: u16,
+    all_monitored_nodes: &mut Vec<NodeId>,
+    subscribed_node_ids: &mut std::collections::HashSet<String>,
+    node_data_types: &mut std::collections::HashMap<String, String>,
+    tx: &broadcast::Sender<OpcUpdate>,
+) -> usize {
+    let mut newly_added = 0usize;
+    let Ok(resp) = client.get(format!("{}/api/nodes", mgmt_url)).send().await else {
+        return 0;
+    };
+    let Ok(models) = resp.json::<Vec<String>>().await else {
+        return 0;
+    };
+
+    for model_id in models {
+        let model_url = format!("{}/api/nodes/{}", mgmt_url, model_id);
+        let Ok(resp) = client.get(&model_url).send().await else { continue; };
+        let Ok(content) = resp.text().await else { continue; };
+        let Ok(nodes_file) = serde_yaml::from_str::<NodesFile>(&content) else { continue; };
+
+        let mut delta_nodes = Vec::new();
+        for spec in nodes_file.nodes {
+            if let Some(dt) = &spec.data_type {
+                node_data_types.insert(spec.node_id.clone(), dt.clone());
+            }
+            if spec.node_class.as_deref() != Some("Object")
+                && !subscribed_node_ids.contains(&spec.node_id)
+            {
+                delta_nodes.push(spec);
+            }
+        }
+
+        if delta_nodes.is_empty() {
+            continue;
+        }
+
+        let delta_ids: Vec<String> = delta_nodes.iter().map(|n| n.node_id.clone()).collect();
+        match subscribe_to_nodes(session, ns, NodesFile { nodes: delta_nodes }, tx.clone()).await {
+            Ok(nodes) => {
+                newly_added += nodes.len();
+                all_monitored_nodes.extend(nodes);
+                subscribed_node_ids.extend(delta_ids);
+            }
+            Err(e) => println!("   -> Failed to subscribe new nodes for {}: {}", model_id, e),
+        }
+    }
+
+    newly_added
 }
 
 // --- HELPER: SUBSCRIBE FROM YAML FLAT LIST ---
@@ -475,7 +557,12 @@ async fn subscribe_to_nodes(
             }
         }).collect();
 
-    let _ = session.create_monitored_items(sub_id, TimestampsToReturn::Both, items_req).await?;
+    // Chunk monitored item creation so large models never hit OPC UA server operation/message limits
+    for chunk in items_req.chunks(100) {
+        let _ = session
+            .create_monitored_items(sub_id, TimestampsToReturn::Both, chunk.to_vec())
+            .await?;
+    }
 
     read_and_broadcast(session, &variables, &tx).await?;
 
@@ -487,42 +574,52 @@ async fn read_and_broadcast(
     nodes: &[NodeId],
     tx: &broadcast::Sender<OpcUpdate>
 ) -> Result<()> {
-    
-    let read_ids: Vec<ReadValueId> = nodes.iter().map(|node_id| {
-        ReadValueId {
-            node_id: node_id.clone(),
-            attribute_id: AttributeId::Value as u32,
-            index_range: NumericRange::None,
-            data_encoding: opcua::types::QualifiedName::null(),
-        }
-    }).collect();
+    // Chunk bulk reads (50 nodes per request) so multi-controller REFRESH never exceeds
+    // OPC UA max_nodes_per_read or max_message_size (especially with 360-pt Prediction arrays).
+    const READ_CHUNK_SIZE: usize = 50;
 
-    if let Ok(results) = session.read(&read_ids, TimestampsToReturn::Both, 0.0).await {
-        for (i, val) in results.iter().enumerate() {
-            if let Some(status) = val.status {
-                if status.is_bad() {
-                    // println!("❌ Bad Status for {}: {:?}", nodes[i], status);
+    for node_chunk in nodes.chunks(READ_CHUNK_SIZE) {
+        let read_ids: Vec<ReadValueId> = node_chunk
+            .iter()
+            .map(|node_id| ReadValueId {
+                node_id: node_id.clone(),
+                attribute_id: AttributeId::Value as u32,
+                index_range: NumericRange::None,
+                data_encoding: opcua::types::QualifiedName::null(),
+            })
+            .collect();
+
+        match session.read(&read_ids, TimestampsToReturn::Both, 0.0).await {
+            Ok(results) => {
+                for (i, val) in results.iter().enumerate() {
+                    let value = if let Some(ref variant) = val.value {
+                        variant_to_json(variant)
+                    } else {
+                        serde_json::Value::Null
+                    };
+
+                    let node_id_str = match &node_chunk[i].identifier {
+                        opcua::types::Identifier::String(s) => s.to_string(),
+                        opcua::types::Identifier::Numeric(n) => n.to_string(),
+                        _ => node_chunk[i].to_string(),
+                    };
+
+                    let _ = tx.send(OpcUpdate {
+                        node_id: node_id_str,
+                        value,
+                        timestamp: chrono::Local::now().to_rfc3339(),
+                        status: val.status.map(|s| s.bits()).unwrap_or(0),
+                    });
                 }
             }
-
-            let value = if let Some(ref variant) = val.value {
-                variant_to_json(variant)
-            } else {
-                serde_json::Value::Null
-            };
-
-            let node_id_str = match &nodes[i].identifier {
-                opcua::types::Identifier::String(s) => s.to_string(),
-                opcua::types::Identifier::Numeric(n) => n.to_string(),
-                _ => nodes[i].to_string(),
-            };
-
-            let _ = tx.send(OpcUpdate {
-                node_id: node_id_str,
-                value,
-                timestamp: chrono::Local::now().to_rfc3339(),
-                status: val.status.map(|s| s.bits()).unwrap_or(0),
-            });
+            Err(e) => {
+                eprintln!(
+                    "⚠️ OPC UA chunked ReadAll failed ({} nodes, first={}): {}",
+                    node_chunk.len(),
+                    node_chunk.first().map(|n| n.to_string()).unwrap_or_default(),
+                    e
+                );
+            }
         }
     }
     Ok(())

@@ -68,8 +68,14 @@ function App() {
   const [dvList, setDvList] = useState<string[]>([]);
 
   const [configLoaded, setConfigLoaded] = useState(false);
-  const [operatingMode, setOperatingMode] = useState<OperatingMode>(0);
   const [systemPrefix, setSystemPrefix] = useState("");
+  const liveOperatingModeVal = useTagStore((state) =>
+    systemPrefix ? state.tags[`${systemPrefix}:OperatingMode`]?.value : undefined
+  );
+  const operatingMode: OperatingMode = (() => {
+    const mode = Number(liveOperatingModeVal);
+    return mode === 3 ? 3 : mode === 2 ? 2 : mode === 1 ? 1 : 0;
+  })();
   
   // Default active model
   const [activeModel, setActiveModel] = useState("Plant Overview"); 
@@ -211,19 +217,11 @@ function App() {
         if (controller.signal.aborted) return;
         const nodes = data.nodes;
         
-        // Find system prefix (e.g., "CSTR_DMC", "Debutanizer_DMC")
+        // Find system prefix (e.g., "VP_Splitter", "VP_PassBalancing")
         const systemNode = nodes.find(n => n.node_id.endsWith(":ControlNodes"));
         const prefix = systemNode ? systemNode.node_id.replace(":ControlNodes", "") : "System";
         setSystemPrefix(prefix);
         console.log("🔧 System node prefix:", prefix);
-        
-        // Store prefix in tags so WebSocket handler can access it
-        updateTag({
-          node_id: "_systemPrefix",
-          value: prefix,
-          timestamp: new Date().toISOString(),
-          status: 1
-        });
         
         // 1. FILTER: Exclude "System" AND "ControlNodes"
         const potentialTags = nodes.filter(n => 
@@ -360,15 +358,6 @@ function App() {
           const msg: OpcUpdate = JSON.parse(event.data);
           pendingBatch.push(msg);
           scheduleFlush();
-
-          if (msg.node_id.endsWith(':OperatingMode')) {
-            const msgPrefix = msg.node_id.replace(':OperatingMode', '');
-            const currentPrefix = useTagStore.getState().tags['_systemPrefix']?.value;
-            if (currentPrefix && msgPrefix === currentPrefix) {
-              const mode = Number(msg.value);
-              setOperatingMode(mode === 3 ? 3 : mode === 2 ? 2 : mode === 1 ? 1 : 0);
-            }
-          }
         } catch (e) {
           console.error(e);
         }
@@ -392,24 +381,14 @@ function App() {
     };
   }, [authenticated, forcePasswordChange, updateTags]);
 
-  // 3. SYNC TOGGLE STATES & HYDRATE TAGS FROM OPC UA ON MODEL SWITCH
+  // 3. HYDRATE TAGS FROM OPC UA ON MODEL SWITCH
   useEffect(() => {
     if (!systemPrefix) return;
 
     if (ws.current && ws.current.readyState === WebSocket.OPEN) {
       ws.current.send(JSON.stringify({ type: 'REFRESH' }));
     }
-    
-    const opModeNode = `${systemPrefix}:OperatingMode`;
-    const opModeValue = useTagStore.getState().tags[opModeNode]?.value;
-    
-    if (opModeValue !== undefined) {
-      const mode = Number(opModeValue);
-      const normalized: OperatingMode = mode === 3 ? 3 : mode === 2 ? 2 : mode === 1 ? 1 : 0;
-      setOperatingMode(normalized);
-      console.log(`🔄 Synced mode from OPC UA: mode=${normalized}`);
-    }
-  }, [systemPrefix]); // Only run when systemPrefix changes (model switch)
+  }, [systemPrefix]);
 
   // 4. CONTROLLER LIVENESS CHECK
   useEffect(() => {
@@ -572,8 +551,13 @@ function App() {
   const handleSelectMode = (newMode: OperatorMode) => {
       if (!hasRoleAtLeast(role, 'operator')) return;
       if (!systemPrefix) return;
-      setOperatingMode(newMode);
       const nodeId = `${systemPrefix}:OperatingMode`;
+      updateTag({
+        node_id: nodeId,
+        value: newMode,
+        timestamp: new Date().toISOString(),
+        status: 1,
+      });
       console.log(`📩 Web Command: Write ${newMode} to ${nodeId}`);
       handleWrite(nodeId, newMode);
   };
