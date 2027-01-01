@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1C2A44"/>
+      <stop offset="100%" stop-color="#0B1120"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="cvCurve" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="78%" cy="30%" r="52%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Rounded-square badge -->
+  <rect x="4.5" y="4.5" width="119" height="119" rx="24" fill="url(#bg)" stroke="url(#ring)" stroke-width="3.2"/>
+  <rect x="6" y="6" width="116" height="116" rx="22" fill="url(#glow)"/>
+
+  <!-- CV Operating Zone Band -->
+  <rect x="17" y="29.5" width="94" height="23" fill="#38BDF8" fill-opacity="0.13"/>
+  <line x1="17" y1="29.5" x2="111" y2="29.5" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1.6"/>
+  <line x1="17" y1="52.5" x2="111" y2="52.5" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1.6"/>
+
+  <!-- MV Staircase Move -->
+  <polyline
+    points="19,100 41,100 41,75.5 66.5,75.5 66.5,83 106,83"
+    fill="none"
+    stroke="#818CF8"
+    stroke-width="5.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Smooth Closed-Loop CV Trajectory -->
+  <path
+    d="M 19 92 L 32 92 C 47 92, 54 44, 82 41.5 L 106 41"
+    fill="none"
+    stroke="url(#cvCurve)"
+    stroke-width="7.4"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Steady-State Target Node -->
+  <circle cx="106" cy="41" r="10.5" fill="#34D399" fill-opacity="0.28"/>
+  <circle cx="106" cy="41" r="6.4" fill="#34D399"/>
+  <circle cx="106" cy="41" r="3.0" fill="#ECFDF5"/>
+</svg>
