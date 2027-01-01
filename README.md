@@ -1,8 +1,45 @@
+<p align="left">
+  <img src="assets/authrity-icon.svg" alt="AuTHRity" width="52" align="left" />
+</p>
+
 # AuTHRity
 
 **Industrial Advanced Process Control (APC) in Rust over OPC UA.**
 
-AuTHRity is an end-to-end platform for modeling, simulating, deploying, and operating Two-Stage Ranked LP/QP + Dynamic QP DMC/MPC controllers against live plant tags over OPC UA.
+AuTHRity is an end-to-end, vendor-neutral platform for modeling, simulating, deploying, and operating Two-Stage Ranked LP/QP + Dynamic QP DMC/MPC controllers against live plant tags over OPC UA.
+
+---
+
+## Platform Showcase
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="assets/studio-master-matrix.png"><img src="assets/studio-master-matrix.png" alt="Model Studio — Master Step-Response Matrix" /></a><br/>
+      <sub><b>Model Studio — Master Step-Response Matrix</b> (<code>VP_Splitter</code> 9 CV × 5 MV + 1 DV, integrating Ramp CV &amp; RGA health)</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="assets/studio-simulator.png"><img src="assets/studio-simulator.png" alt="Model Studio — Dynamic DMC Simulator" /></a><br/>
+      <sub><b>Model Studio — Closed-Loop Dynamic DMC Simulator</b> (live Stage-1/Stage-2 Clarabel solver &amp; Horizon Trend Wall)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="assets/studio-identification.png"><img src="assets/studio-identification.png" alt="Model Studio — Subspace &amp; FIR Identification" /></a><br/>
+      <sub><b>Model Studio — Multi-TTSS Subspace &amp; FIR Identification</b> (overlaid candidate models &amp; steady-state gain comparison)</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="assets/studio-predict.png"><img src="assets/studio-predict.png" alt="Model Studio — Validation Predict &amp; Residuals" /></a><br/>
+      <sub><b>Model Studio — Step-Test Validation</b> (measured vs. predicted impurity response &amp; residual analysis)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <a href="assets/hmi-overview.png"><img src="assets/hmi-overview.png" alt="Web HMI — Live Controller Overview &amp; Prediction Horizon" /></a><br/>
+      <sub><b>Web HMI — Live Controller Overview &amp; Prediction Horizon</b> (real-time CV/DV/MV tables, pure native DCS RCAS status, and closed-loop trajectory)</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -82,8 +119,8 @@ Ready-to-run Linux `systemd` units, an in-place release updater (`authrity-updat
 
 AuTHRity ships with three distinct, 100% original virtual plants and ready-to-import step-test CSV datasets so you can test the entire workflow from raw data to closed-loop control out of the box:
 
-![VP_PassBalancing Prediction & Control Horizon](assets/prediction_control.png)
-*Live `VP_PassBalancing` closed-loop prediction and move plan in the AuTHRity Web HMI (`T1_Dev..T6_Dev` equalization with `Sum_Bias` Rank-1 constraint).*
+![AuTHRity Web HMI Plant Overview](assets/hmi-plant-overview.png)
+*Live multi-controller Plant Overview in the AuTHRity Web HMI running all three built-in Virtual Plants over OPC UA.*
 
 | Plant | Process | Dimensions | Sample Project / Step-Test CSV | What It Showcases |
 |---|---|---|---|---|

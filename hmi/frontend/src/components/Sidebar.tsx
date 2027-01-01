@@ -223,7 +223,7 @@ const SidebarControllerItem = ({
         <button
             onClick={onSelect}
             title={visual.tooltip}
-            className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 text-left
+            className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 text-left
             ${isActive
                 ? "bg-indigo-600/10 text-slate-100 border border-indigo-500/30 shadow-[0_0_15px_rgba(79,70,229,0.12)]"
                 : visual.isOnline
@@ -231,11 +231,8 @@ const SidebarControllerItem = ({
                     : "text-slate-500 hover:bg-slate-800/40 hover:text-slate-300"
             }`}
         >
-            <span className="flex items-center gap-2.5 min-w-0">
-                <Cpu size={17} className={`shrink-0 transition-colors ${visual.sidebarIconClass}`} />
-                <span className="truncate">{modelName}</span>
-            </span>
-            <span className={`shrink-0 ${visual.sidebarDotClass}`} />
+            <Cpu size={18} className={`shrink-0 transition-colors ${visual.sidebarIconClass}`} />
+            <span className="truncate">{modelName}</span>
         </button>
     );
 };

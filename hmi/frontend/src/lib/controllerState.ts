@@ -83,7 +83,7 @@ export function resolveControllerVisualState(params: {
         badgeLabel: 'STOPPED',
         badgeClass: 'bg-slate-800/90 text-slate-400 border border-slate-700',
         sidebarIconClass: 'text-slate-600',
-        sidebarDotClass: 'w-2 h-2 rounded-full border border-slate-500 bg-transparent',
+        sidebarDotClass: '',
         tooltip: hostInfo.hostName
           ? `${name} — Stopped on ${hostInfo.hostName}`
           : `${name} — Stopped`,
@@ -97,8 +97,8 @@ export function resolveControllerVisualState(params: {
       mode: 0,
       badgeLabel: 'OFFLINE',
       badgeClass: 'bg-rose-950/50 text-rose-300/80 border border-rose-500/30',
-      sidebarIconClass: 'text-slate-600',
-      sidebarDotClass: 'w-2 h-2 rounded-full border border-rose-500/60 bg-transparent',
+      sidebarIconClass: 'text-rose-500/70',
+      sidebarDotClass: '',
       tooltip: `${name} — Offline (host unreachable or controller not running)`,
     };
   }
@@ -115,8 +115,8 @@ export function resolveControllerVisualState(params: {
       mode: liveMode,
       badgeLabel: 'FAULT',
       badgeClass: 'bg-red-900/60 text-red-200 border border-red-500/50',
-      sidebarIconClass: 'text-red-400',
-      sidebarDotClass: 'w-2 h-2 rounded-full bg-red-500 animate-pulse shadow-[0_0_8px_rgba(239,68,68,0.8)]',
+      sidebarIconClass: 'text-red-500 animate-pulse drop-shadow-[0_0_6px_rgba(239,68,68,0.7)]',
+      sidebarDotClass: '',
       tooltip: `${name} — Fault${hostNote}`,
     };
   }
@@ -129,8 +129,8 @@ export function resolveControllerVisualState(params: {
       mode: liveMode,
       badgeLabel: activeInterlocks > 0 ? `INTERLOCK (${activeInterlocks})` : 'SHED',
       badgeClass: 'bg-amber-900/60 text-amber-200 border border-amber-500/50',
-      sidebarIconClass: 'text-amber-400',
-      sidebarDotClass: 'w-2 h-2 rounded-full bg-amber-400 animate-pulse shadow-[0_0_8px_rgba(251,191,36,0.7)]',
+      sidebarIconClass: 'text-amber-400 animate-pulse drop-shadow-[0_0_6px_rgba(251,191,36,0.65)]',
+      sidebarDotClass: '',
       tooltip: `${name} — ${activeInterlocks > 0 ? 'Interlock Active' : 'Watchdog/Interlock Shed'}${hostNote}`,
     };
   }
@@ -143,8 +143,8 @@ export function resolveControllerVisualState(params: {
       mode: 3,
       badgeLabel: 'IDENTIFY',
       badgeClass: 'bg-violet-900/60 text-violet-200 border border-violet-500/40',
-      sidebarIconClass: 'text-violet-400',
-      sidebarDotClass: 'w-2 h-2 rounded-full bg-violet-400 animate-pulse shadow-[0_0_8px_rgba(167,139,250,0.8)]',
+      sidebarIconClass: 'text-violet-400 animate-pulse drop-shadow-[0_0_6px_rgba(167,139,250,0.65)]',
+      sidebarDotClass: '',
       tooltip: `${name} — AuTHRity Identify Active${hostNote}`,
     };
   }
@@ -157,8 +157,8 @@ export function resolveControllerVisualState(params: {
       mode: 2,
       badgeLabel: 'ACTIVE',
       badgeClass: 'bg-emerald-900/45 text-emerald-300 border border-emerald-500/35',
-      sidebarIconClass: 'text-emerald-400',
-      sidebarDotClass: 'w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]',
+      sidebarIconClass: 'text-emerald-400 drop-shadow-[0_0_6px_rgba(52,211,153,0.55)]',
+      sidebarDotClass: '',
       tooltip: `${name} — Closed Loop (Active)${hostNote}`,
     };
   }
@@ -171,8 +171,8 @@ export function resolveControllerVisualState(params: {
       mode: 1,
       badgeLabel: 'MONITOR',
       badgeClass: 'bg-blue-900/45 text-blue-300 border border-blue-500/35',
-      sidebarIconClass: 'text-blue-400',
-      sidebarDotClass: 'w-2 h-2 rounded-full bg-blue-400 shadow-[0_0_8px_rgba(96,165,250,0.75)]',
+      sidebarIconClass: 'text-blue-400 drop-shadow-[0_0_6px_rgba(96,165,250,0.55)]',
+      sidebarDotClass: '',
       tooltip: `${name} — Open Loop (Monitor)${hostNote}`,
     };
   }
@@ -185,7 +185,7 @@ export function resolveControllerVisualState(params: {
     badgeLabel: 'OFF',
     badgeClass: 'bg-slate-800 text-slate-300 border border-slate-700',
     sidebarIconClass: 'text-slate-400',
-    sidebarDotClass: 'w-2 h-2 rounded-full bg-slate-500',
+    sidebarDotClass: '',
     tooltip: `${name} — Standby (Off)${hostNote}`,
   };
 }
