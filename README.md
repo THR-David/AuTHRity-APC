@@ -36,7 +36,7 @@ AuTHRity is an end-to-end, vendor-neutral platform for modeling, simulating, dep
   <tr>
     <td colspan="2" align="center">
       <a href="assets/hmi-overview.png"><img src="assets/hmi-overview.png" alt="Web HMI — Live Controller Overview &amp; Prediction Horizon" /></a><br/>
-      <sub><b>Web HMI — Live Controller Overview &amp; Prediction Horizon</b> (real-time CV/DV/MV tables, pure native DCS RCAS status, and closed-loop trajectory)</sub>
+      <sub><b>Web HMI — Live Controller Overview &amp; Prediction Horizon</b> (real-time CV/DV/MV tables, DCS RCAS status, and closed-loop trajectory)</sub>
     </td>
   </tr>
 </table>
@@ -45,14 +45,14 @@ AuTHRity is an end-to-end, vendor-neutral platform for modeling, simulating, dep
 
 ## Platform Components
 
-AuTHRity separates offline engineering, real-time control execution, supervision, operator HMI, and process simulation across clean Rust services sharing a single pure-RCAS OPC UA tag contract:
+AuTHRity separates offline engineering, real-time control execution, supervision, operator HMI, and process simulation across clean Rust services sharing a single OPC UA Remote Cascade (RCAS) tag contract:
 
 - **`model_studio`** *(Native Rust / `egui` APC Modeling Workbench)* — Step-test data acquisition (`.clc`, CSV/TXT, QuestDB), non-destructive vector conditioning, Multi-TTSS Block-Hankel SVD **Subspace** + **Regularized FIR** identification (with exact steady-state gain Clarabel QP constraints), **Convoluted Cases** (cascade convolution & linear curve synthesis), Master Model assembly with **Curve Workbench** & right-click Case-to-Master Curve Copy/Paste, **Visual RGA Gain Matrix & Collinearity Explorer**, **LP Cost Calculator**, **Stage-1 Steady-State Simulator**, interactive **Dynamic Simulator** (with multi-monitor Pop-Out Trend Wall), multi-controller gzip `.amsp` workspaces with Undo/Redo, global top-bar **Online** Host workspace (Saved Host Profiles, live snapshots, log tail, Open as Project / Import Sibling), and single-gateway deployment (`.json` / SHA-256 `.zip` Release Bundles).
-- **`apc_engine`** *(Controller Runtime)* — Pure `step_response` Two-Stage Ranked LP/QP + Sparse Dynamic QP DMC controller (`clarabel`) executing over OPC UA with split High/Low CV ranks, `Dyn ECE`, pure `[Low, High]` Setpoint/Zone bounds, integrating/ramp CVs, non-uniform `move_blocking`, online `Robustness`, Kalman disturbance observers (`OutputStep`, `InputDisturbance`, `OutputRamp`), deadtime-compensated analyzer bias, nonlinear PWL/Log transforms, directional anti-windup, watchdog shedding, graceful bumpless shutdown (`--stop-file` / signals), safe boot modes (`--boot-mode 0|1`), and Pure Native DCS Remote Cascade (`Mode == 3`, split unidirectional `SP` / `SP_Target`).
-- **`controller_host`** *(Single-Gateway Supervisor)* — Stores versioned model JSONs, validates `step_response` `.json` or SHA-256 `.zip` Release Bundles, automatically generates pure-RCAS OPC UA node maps and non-destructively merges them into `opcua_server`, persists desired runtime state (`runtime_state.json`) for safe boot auto-resume (`OFF` / `OPEN LOOP`), supervises worker restarts with exponential backoff & crash-loop protection, and gracefully stops workers bumplessly on shutdown.
+- **`apc_engine`** *(Controller Runtime)* — Non-parametric `step_response` Two-Stage Ranked LP/QP + Sparse Dynamic QP DMC controller (`clarabel`) executing over OPC UA with split High/Low CV ranks, `Dyn ECE`, `[Low, High]` Setpoint/Zone bounds, integrating/ramp CVs, non-uniform `move_blocking`, online `Robustness`, Kalman disturbance observers (`OutputStep`, `InputDisturbance`, `OutputRamp`), deadtime-compensated analyzer bias, nonlinear PWL/Log transforms, directional anti-windup, watchdog shedding, graceful bumpless shutdown (`--stop-file` / signals), safe boot modes (`--boot-mode 0|1`), and standard DCS Remote Cascade (`Mode == 3`, split `SP` / `SP_Target`).
+- **`controller_host`** *(Single-Gateway Supervisor)* — Stores versioned model JSONs, validates `step_response` `.json` or SHA-256 `.zip` Release Bundles, automatically generates OPC UA node maps and non-destructively merges them into `opcua_server`, persists desired runtime state (`runtime_state.json`) for safe boot auto-resume (`OFF` / `OPEN LOOP`), supervises worker restarts with exponential backoff & crash-loop protection, and gracefully stops workers bumplessly on shutdown.
 - **`hmi`** *(Rust Axum Backend + React/TS Frontend)* — Real-time WebSocket operator/engineer HMI with Auth/RBAC (SQLite + Argon2id, persistent sessions, audit log), multi-host Controller Host registry, QuestDB historian trends, live `SP` vs `SP_Target` / `Robustness` / `WhyOff` / `CV:Status` / `ActiveConstraints` diagnostics, per-controller **Auto-Start on Boot** controls, and single-file `.json` / `.zip` Release Bundle deployment.
 - **`opcua_server`** *(OPC UA Process Server)* — Hosts the live process namespace with non-destructive YAML node merge hot-reload (preserving active operator limits and values), automatic X.509 certificate SAN generation covering configured LAN IPs/hosts, and endpoint security management.
-- **`virtual_plant`** *(Pure-RCAS Plant Simulator & Step-Test Generator)* — Three built-in plants + an optional generic model-driven runner, all enforcing native DCS RCAS (`SP`/`SP_Target` + heartbeat watchdog), plus built-in `--generate-steptest` CSV and `--extract-model` JSON/YAML CLI modes.
+- **`virtual_plant`** *(Plant Simulator & Step-Test Generator)* — Three built-in plants + an optional generic model-driven runner with DCS RCAS (`SP`/`SP_Target` + heartbeat watchdog), plus built-in `--generate-steptest` CSV and `--extract-model` JSON/YAML CLI modes.
 
 ---
 
@@ -117,7 +117,7 @@ Ready-to-run Linux `systemd` units, an in-place release updater (`authrity-updat
 
 ## Included Virtual Plants & Step-Test Datasets
 
-AuTHRity ships with three distinct, 100% original virtual plants and ready-to-import step-test CSV datasets so you can test the entire workflow from raw data to closed-loop control out of the box:
+AuTHRity ships with three built-in virtual plants and ready-to-import step-test CSV datasets so you can test the entire workflow from raw data to closed-loop control out of the box:
 
 ![AuTHRity Web HMI Plant Overview](assets/hmi-plant-overview.png)
 *Live multi-controller Plant Overview in the AuTHRity Web HMI running all three built-in Virtual Plants over OPC UA.*
@@ -165,7 +165,7 @@ Defaults run locally on `127.0.0.1`. For multi-host / Proxmox / process-network 
 # Terminal 1: OPC UA server (loads VP_PassBalancing, VP_Splitter, VP_HeavyOilFractionator YAMLs)
 cd opcua_server && cargo run --release
 
-# Terminal 2: Virtual plant simulator (pure native DCS RCAS)
+# Terminal 2: Virtual plant simulator (DCS RCAS)
 cd virtual_plant && cargo run --release
 
 # Terminal 3: Single-gateway Controller Host supervisor
@@ -185,7 +185,7 @@ Open `http://localhost:3000` (for production, place HMI behind HTTPS/TLS reverse
 cargo run --release -p authrity-virtual-plant -- \
   --generate-steptest splitter --hours 120 --sample-sec 15
 
-# Extract nominal AuTHRity step_response JSON & pure-RCAS YAML
+# Extract nominal AuTHRity step_response JSON & OPC UA YAML
 cargo run --release -p authrity-virtual-plant -- --extract-model splitter     # add --feed-as-dv for 4-MV + 2-DV variant
 cargo run --release -p authrity-virtual-plant -- --extract-model fractionator
 ```

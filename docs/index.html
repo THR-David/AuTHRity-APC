@@ -11,7 +11,7 @@
   <meta property="og:title" content="AuTHRity — Industrial APC &amp; DMC Platform in Rust" />
   <meta
     property="og:description"
-    content="Step-test identification, RGA conditioning, Two-Stage Ranked LP/QP + Dynamic QP DMC control over pure native DCS Remote Cascade (OPC UA)."
+    content="Step-test identification, RGA conditioning, and Two-Stage Ranked LP/QP + Dynamic QP DMC control over OPC UA Remote Cascade (RCAS)."
   />
   <meta property="og:image" content="assets/studio-master-matrix.png" />
   <meta property="og:type" content="website" />
@@ -825,11 +825,11 @@
           Open-Source Industrial APC · Apache-2.0
         </div>
         <h1>
-          Multivariable <span class="gradient-text">DMC Control</span>,<br />
-          Built for Real Process Engineers.
+          Multivariable <span class="gradient-text">DMC Control</span><br />
+          in Rust over OPC UA.
         </h1>
         <p class="hero-sub">
-          AuTHRity is an end-to-end, vendor-neutral Advanced Process Control platform written in Rust — spanning step-test conditioning, Multi-TTSS Subspace &amp; FIR identification, Visual RGA analysis, Two-Stage Ranked LP/QP + Dynamic QP execution, and a real-time Web HMI over pure native DCS Remote Cascade.
+          AuTHRity is an end-to-end, vendor-neutral Advanced Process Control platform written in Rust — spanning step-test conditioning, Multi-TTSS Subspace &amp; FIR identification, Visual RGA analysis, Two-Stage Ranked LP/QP + Dynamic QP execution, and a real-time Web HMI over OPC UA Remote Cascade (RCAS).
         </p>
 
         <div class="hero-ctas">
@@ -846,7 +846,7 @@
 
         <div class="spec-strip">
           <div class="spec-pill"><strong>Solver:</strong> Clarabel Two-Stage LP/QP + Sparse Dynamic QP</div>
-          <div class="spec-pill"><strong>DCS Contract:</strong> Pure Native RCAS (<code>Mode == 3</code>, split <code>SP</code> / <code>SP_Target</code>)</div>
+          <div class="spec-pill"><strong>DCS Interface:</strong> Remote Cascade (RCAS) · split <code>SP</code> / <code>SP_Target</code></div>
           <div class="spec-pill"><strong>Workbench:</strong> Native 60 FPS Rust / <code>egui</code> Model Studio</div>
           <div class="spec-pill"><strong>Runtime:</strong> Single-Binary Linux &amp; Windows Services</div>
         </div>
@@ -886,10 +886,10 @@
     <section id="pillars">
       <div class="container">
         <div class="section-head">
-          <div class="section-kicker">Built for Plant Reality</div>
-          <h2>Zero black-box heuristics. Clean, auditable control engineering.</h2>
+          <div class="section-kicker">Control Architecture</div>
+          <h2>Transparent step-response modeling and execution.</h2>
           <p>
-            Every design choice in AuTHRity follows modern refinery and chemical APC practice — transparent step-response physics, strict DCS ownership of safety &amp; modes, and exact solver parity between offline simulation and live plant execution.
+            AuTHRity separates offline identification from real-time control — using non-parametric step-response physics, native DCS mode ownership, and the same Clarabel solver in both offline simulation and live execution.
           </p>
         </div>
 
@@ -898,7 +898,7 @@
             <span class="card-kicker k-emerald">APC Engine · Clarabel</span>
             <h3>Two-Stage Ranked LP/QP &amp; Sparse Dynamic QP</h3>
             <p>
-              Separates steady-state economic optimization from dynamic path tracking using exact non-parametric step-response models — no fragile parametric approximations.
+              Separates steady-state economic optimization from dynamic path tracking using non-parametric step-response models.
             </p>
             <ul class="spec-list">
               <li>Lexicographic split High/Low CV priority ranks with <code>SS ECE</code> and <code>Dyn ECE</code> tuning</li>
@@ -910,13 +910,13 @@
 
           <article class="card">
             <span class="card-kicker k-cyan">DCS Interface · OPC UA</span>
-            <h3>Pure Native DCS Remote Cascade (RCAS)</h3>
+            <h3>Standard DCS Remote Cascade (RCAS)</h3>
             <p>
-              The DCS retains absolute authority over loop modes, limits, and safety interlocks. AuTHRity never attempts to force PID modes over OPC UA.
+              The DCS retains full authority over PID loop modes, limits, and safety interlocks. AuTHRity reads live <code>Mode</code> and <code>SP</code> from the DCS and only writes <code>SP_Target</code> when a loop is in Remote Cascade.
             </p>
             <ul class="spec-list">
-              <li>Engagement gated strictly on native DCS <code>Mode == 3</code> (zero <code>ModeTarget</code> tags)</li>
-              <li>Split unidirectional <code>SP</code> (DCS → APC) and <code>SP_Target</code> (APC → DCS) with automatic bumpless echo whenever off, local, or shedding</li>
+              <li>MV engagement gated on DCS Remote Cascade (<code>Mode == 3</code>); APC never forces PID modes</li>
+              <li>Split unidirectional <code>SP</code> (<code>RCAS_OUT</code>) and <code>SP_Target</code> (<code>RCAS_IN</code>) with bumpless echo whenever off, local, or shedding</li>
               <li>Directional valve-saturation &amp; <code>|PV − SP|</code> anti-windup clamping inside both Stage 1 and Stage 2</li>
               <li>Live heartbeat watchdog, minimum good CV/MV checks, Phase-0 Operational Interlocks, and graceful bumpless shutdown on service stop</li>
             </ul>
@@ -929,7 +929,7 @@
               A single native Rust/<code>egui</code> CAD workstation that takes raw plant step-test data all the way to validated SHA-256 deployment bundles.
             </p>
             <ul class="spec-list">
-              <li>Sacred immutable raw data (<code>.clc</code>, CSV/TXT, QuestDB) with auditable interpolation edits, bad-data slices, and calculated vectors</li>
+              <li>Immutable raw step-test data (<code>.clc</code>, CSV/TXT, QuestDB) with auditable interpolation edits, bad-data slices, and calculated vectors</li>
               <li>Multi-TTSS Block-Hankel SVD Subspace (Real Schur stabilized + Output-Error B-refit) &amp; Regularized FIR with Clarabel QP exact steady-state gain constraints</li>
               <li>Convoluted Cases (cascade convolution &amp; linear synthesis), Visual 2×2 &amp; Non-Square SVD RGA Gain Matrix, and Direct + Priced-CV LP Cost Calculator</li>
               <li>In-process Stage-1 Steady-State Simulator, interactive Closed-Loop Dynamic Simulator (with Pop-Out Trend Wall), and atomic gzip <code>.amsp</code> multi-controller workspaces</li>
@@ -940,7 +940,7 @@
             <span class="card-kicker k-amber">Commissioning &amp; Operations</span>
             <h3>Identify, Online Calculations &amp; Multi-Host HMI</h3>
             <p>
-              Purpose-built tools for commissioning new units, adapting economics online, and operating multiple controllers across distributed hosts.
+              Tools for commissioning new units, adapting economics online, and operating controllers across multiple hosts.
             </p>
             <ul class="spec-list">
               <li><strong>AuTHRity Identify (Mode 3):</strong> Engineer-only bounded multivariable step-testing with per-MV safe envelopes, test groups, and opt-in CV protection guards</li>
@@ -1044,8 +1044,8 @@
     <section id="virtual-plants">
       <div class="container">
         <div class="section-head">
-          <div class="section-kicker">Test End-to-End Out of the Box</div>
-          <h2>Three 100% original nonlinear virtual plants &amp; step-test datasets.</h2>
+          <div class="section-kicker">Included Virtual Plants</div>
+          <h2>Three built-in process simulators &amp; step-test datasets.</h2>
           <p>
             Every release bundles ready-to-open <code>.amsp</code> Model Studio projects and raw step-test CSVs so you can test identification, RGA conditioning, simulation, and live closed-loop OPC UA control immediately.
           </p>
@@ -1071,7 +1071,7 @@
             <h3>VP_HeavyOilFractionator</h3>
             <div class="vp-dims">3 MV × 2 DV × 7 CV · Ts = 60s · 160h CSV</div>
             <p>
-              Classic Shell Heavy Oil Fractionator benchmark featuring 27–28 minute composition deadtimes, strong multivariable coupling, and bottoms reflux duty minimization.
+              Prett &amp; Morari (1987) heavy oil fractionator benchmark featuring 27–28 minute composition deadtimes, strong multivariable coupling, and bottoms reflux duty minimization.
             </p>
             <ul class="spec-list">
               <li>Live <code>Eps1..Eps3</code> parametric gain-mismatch dials</li>
@@ -1100,7 +1100,7 @@
     <section id="quickstart">
       <div class="container">
         <div class="section-head">
-          <div class="section-kicker">Get Running in Minutes</div>
+          <div class="section-kicker">Quick Start</div>
           <h2>Pre-built binaries, Proxmox LXC one-liner, or build from source.</h2>
           <p>
             Try Model Studio standalone with zero servers, spin up a continuous Linux/Proxmox lab node, or compile the full Rust workspace directly.
@@ -1223,7 +1223,7 @@ cargo test --release --workspace</pre>
         {
           src: "assets/hmi-overview.png",
           title: "Web HMI — Live Controller Overview & Prediction Horizon",
-          desc: "Real-time operator view of VP_Splitter showing CV/DV/MV status, pure native DCS RCAS mode, Stage-1 steady-state targets, and normalized CV/MV horizon trajectories.",
+          desc: "Real-time operator view of VP_Splitter showing CV/DV/MV status, DCS RCAS engagement, Stage-1 steady-state targets, and normalized CV/MV horizon trajectories.",
           badge: "WEB HMI"
         },
         {
@@ -1342,7 +1342,7 @@ cargo test --release --workspace</pre>
           role: "Single-Gateway Supervisor",
           kicker: "k-amber",
           title: "controller_host",
-          desc: "Stores versioned model JSONs, validates incoming .json or SHA-256 .zip Release Bundles, auto-generates pure-RCAS OPC UA YAML maps, and supervises isolated apc_engine worker processes across single or multi-host topologies.",
+          desc: "Stores versioned model JSONs, validates incoming .json or SHA-256 .zip Release Bundles, auto-generates OPC UA YAML node maps, and supervises isolated apc_engine worker processes across single or multi-host topologies.",
           points: [
             "Desired-state persistence (runtime_state.json) with safe boot auto-resume (OFF / OPEN LOOP)",
             "Exponential backoff crash supervision + crash-loop protection",
