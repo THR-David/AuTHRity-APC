@@ -24,6 +24,8 @@ pub enum HelpTopic {
     SimControlsAndTrends,
     SimInputs,
     SimOutputs,
+    CalcsOverview,
+    CalcsExamples,
 }
 
 #[derive(Clone, Copy)]
@@ -235,6 +237,10 @@ fn workspace_siblings(topic: HelpTopic) -> &'static [(HelpTopic, &'static str)] 
             (HelpTopic::SimControlsAndTrends, "Controls & Trends"),
             (HelpTopic::SimInputs, "Inputs (MVs/DVs)"),
             (HelpTopic::SimOutputs, "Outputs (CVs)"),
+        ],
+        HelpTopic::CalcsOverview | HelpTopic::CalcsExamples => &[
+            (HelpTopic::CalcsOverview, "Overview & Targets"),
+            (HelpTopic::CalcsExamples, "Syntax & Plant Examples"),
         ],
     }
 }
@@ -895,6 +901,97 @@ fn topic_spec(topic: HelpTopic) -> TopicSpec {
                     },
                 ],
             }],
+        },
+
+        HelpTopic::CalcsOverview => TopicSpec {
+            title: "Online Calculations & User Entries",
+            subtitle: "Declarative Pre-Solve and Post-Solve rules evaluated deterministically every scan in Model Studio Simulator and apc_engine.",
+            workspace: "CALCULATIONS",
+            sections: &[
+                HelpSection {
+                    heading: "Execution Pipeline",
+                    params: &[
+                        ParamDoc {
+                            name: "User Entries (UE:<Name>)",
+                            summary: "Writable numeric inputs exposed over OPC UA (<Ctrl>:UE:<Name> when Operator-editable, or <Ctrl>:UE_ENG:<Name> when Engineer-only). Always clamped to [Min, Max] before formulas run. Edit them live in HMI Tuning or the Dynamic Simulator.",
+                            tip: Some("Use User Entries for stream prices, steam/fuel costs, operating mode switches (0/1), target ratios, or seasonal offsets."),
+                        },
+                        ParamDoc {
+                            name: "Pre-Solve Phase (Runs Before Interlocks & DMC)",
+                            summary: "Evaluated in ascending Seq order right after OPC UA reads. Can write to Calc Variables (chaining into later rules), derived CV PVs, dynamic CV/MV operator limits (always clamped safely inside engineering [LL, HH]), CV Ranks, MV LP Costs, Targets, Weights, MaxUp/MaxDn, or MV Enabled service flags.",
+                            tip: Some("Changing MV LP Costs via Pre-Solve is naturally bumpless — Stage 1 shifts the economic vertex and Stage 2 walks smoothly within MaxUp/MaxDn and Weight."),
+                        },
+                        ParamDoc {
+                            name: "Post-Solve Phase (Runs After DMC)",
+                            summary: "Evaluated in ascending Seq order after Stage 1 & Stage 2 finish. Has read access to steady-state predictions (<CV/MV>:SteadyState), CV bias, planned moves (<MV>:LastMove, <MV>:SP_Target), and SYS:ObjectiveFunction / SYS:ActiveConstraints. Writes KPI outputs to <Ctrl>:Calc:<Tag>.",
+                            tip: None,
+                        },
+                        ParamDoc {
+                            name: "Error Containment & Live HMI Hot-Edit",
+                            summary: "If a formula hits a divide-by-zero, missing tag, or NaN, that rule is safely skipped (previous safe limit/value stays intact) and the error is reported in <Ctrl>:CalcStatus. Engineers can also edit rules live in the HMI Calcs tab without restarting the controller.",
+                            tip: None,
+                        },
+                    ],
+                },
+            ],
+        },
+
+        HelpTopic::CalcsExamples => TopicSpec {
+            title: "Formula Syntax & Real-Plant Examples",
+            subtitle: "Supported operators, built-in functions, variable syntax, and copy-pasteable APC calculation patterns.",
+            workspace: "CALCULATIONS",
+            sections: &[
+                HelpSection {
+                    heading: "Operators, Functions & Tag Syntax",
+                    params: &[
+                        ParamDoc {
+                            name: "Operators & Logic",
+                            summary: "Arithmetic: +  -  *  /  %  ^ (power). Comparisons: <  <=  >  >=  ==  != (return 1.0 or 0.0). Boolean logic: &&  ||  !. Parentheses () control grouping.",
+                            tip: None,
+                        },
+                        ParamDoc {
+                            name: "Built-In Functions",
+                            summary: "if(cond, then_val, else_val), clamp(x, lo, hi), min(a, b, ...), max(a, b, ...), abs(x), sqrt(x), exp(x), ln(x), log10(x), pow(a, b), round(x), floor(x), ceil(x), sign(x), isnan(x), prev(default) (this rule's value from the previous scan).",
+                            tip: Some("prev(default) is great for first-order smoothing filters, e.g. 0.2 * raw + 0.8 * prev(raw)."),
+                        },
+                        ParamDoc {
+                            name: "Readable Variables",
+                            summary: "CVs: <CV>:PV, :LowLimit, :HighLimit, :RankHigh, :RankLow (Post-Solve adds :SteadyState, :Bias). MVs: <MV>:SP, :PV, :OP, :Mode, :LowLimit, :HighLimit, :LpCost, :Target, :Weight, :MaxUp, :MaxDn, :Enabled (Post-Solve adds :SteadyState, :LastMove, :SP_Target). DVs: <DV>:PV. User Entries: UE:<Name>. Prior Calcs: Calc:<Tag>. Permissives: Perm:<Name>. System (Post-Solve): SYS:ObjectiveFunction, SYS:ActiveConstraints, SYS:Feasible.",
+                            tip: None,
+                        },
+                    ],
+                },
+                HelpSection {
+                    heading: "Real-Plant Examples",
+                    params: &[
+                        ParamDoc {
+                            name: "1. Live Utility / Product Pricing -> MV LP Costs",
+                            summary: "Create User Entries Steam_Price (25) and Feed_Margin (80). Add Pre-Solve rules:\n• Target MV:LpCost (FC_FEED_SP)   =  -UE:Feed_Margin\n• Target MV:LpCost (FC_REBOIL_SP) =  UE:Steam_Price\n• Target MV:LpCost (PC_TOP_SP)    =  UE:Steam_Price * 0.4",
+                            tip: Some("Negative LP Cost maximizes an MV; positive minimizes it. Updating one price updates every linked MV on the next scan."),
+                        },
+                        ParamDoc {
+                            name: "2. Summer / Winter (or Max Feed / Min Steam) Switch",
+                            summary: "Create User Entry Op_Mode (0 = Summer/Max Feed, 1 = Winter/Min Steam, Min 0, Max 1). Add Pre-Solve rules:\n• Target MV:LpCost (FC_FEED_SP)   =  if(UE:Op_Mode == 1, -10, -50)\n• Target MV:LpCost (FC_REBOIL_SP) =  if(UE:Op_Mode == 1, 40, 10)\n• Target CV:HighLimit (RVP_CV)    =  if(UE:Op_Mode == 1, 90, 60)",
+                            tip: Some("Chain nested if() calls for 3+ modes: if(UE:Op_Mode == 0, -50, if(UE:Op_Mode == 1, -20, 0))."),
+                        },
+                        ParamDoc {
+                            name: "3. Dynamic Coupled Ratio Limit (Reflux-to-Feed)",
+                            summary: "Keep minimum reflux flow proportional to feed rate using a User Entry Min_RR:\n• Target MV:LowLimit (FC_REFLUX_SP) = clamp(FI_FEED_PV:PV * UE:Min_RR, 80, 160)",
+                            tip: Some("Always wrap dynamic limits with clamp() — apc_engine also enforces engineering [LL, HH] bounds automatically."),
+                        },
+                        ParamDoc {
+                            name: "4. Derived / Pressure-Compensated CV Measurement",
+                            summary: "Compute a pressure-compensated tray temperature before DMC solves:\n• Target CV:PV (PCT_TOP_CV) = TI_TOP_PV:PV - 1.85 * (PC_TOP_SP:SP - 14.0)",
+                            tip: None,
+                        },
+                        ParamDoc {
+                            name: "5. Filtered Post-Solve KPI (Specific Steam Ratio)",
+                            summary: "Publish a smoothed steam-per-ton KPI to OPC UA (<Ctrl>:Calc:Steam_Ratio):\n• Phase Post-Solve, Target Calc Variable (Steam_Ratio) =\n  0.2 * (FC_REBOIL_SP:SteadyState / max(FC_FEED_SP:SteadyState, 1.0)) + 0.8 * prev(1.5)",
+                            tip: None,
+                        },
+                    ],
+                },
+            ],
         },
     }
 }

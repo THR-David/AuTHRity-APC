@@ -68,6 +68,7 @@ pub struct SimDisplayCache {
     pub hist_cv: Vec<Vec<f64>>,
     pub horizon: Option<SimHorizonSnapshot>,
     pub last_interlocks: authrity_apc_engine::interlocks::InterlockOutcome,
+    pub last_calc_statuses: Vec<authrity_apc_engine::calcs::CalcRuleStatus>,
 }
 
 impl SimDisplayCache {
@@ -83,6 +84,7 @@ impl SimDisplayCache {
         self.hist_cv = s.hist_cv.clone();
         self.horizon = s.horizon.clone();
         self.last_interlocks = s.last_interlocks.clone();
+        self.last_calc_statuses = s.last_calc_statuses.clone();
     }
 }
 
@@ -111,6 +113,7 @@ pub struct SimTabState {
     pub pinned_cvs: Vec<bool>,
     pub mv_windup: Vec<MvWindupStatus>,
     pub permissive_vals: Vec<f64>,
+    pub user_entry_vals: Vec<f64>,
     pub pending_reset_interlocks: bool,
 
     // Deferred action flags (triggered from ribbon or pop-out window)
@@ -144,6 +147,7 @@ impl Default for SimTabState {
             pinned_cvs: Vec::new(),
             mv_windup: Vec::new(),
             permissive_vals: Vec::new(),
+            user_entry_vals: Vec::new(),
             pending_reset_interlocks: false,
             pending_solve: false,
             pending_init: false,
@@ -170,6 +174,7 @@ impl SimTabState {
         self.pinned_cvs.clear();
         self.mv_windup.clear();
         self.permissive_vals.clear();
+        self.user_entry_vals.clear();
         self.pending_reset_interlocks = false;
     }
 
@@ -190,6 +195,14 @@ impl SimTabState {
                 .permissive_tags
                 .iter()
                 .map(|p| p.initial_value)
+                .collect();
+        }
+        if self.user_entry_vals.len() != ctrl.master.user_entries.len() {
+            self.user_entry_vals = ctrl
+                .master
+                .user_entries
+                .iter()
+                .map(|ue| ue.clamp_value(ue.default_value))
                 .collect();
         }
         if self.pinned_dvs.len() != n_dv {
@@ -225,6 +238,7 @@ impl SimTabState {
         sess.noise_std = self.noise_std;
         sess.mv_windup = self.mv_windup.clone();
         sess.permissive_vals = self.permissive_vals.clone();
+        sess.user_entry_vals = self.user_entry_vals.clone();
         if self.pending_reset_interlocks {
             sess.pending_reset_interlocks = true;
             self.pending_reset_interlocks = false;
@@ -885,6 +899,68 @@ pub fn show(
                                 format!("{}: ARMED", st.name)
                             };
                             draw_badge(ui, &lbl, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 28), col);
+                        }
+                    });
+                }
+            });
+        }
+
+        // --- Optional User Entries & Online Calculations Strip (shown when configured) ---
+        if !ctrl.master.user_entries.is_empty() || !ctrl.master.calculations.is_empty() {
+            ui.add_space(10.0);
+            tokens.card_block(ui, |ui| {
+                let calcs = &state.display.last_calc_statuses;
+                let err_cnt = calcs.iter().filter(|s| s.enabled && !s.ok).count();
+                tokens.section_micro_label(
+                    ui,
+                    &format!(
+                        "User Entries ({}) & Online Calculations ({}{})",
+                        ctrl.master.user_entries.len(),
+                        ctrl.master.calculations.len(),
+                        if err_cnt > 0 {
+                            format!(", {} err", err_cnt)
+                        } else {
+                            String::new()
+                        }
+                    ),
+                    if err_cnt > 0 { tokens.danger } else { tokens.info },
+                );
+
+                if !ctrl.master.user_entries.is_empty() {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("User Entries:").small().strong().color(tokens.text_secondary));
+                        for (ui_i, ue) in ctrl.master.user_entries.iter().enumerate() {
+                            if let Some(v) = state.user_entry_vals.get_mut(ui_i) {
+                                ui.label(RichText::new(&ue.name).small().monospace().color(tokens.info));
+                                let (lo, hi) = if ue.min_value <= ue.max_value {
+                                    (ue.min_value, ue.max_value)
+                                } else {
+                                    (ue.max_value, ue.min_value)
+                                };
+                                num_f64(ui, v).width(60.0).decimals(3).range(lo..=hi).enabled(!busy).show();
+                            }
+                        }
+                    });
+                }
+
+                if !calcs.is_empty() {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for st in calcs {
+                            let (col, lbl) = if !st.enabled {
+                                (tokens.text_muted, format!("{}: OFF", st.name))
+                            } else if let Some(val) = st.value {
+                                (tokens.ok, format!("{} = {:.3}", st.target, val))
+                            } else {
+                                (tokens.danger, format!("{}: ERR", st.name))
+                            };
+                            draw_badge(
+                                ui,
+                                &lbl,
+                                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 28),
+                                col,
+                            );
                         }
                     });
                 }

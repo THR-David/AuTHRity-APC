@@ -308,6 +308,24 @@ impl ModelStudioApp {
                             tokens.toggle_button(ui, &mut self.sim_state.popout_open, pop_lbl, tokens.info);
                             tokens.toggle_button(ui, &mut self.sim_state.unlock_zoom, "Unlock Zoom", tokens.info);
                         }
+                        ActiveView::Calculations => {
+                            if tokens
+                                .icon_accent_button(ui, Icon::Play, "Test All (Dry Run)", tokens.ok)
+                                .on_hover_text("Evaluate all enabled Pre-Solve and Post-Solve calculations against nominal operating point")
+                                .clicked()
+                            {
+                                crate::ui::calcs_tab::run_dry_run(
+                                    self.project.ctrl(),
+                                    &mut self.calcs_state,
+                                );
+                            }
+                            tokens.toggle_button(
+                                ui,
+                                &mut self.calcs_state.show_token_helper,
+                                "Tag / Function Helper",
+                                tokens.info,
+                            );
+                        }
                         ActiveView::Deploy => {
                             let mut io_on = self.deploy_state.sub_tab == DeploySubTab::IoAndSystemTags;
                             if tokens

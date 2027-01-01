@@ -1,4 +1,4 @@
-# Auto-generated AuTHRity 2.0 Pure-RCAS OPC UA Node Map for VP_Splitter
+# Auto-generated AuTHRity Pure-RCAS OPC UA Node Map for VP_Splitter
 nodes:
   - nodeId: "VP_Splitter:ControlNodes"
     nodeClass: Object
@@ -159,6 +159,20 @@ nodes:
     displayName: "IdentifyConfig"
     dataType: String
     initialValue: "{}"
+
+  - nodeId: "VP_Splitter:CalcStatus"
+    nodeClass: Variable
+    browseName: "CalcStatus"
+    displayName: "CalcStatus"
+    dataType: String
+    initialValue: "[]"
+
+  - nodeId: "VP_Splitter:CalcConfig"
+    nodeClass: Variable
+    browseName: "CalcConfig"
+    displayName: "CalcConfig"
+    dataType: String
+    initialValue: "[]"
 
   - nodeId: "VP_Splitter:FeedComp"
     nodeClass: Variable

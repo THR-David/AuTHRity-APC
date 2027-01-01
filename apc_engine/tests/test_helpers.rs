@@ -119,6 +119,8 @@ pub fn create_simple_1x1_model() -> UnifiedModel {
         permissive_tags: vec![],
         interlocks: vec![],
         identify: IdentifyConfig::default(),
+        user_entries: vec![],
+        calculations: vec![],
     }
 }
 

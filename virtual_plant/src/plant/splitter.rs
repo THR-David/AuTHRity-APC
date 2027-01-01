@@ -1230,6 +1230,8 @@ impl SplitterPlant {
         push_var(&mut lines, "VP_Splitter:ResetInterlocks", sys_obj, "ResetInterlocks", "Boolean", "false");
         push_var(&mut lines, "VP_Splitter:IdentifyStatus", sys_obj, "IdentifyStatus", "String", "\"{\\\"active\\\":false}\"");
         push_var(&mut lines, "VP_Splitter:IdentifyConfig", sys_obj, "IdentifyConfig", "String", "\"{}\"");
+        push_var(&mut lines, "VP_Splitter:CalcStatus", sys_obj, "CalcStatus", "String", "\"[]\"");
+        push_var(&mut lines, "VP_Splitter:CalcConfig", sys_obj, "CalcConfig", "String", "\"[]\"");
         // Virtual plant disturbance controls
         push_var(&mut lines, "VP_Splitter:FeedComp", sys_obj, "FeedComp", "Double", &format!("{:.4}", NOM_FEED_COMP));
         push_var(&mut lines, "VP_Splitter:DisturbanceEnable", sys_obj, "DisturbanceEnable", "Boolean", "false");

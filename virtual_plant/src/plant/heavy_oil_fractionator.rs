@@ -709,6 +709,8 @@ impl HeavyOilFractionatorPlant {
         push_var(&mut lines, "VP_HeavyOilFractionator:ResetInterlocks", sys_obj, "ResetInterlocks", "Boolean", "false");
         push_var(&mut lines, "VP_HeavyOilFractionator:IdentifyStatus", sys_obj, "IdentifyStatus", "String", "\"{\\\"active\\\":false}\"");
         push_var(&mut lines, "VP_HeavyOilFractionator:IdentifyConfig", sys_obj, "IdentifyConfig", "String", "\"{}\"");
+        push_var(&mut lines, "VP_HeavyOilFractionator:CalcStatus", sys_obj, "CalcStatus", "String", "\"[]\"");
+        push_var(&mut lines, "VP_HeavyOilFractionator:CalcConfig", sys_obj, "CalcConfig", "String", "\"[]\"");
         // Live benchmark mismatch uncertainty dials (eps1, eps2, eps3 in [-1, +1]) & disturbance toggle
         push_var(&mut lines, "VP_HeavyOilFractionator:Eps1", sys_obj, "Eps1", "Double", "0.0");
         push_var(&mut lines, "VP_HeavyOilFractionator:Eps2", sys_obj, "Eps2", "Double", "0.0");

@@ -50,6 +50,8 @@ fn should_skip_historian_node(node_id: &str, value: &serde_json::Value) -> bool 
                 | "ResetInterlocks"
                 | "IdentifyStatus"
                 | "IdentifyConfig"
+                | "CalcStatus"
+                | "CalcConfig"
         ) {
             return true;
         }

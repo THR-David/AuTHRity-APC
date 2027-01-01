@@ -53,6 +53,10 @@ pub struct SystemNodes {
     pub identify_status: Option<String>,
     #[serde(default)]
     pub identify_config: Option<String>,
+    #[serde(default)]
+    pub calc_status: Option<String>,
+    #[serde(default)]
+    pub calc_config: Option<String>,
 }
 
 // --- PHASE-0 INTERLOCKS & EXTERNAL PERMISSIVE TAGS ---
@@ -104,6 +108,7 @@ impl InterlockField {
         InterlockField::Value,
     ];
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             InterlockField::Pv => "PV",
@@ -139,6 +144,7 @@ impl InterlockOperator {
         InterlockOperator::IsBadQuality,
     ];
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             InterlockOperator::Lt => "<",
@@ -160,6 +166,7 @@ pub enum ClauseCombinator {
 }
 
 impl ClauseCombinator {
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             ClauseCombinator::And => "AND",
@@ -206,6 +213,7 @@ impl InterlockScope {
         InterlockScope::Cv,
     ];
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             InterlockScope::Controller => "Controller",
@@ -247,6 +255,7 @@ impl InterlockAction {
         }
     }
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             InterlockAction::ShedToOff => "Shed to OFF",
@@ -373,6 +382,7 @@ pub enum IdentifyStrategy {
 
 impl IdentifyStrategy {
     #[allow(dead_code)]
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             IdentifyStrategy::OpenLoopBounded => "Open-Loop Bounded",
@@ -391,6 +401,7 @@ pub enum IdentifyCvGuardAction {
 }
 
 impl IdentifyCvGuardAction {
+    #[allow(dead_code)]
     #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
@@ -611,6 +622,284 @@ impl IdentifyConfig {
     }
 }
 
+// --- ONLINE PRE/POST-SOLVE CALCULATIONS & USER ENTRIES ---
+
+fn default_ue_min() -> f64 {
+    -1e9
+}
+
+fn default_ue_max() -> f64 {
+    1e9
+}
+
+/// Operator/Engineer-writable numeric parameter exposed over OPC UA (`<Ctrl>:UE:<Name>` or
+/// `<Ctrl>:UE_ENG:<Name>` when engineer-only) and readable inside Pre/Post-Solve calculations
+/// as `UE:<Name>`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UserEntryConfig {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub units: String,
+    #[serde(default)]
+    pub default_value: f64,
+    #[serde(default = "default_ue_min")]
+    pub min_value: f64,
+    #[serde(default = "default_ue_max")]
+    pub max_value: f64,
+    /// When true, Operators (and Engineers/Admins) can write this entry (`<Ctrl>:UE:<Name>`).
+    /// When false, only Engineers/Admins can write it (`<Ctrl>:UE_ENG:<Name>`).
+    #[serde(default = "default_true")]
+    pub operator_editable: bool,
+}
+
+impl Default for UserEntryConfig {
+    fn default() -> Self {
+        Self {
+            name: "New_Entry".to_string(),
+            description: String::new(),
+            units: String::new(),
+            default_value: 0.0,
+            min_value: -1000.0,
+            max_value: 1000.0,
+            operator_editable: true,
+        }
+    }
+}
+
+impl UserEntryConfig {
+    pub fn clean_name(&self) -> String {
+        let s: String = self
+            .name
+            .trim()
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .collect();
+        if s.is_empty() {
+            "Entry".to_string()
+        } else {
+            s
+        }
+    }
+
+    pub fn opc_node_id(&self, ctrl_name: &str) -> String {
+        let prefix = if self.operator_editable { "UE" } else { "UE_ENG" };
+        format!("{}:{}:{}", ctrl_name, prefix, self.clean_name())
+    }
+
+    pub fn clamp_value(&self, v: f64) -> f64 {
+        let (lo, hi) = if self.min_value <= self.max_value {
+            (self.min_value, self.max_value)
+        } else {
+            (self.max_value, self.min_value)
+        };
+        if v.is_finite() {
+            v.clamp(lo, hi)
+        } else {
+            self.default_value.clamp(lo, hi)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CalcPhase {
+    #[default]
+    PreSolve,
+    PostSolve,
+}
+
+impl CalcPhase {
+    #[allow(dead_code)]
+    pub const ALL: &'static [CalcPhase] = &[CalcPhase::PreSolve, CalcPhase::PostSolve];
+
+    #[allow(dead_code)]
+    #[allow(dead_code)]
+    pub fn label(self) -> &'static str {
+        match self {
+            CalcPhase::PreSolve => "Pre-Solve",
+            CalcPhase::PostSolve => "Post-Solve",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CalcTargetKind {
+    /// Intermediate or KPI output (`Calc:<target_tag>`, published as `<Ctrl>:Calc:<target_tag>`).
+    #[default]
+    Scratch,
+    /// Online derived CV measurement (`<CV>:PV`) computed before DMC solves.
+    CvPv,
+    /// Dynamic CV lower operational limit (clamped inside `[LL, HH]`).
+    CvLowLimit,
+    /// Dynamic CV upper operational limit (clamped inside `[LL, HH]`).
+    CvHighLimit,
+    /// Dynamic CV high constraint rank (`1..=9999`).
+    CvRankHigh,
+    /// Dynamic CV low constraint rank (`1..=9999`).
+    CvRankLow,
+    /// Dynamic MV lower operational limit (clamped inside `[LL, HH]`).
+    MvLowLimit,
+    /// Dynamic MV upper operational limit (clamped inside `[LL, HH]`).
+    MvHighLimit,
+    /// Dynamic MV linear LP cost.
+    MvLpCost,
+    /// Dynamic MV target (Ideal Resting Value).
+    MvTarget,
+    /// Dynamic MV move suppression weight (`R`).
+    MvWeight,
+    /// Dynamic MV max upward move per scan.
+    MvMaxUp,
+    /// Dynamic MV max downward move per scan.
+    MvMaxDn,
+    /// Dynamic MV commissioning enable flag (`result > 0.5`).
+    MvEnabled,
+}
+
+impl CalcTargetKind {
+    #[allow(dead_code)]
+    pub const PRE_SOLVE_KINDS: &'static [CalcTargetKind] = &[
+        CalcTargetKind::Scratch,
+        CalcTargetKind::CvPv,
+        CalcTargetKind::CvLowLimit,
+        CalcTargetKind::CvHighLimit,
+        CalcTargetKind::CvRankHigh,
+        CalcTargetKind::CvRankLow,
+        CalcTargetKind::MvLowLimit,
+        CalcTargetKind::MvHighLimit,
+        CalcTargetKind::MvLpCost,
+        CalcTargetKind::MvTarget,
+        CalcTargetKind::MvWeight,
+        CalcTargetKind::MvMaxUp,
+        CalcTargetKind::MvMaxDn,
+        CalcTargetKind::MvEnabled,
+    ];
+
+    #[allow(dead_code)]
+    pub const POST_SOLVE_KINDS: &'static [CalcTargetKind] = &[CalcTargetKind::Scratch];
+
+    #[allow(dead_code)]
+    pub fn for_phase(phase: CalcPhase) -> &'static [CalcTargetKind] {
+        match phase {
+            CalcPhase::PreSolve => Self::PRE_SOLVE_KINDS,
+            CalcPhase::PostSolve => Self::POST_SOLVE_KINDS,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn label(self) -> &'static str {
+        match self {
+            CalcTargetKind::Scratch => "Calc Variable",
+            CalcTargetKind::CvPv => "CV:PV (Derived)",
+            CalcTargetKind::CvLowLimit => "CV:LowLimit",
+            CalcTargetKind::CvHighLimit => "CV:HighLimit",
+            CalcTargetKind::CvRankHigh => "CV:RankHigh",
+            CalcTargetKind::CvRankLow => "CV:RankLow",
+            CalcTargetKind::MvLowLimit => "MV:LowLimit",
+            CalcTargetKind::MvHighLimit => "MV:HighLimit",
+            CalcTargetKind::MvLpCost => "MV:LpCost",
+            CalcTargetKind::MvTarget => "MV:Target",
+            CalcTargetKind::MvWeight => "MV:Weight",
+            CalcTargetKind::MvMaxUp => "MV:MaxUp",
+            CalcTargetKind::MvMaxDn => "MV:MaxDn",
+            CalcTargetKind::MvEnabled => "MV:Enabled",
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_cv_target(self) -> bool {
+        matches!(
+            self,
+            CalcTargetKind::CvPv
+                | CalcTargetKind::CvLowLimit
+                | CalcTargetKind::CvHighLimit
+                | CalcTargetKind::CvRankHigh
+                | CalcTargetKind::CvRankLow
+        )
+    }
+
+    #[allow(dead_code)]
+    pub fn is_mv_target(self) -> bool {
+        matches!(
+            self,
+            CalcTargetKind::MvLowLimit
+                | CalcTargetKind::MvHighLimit
+                | CalcTargetKind::MvLpCost
+                | CalcTargetKind::MvTarget
+                | CalcTargetKind::MvWeight
+                | CalcTargetKind::MvMaxUp
+                | CalcTargetKind::MvMaxDn
+                | CalcTargetKind::MvEnabled
+        )
+    }
+}
+
+fn default_calc_seq() -> u32 {
+    10
+}
+
+/// Ordered declarative Pre-Solve or Post-Solve online calculation rule.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CalcRule {
+    #[serde(default = "default_calc_seq")]
+    pub seq: u32,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub phase: CalcPhase,
+    #[serde(default)]
+    pub target_kind: CalcTargetKind,
+    #[serde(default)]
+    pub target_tag: String,
+    #[serde(default)]
+    pub expression: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+impl Default for CalcRule {
+    fn default() -> Self {
+        Self {
+            seq: 10,
+            enabled: true,
+            name: "New_Calc".to_string(),
+            phase: CalcPhase::PreSolve,
+            target_kind: CalcTargetKind::Scratch,
+            target_tag: "Calc_1".to_string(),
+            expression: "0.0".to_string(),
+            description: String::new(),
+        }
+    }
+}
+
+impl CalcRule {
+    pub fn clean_target_tag(&self) -> String {
+        self.target_tag.trim().to_string()
+    }
+
+    pub fn target_display(&self) -> String {
+        let t = self.clean_target_tag();
+        match self.target_kind {
+            CalcTargetKind::Scratch => format!("Calc:{}", t),
+            CalcTargetKind::CvPv => format!("{}:PV", t),
+            CalcTargetKind::CvLowLimit => format!("{}:LowLimit", t),
+            CalcTargetKind::CvHighLimit => format!("{}:HighLimit", t),
+            CalcTargetKind::CvRankHigh => format!("{}:RankHigh", t),
+            CalcTargetKind::CvRankLow => format!("{}:RankLow", t),
+            CalcTargetKind::MvLowLimit => format!("{}:LowLimit", t),
+            CalcTargetKind::MvHighLimit => format!("{}:HighLimit", t),
+            CalcTargetKind::MvLpCost => format!("{}:LpCost", t),
+            CalcTargetKind::MvTarget => format!("{}:Target", t),
+            CalcTargetKind::MvWeight => format!("{}:Weight", t),
+            CalcTargetKind::MvMaxUp => format!("{}:MaxUp", t),
+            CalcTargetKind::MvMaxDn => format!("{}:MaxDn", t),
+            CalcTargetKind::MvEnabled => format!("{}:Enabled", t),
+        }
+    }
+}
+
 // --- ROOT STRUCTURE ---
 #[derive(Debug, Deserialize, Clone)]
 pub struct UnifiedModel {
@@ -626,6 +915,10 @@ pub struct UnifiedModel {
     pub interlocks: Vec<InterlockRule>,
     #[serde(default)]
     pub identify: IdentifyConfig,
+    #[serde(default)]
+    pub user_entries: Vec<UserEntryConfig>,
+    #[serde(default)]
+    pub calculations: Vec<CalcRule>,
 }
 
 impl UnifiedModel {
@@ -887,6 +1180,7 @@ impl DisturbanceModel {
     ];
 
     #[allow(dead_code)]
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             DisturbanceModel::OutputStep => "Output Step",
@@ -1066,6 +1360,7 @@ impl MvWindupStatus {
         MvWindupStatus::Both,
     ];
 
+    #[allow(dead_code)]
     #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {

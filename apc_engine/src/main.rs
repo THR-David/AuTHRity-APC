@@ -1,3 +1,4 @@
+mod calcs;
 mod config;
 mod dmc;
 mod identify;
@@ -225,6 +226,11 @@ async fn save_configuration(
             updated_model.identify = parsed;
         }
     }
+    if let Ok(raw_calcs) = opc_interface::read_string(session, &NodeId::new(ns, format!("{}:CalcConfig", _sys_node_base))).await {
+        if let Ok(parsed) = serde_json::from_str::<Vec<config::CalcRule>>(&raw_calcs) {
+            updated_model.calculations = parsed;
+        }
+    }
     
     // Update CV parameters from OPC UA
     for cv in &mut updated_model.variables.cvs {
@@ -437,7 +443,9 @@ async fn save_configuration(
         },
         "permissive_tags": updated_model.permissive_tags,
         "interlocks": updated_model.interlocks,
-        "identify": updated_model.identify
+        "identify": updated_model.identify,
+        "user_entries": updated_model.user_entries,
+        "calculations": updated_model.calculations
     });
     
     // Write to file
@@ -687,6 +695,27 @@ async fn main() -> Result<()> {
         let node_reset_interlocks = resolve_sys(sys_cfg.and_then(|s| s.reset_interlocks.as_ref()), "ResetInterlocks");
         let node_identify_status = resolve_sys(sys_cfg.and_then(|s| s.identify_status.as_ref()), "IdentifyStatus");
         let node_identify_config = resolve_sys(sys_cfg.and_then(|s| s.identify_config.as_ref()), "IdentifyConfig");
+        let node_calc_status = resolve_sys(sys_cfg.and_then(|s| s.calc_status.as_ref()), "CalcStatus");
+        let node_calc_config = resolve_sys(sys_cfg.and_then(|s| s.calc_config.as_ref()), "CalcConfig");
+
+        let user_entry_nodes: Vec<NodeId> = model
+            .user_entries
+            .iter()
+            .map(|ue| NodeId::new(ns, ue.opc_node_id(&sys_node_base)))
+            .collect();
+        let mut calc_scratch_nodes: std::collections::HashMap<String, NodeId> =
+            std::collections::HashMap::new();
+        for rule in &model.calculations {
+            if rule.target_kind == config::CalcTargetKind::Scratch {
+                let tag = rule.clean_target_tag();
+                if !tag.is_empty() {
+                    calc_scratch_nodes
+                        .entry(tag.clone())
+                        .or_insert_with(|| NodeId::new(ns, format!("{}:Calc:{}", sys_node_base, tag)));
+                }
+            }
+        }
+        let mut calc_engine = calcs::CalcEngine::new(model.calculations.clone());
 
         let permissive_nodes: Vec<NodeId> = model
             .permissive_tags
@@ -958,6 +987,50 @@ async fn main() -> Result<()> {
             &identify_engine.status_snapshot().to_json(),
         )
         .await;
+
+        // Publish or adopt live Online Calculations config JSON
+        let default_calc_json =
+            serde_json::to_string(&model.calculations).unwrap_or_else(|_| "[]".to_string());
+        let mut last_calc_cfg_json =
+            match opc_interface::read_string(&session, &node_calc_config).await {
+                Ok(existing) if existing.trim().len() > 2 => {
+                    if let Ok(parsed) = serde_json::from_str::<Vec<config::CalcRule>>(&existing) {
+                        calc_engine = calcs::CalcEngine::new(parsed.clone());
+                        calc_scratch_nodes.clear();
+                        for rule in &parsed {
+                            if rule.target_kind == config::CalcTargetKind::Scratch {
+                                let tag = rule.clean_target_tag();
+                                if !tag.is_empty() {
+                                    calc_scratch_nodes.entry(tag.clone()).or_insert_with(|| {
+                                        NodeId::new(ns, format!("{}:Calc:{}", sys_node_base, tag))
+                                    });
+                                }
+                            }
+                        }
+                        existing
+                    } else {
+                        let _ = opc_interface::write_string(
+                            &session,
+                            &node_calc_config,
+                            &default_calc_json,
+                        )
+                        .await;
+                        default_calc_json
+                    }
+                }
+                _ => {
+                    let _ = opc_interface::write_string(
+                        &session,
+                        &node_calc_config,
+                        &default_calc_json,
+                    )
+                    .await;
+                    default_calc_json
+                }
+            };
+        if calc_engine.is_empty() {
+            let _ = opc_interface::write_string(&session, &node_calc_status, "[]").await;
+        }
         
         match opc_interface::write_string(&session, &node_config_status, "Running").await {
             Ok(_) => println!("✅ Successfully wrote ConfigurationStatus"),
@@ -1058,7 +1131,7 @@ async fn main() -> Result<()> {
             let mv_modes_res = opc_interface::read_bulk(&session, &mv_mode_nodes).await;
             
             // Read MV targets (falls back to JSON target if node is absent)
-            let mv_target_values: Vec<f64> = opc_interface::read_bulk(&session, &mv_target_nodes)
+            let mut mv_target_values: Vec<f64> = opc_interface::read_bulk(&session, &mv_target_nodes)
                 .await
                 .unwrap_or_else(|_| {
                     model.variables.mvs.iter().map(|m| m.target.unwrap_or(0.0)).collect()
@@ -1104,11 +1177,11 @@ async fn main() -> Result<()> {
             // Tuning Parameters (MV) - Read dynamically for live tuning
             let mv_weight_res = opc_interface::read_bulk(&session, &mv_weight_nodes).await;
             // Optional live CV tuning parameters (fallback cleanly to model JSON baseline)
-            let live_cv_rk_hi: Vec<u32> = opc_interface::read_bulk(&session, &cv_rank_hi_nodes)
+            let mut live_cv_rk_hi: Vec<u32> = opc_interface::read_bulk(&session, &cv_rank_hi_nodes)
                 .await
                 .map(|v| v.into_iter().map(|x| if x.is_finite() { (x.round() as i64).clamp(1, 9999) as u32 } else { 1 }).collect())
                 .unwrap_or_else(|_| model.variables.cvs.iter().map(|c| c.effective_rank_high()).collect());
-            let live_cv_rk_lo: Vec<u32> = opc_interface::read_bulk(&session, &cv_rank_lo_nodes)
+            let mut live_cv_rk_lo: Vec<u32> = opc_interface::read_bulk(&session, &cv_rank_lo_nodes)
                 .await
                 .map(|v| v.into_iter().map(|x| if x.is_finite() { (x.round() as i64).clamp(1, 9999) as u32 } else { 1 }).collect())
                 .unwrap_or_else(|_| model.variables.cvs.iter().map(|c| c.effective_rank_low()).collect());
@@ -1138,13 +1211,13 @@ async fn main() -> Result<()> {
             );
 
             // Live MV tuning parameters (fallback to model JSON baseline if node omitted)
-            let live_mv_lp_cost: Vec<f64> = opc_interface::read_bulk(&session, &mv_lp_cost_nodes)
+            let mut live_mv_lp_cost: Vec<f64> = opc_interface::read_bulk(&session, &mv_lp_cost_nodes)
                 .await
                 .unwrap_or_else(|_| model.variables.mvs.iter().map(|m| m.lp_cost).collect());
-            let live_mv_max_up: Vec<f64> = opc_interface::read_bulk(&session, &mv_max_up_nodes)
+            let mut live_mv_max_up: Vec<f64> = opc_interface::read_bulk(&session, &mv_max_up_nodes)
                 .await
                 .unwrap_or_else(|_| model.variables.mvs.iter().map(|m| m.effective_max_move_up()).collect());
-            let live_mv_max_dn: Vec<f64> = opc_interface::read_bulk(&session, &mv_max_dn_nodes)
+            let mut live_mv_max_dn: Vec<f64> = opc_interface::read_bulk(&session, &mv_max_dn_nodes)
                 .await
                 .unwrap_or_else(|_| model.variables.mvs.iter().map(|m| m.effective_max_move_down()).collect());
             let live_mv_max_ss: Vec<f64> = opc_interface::read_bulk(&session, &mv_max_ss_nodes)
@@ -1168,9 +1241,23 @@ async fn main() -> Result<()> {
             let mv_pvs_opt = opc_interface::read_bulk(&session, &mv_pv_nodes).await.ok();
             let mv_ops_opt = opc_interface::read_bulk(&session, &mv_op_nodes).await.ok();
             // APC-side MV commissioning Enable/Disable toggles (default true if node absent)
-            let mv_enabled_flags = opc_interface::read_bool_bulk(&session, &mv_enabled_nodes, true).await;
-            // External Permissive tags & Latched Interlock Reset trigger (Phase-0 gate)
+            let mut mv_enabled_flags = opc_interface::read_bool_bulk(&session, &mv_enabled_nodes, true).await;
+            // External Permissive tags, User Entries & Latched Interlock Reset trigger
             let permissive_vals = opc_interface::read_bulk_optional(&session, &permissive_nodes).await;
+            let raw_user_entries = opc_interface::read_bulk_optional(&session, &user_entry_nodes).await;
+            let user_entry_vals: Vec<f64> = model
+                .user_entries
+                .iter()
+                .enumerate()
+                .map(|(i, ue)| {
+                    let raw = raw_user_entries
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .unwrap_or(ue.default_value);
+                    ue.clamp_value(raw)
+                })
+                .collect();
             let reset_interlocks_req = opc_interface::read_bool_bulk(
                 &session,
                 &[node_reset_interlocks.clone()],
@@ -1239,8 +1326,192 @@ async fn main() -> Result<()> {
             }
 
             match (pvs_res, mvs_res, mv_modes_res, dvs_res, high_res, low_res, hh_res, ll_res, cv_high_res, cv_low_res, cv_hh_res, cv_ll_res, mv_weight_res, dv_high_res, dv_low_res, mode_res) {
-                (Ok(pvs), Ok(current_mvs), Ok(mv_modes), Ok(current_dvs), Ok(lim_h), Ok(lim_l), Ok(lim_hh), Ok(lim_ll), Ok(cv_lim_h), Ok(cv_lim_l), Ok(cv_lim_hh), Ok(cv_lim_ll), Ok(mv_weights), Ok(dv_lim_h), Ok(dv_lim_l), Ok(mode_vec)) => {
+                (Ok(mut pvs), Ok(current_mvs), Ok(mv_modes), Ok(current_dvs), Ok(mut lim_h), Ok(mut lim_l), Ok(lim_hh), Ok(lim_ll), Ok(mut cv_lim_h), Ok(mut cv_lim_l), Ok(cv_lim_hh), Ok(cv_lim_ll), Ok(mut mv_weights), Ok(dv_lim_h), Ok(dv_lim_l), Ok(mode_vec)) => {
                     consecutive_missed_cycles = 0;
+
+                    // Hot-read live Online Calculations config JSON if updated by Engineer/Admin in HMI
+                    if let Ok(raw_calc_cfg) = opc_interface::read_string(&session, &node_calc_config).await {
+                        if !raw_calc_cfg.trim().is_empty() && raw_calc_cfg != last_calc_cfg_json {
+                            if let Ok(parsed) = serde_json::from_str::<Vec<config::CalcRule>>(&raw_calc_cfg) {
+                                let n_rules = parsed.len();
+                                calc_engine = calcs::CalcEngine::new(parsed.clone());
+                                calc_scratch_nodes.clear();
+                                for rule in &parsed {
+                                    if rule.target_kind == config::CalcTargetKind::Scratch {
+                                        let tag = rule.clean_target_tag();
+                                        if !tag.is_empty() {
+                                            calc_scratch_nodes.entry(tag.clone()).or_insert_with(|| {
+                                                NodeId::new(ns, format!("{}:Calc:{}", sys_node_base, tag))
+                                            });
+                                        }
+                                    }
+                                }
+                                last_calc_cfg_json = raw_calc_cfg;
+                                if calc_engine.is_empty() {
+                                    let _ = opc_interface::write_string(&session, &node_calc_status, "[]").await;
+                                }
+                                println!("[{}] Updated live Calculations configuration ({} rules)", engine_id, n_rules);
+                            }
+                        }
+                    }
+
+                    // -1. PRE-SOLVE ONLINE CALCULATIONS (Derived CV PVs, Dynamic Limits, Economics & Scratch)
+                    let mut calc_ctx = calcs::CalcContext::default();
+                    if !calc_engine.is_empty() {
+                        for (i, cv) in model.variables.cvs.iter().enumerate() {
+                            if let Some(&v) = pvs.get(i) { calc_ctx.insert_tag_field(&cv.name, "PV", v); }
+                            if let Some(&v) = cv_lim_l.get(i) { calc_ctx.insert_tag_field(&cv.name, "LowLimit", v); }
+                            if let Some(&v) = cv_lim_h.get(i) { calc_ctx.insert_tag_field(&cv.name, "HighLimit", v); }
+                            if let Some(&v) = live_cv_rk_hi.get(i) { calc_ctx.insert_tag_field(&cv.name, "RankHigh", v as f64); }
+                            if let Some(&v) = live_cv_rk_lo.get(i) { calc_ctx.insert_tag_field(&cv.name, "RankLow", v as f64); }
+                        }
+                        for (i, mv) in model.variables.mvs.iter().enumerate() {
+                            if let Some(&v) = current_mvs.get(i) { calc_ctx.insert_tag_field(&mv.name, "SP", v); }
+                            if let Some(v) = mv_pvs_opt.as_ref().and_then(|arr| arr.get(i).copied()) {
+                                calc_ctx.insert_tag_field(&mv.name, "PV", v);
+                            }
+                            if let Some(v) = mv_ops_opt.as_ref().and_then(|arr| arr.get(i).copied()) {
+                                calc_ctx.insert_tag_field(&mv.name, "OP", v);
+                            }
+                            if let Some(&v) = mv_modes.get(i) { calc_ctx.insert_tag_field(&mv.name, "Mode", v); }
+                            if let Some(&v) = lim_l.get(i) { calc_ctx.insert_tag_field(&mv.name, "LowLimit", v); }
+                            if let Some(&v) = lim_h.get(i) { calc_ctx.insert_tag_field(&mv.name, "HighLimit", v); }
+                            if let Some(&v) = live_mv_lp_cost.get(i) { calc_ctx.insert_tag_field(&mv.name, "LpCost", v); }
+                            if let Some(&v) = mv_target_values.get(i) { calc_ctx.insert_tag_field(&mv.name, "Target", v); }
+                            if let Some(&v) = mv_weights.get(i) { calc_ctx.insert_tag_field(&mv.name, "Weight", v); }
+                            if let Some(&v) = live_mv_max_up.get(i) { calc_ctx.insert_tag_field(&mv.name, "MaxUp", v); }
+                            if let Some(&v) = live_mv_max_dn.get(i) { calc_ctx.insert_tag_field(&mv.name, "MaxDn", v); }
+                            calc_ctx.insert_tag_field(&mv.name, "Enabled", if mv_enabled_flags.get(i).copied().unwrap_or(true) { 1.0 } else { 0.0 });
+                        }
+                        for (i, dv) in model.variables.dvs.iter().enumerate() {
+                            if let Some(&v) = current_dvs.get(i) { calc_ctx.insert_tag_field(&dv.name, "PV", v); }
+                        }
+                        for (i, perm) in model.permissive_tags.iter().enumerate() {
+                            if let Some(v) = permissive_vals.get(i).copied().flatten() {
+                                calc_ctx.insert(format!("Perm:{}", perm.name), v);
+                                calc_ctx.insert_tag_field(&perm.name, "Value", v);
+                            }
+                        }
+                        for (i, ue) in model.user_entries.iter().enumerate() {
+                            if let Some(&v) = user_entry_vals.get(i) {
+                                calc_ctx.insert(format!("UE:{}", ue.clean_name()), v);
+                                calc_ctx.insert(format!("UE:{}", ue.name.trim()), v);
+                            }
+                        }
+
+                        let pre_out = calc_engine.evaluate_phase(config::CalcPhase::PreSolve, &mut calc_ctx);
+                        let mut cv_tuning_dirty = false;
+                        let mut mv_tuning_dirty = false;
+                        for asgn in pre_out.assignments {
+                            match asgn.target_kind {
+                                config::CalcTargetKind::Scratch => {
+                                    if let Some(node) = calc_scratch_nodes.get(&asgn.target_tag) {
+                                        let _ = opc_interface::write_single(&session, node, asgn.value).await;
+                                    }
+                                }
+                                config::CalcTargetKind::CvPv => {
+                                    if let Some(i) = model.variables.cvs.iter().position(|c| c.name == asgn.target_tag) {
+                                        pvs[i] = asgn.value;
+                                        let _ = opc_interface::write_single(&session, &pv_nodes[i], asgn.value).await;
+                                    }
+                                }
+                                config::CalcTargetKind::CvLowLimit => {
+                                    if let Some(i) = model.variables.cvs.iter().position(|c| c.name == asgn.target_tag) {
+                                        let clamped = asgn.value.clamp(cv_lim_ll[i], cv_lim_hh[i]).min(cv_lim_h[i]);
+                                        cv_lim_l[i] = clamped;
+                                        let _ = opc_interface::write_single(&session, &cv_low_nodes[i], clamped).await;
+                                    }
+                                }
+                                config::CalcTargetKind::CvHighLimit => {
+                                    if let Some(i) = model.variables.cvs.iter().position(|c| c.name == asgn.target_tag) {
+                                        let clamped = asgn.value.clamp(cv_lim_ll[i], cv_lim_hh[i]).max(cv_lim_l[i]);
+                                        cv_lim_h[i] = clamped;
+                                        let _ = opc_interface::write_single(&session, &cv_high_nodes[i], clamped).await;
+                                    }
+                                }
+                                config::CalcTargetKind::CvRankHigh => {
+                                    if let Some(i) = model.variables.cvs.iter().position(|c| c.name == asgn.target_tag) {
+                                        live_cv_rk_hi[i] = (asgn.value.round() as i64).clamp(1, 9999) as u32;
+                                        cv_tuning_dirty = true;
+                                    }
+                                }
+                                config::CalcTargetKind::CvRankLow => {
+                                    if let Some(i) = model.variables.cvs.iter().position(|c| c.name == asgn.target_tag) {
+                                        live_cv_rk_lo[i] = (asgn.value.round() as i64).clamp(1, 9999) as u32;
+                                        cv_tuning_dirty = true;
+                                    }
+                                }
+                                config::CalcTargetKind::MvLowLimit => {
+                                    if let Some(i) = model.variables.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                                        let clamped = asgn.value.clamp(lim_ll[i], lim_hh[i]).min(lim_h[i]);
+                                        lim_l[i] = clamped;
+                                        let _ = opc_interface::write_single(&session, &mv_low_nodes[i], clamped).await;
+                                    }
+                                }
+                                config::CalcTargetKind::MvHighLimit => {
+                                    if let Some(i) = model.variables.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                                        let clamped = asgn.value.clamp(lim_ll[i], lim_hh[i]).max(lim_l[i]);
+                                        lim_h[i] = clamped;
+                                        let _ = opc_interface::write_single(&session, &mv_high_nodes[i], clamped).await;
+                                    }
+                                }
+                                config::CalcTargetKind::MvLpCost => {
+                                    if let Some(i) = model.variables.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                                        live_mv_lp_cost[i] = asgn.value;
+                                        mv_tuning_dirty = true;
+                                    }
+                                }
+                                config::CalcTargetKind::MvTarget => {
+                                    if let Some(i) = model.variables.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                                        mv_target_values[i] = asgn.value.clamp(lim_l[i], lim_h[i]);
+                                    }
+                                }
+                                config::CalcTargetKind::MvWeight => {
+                                    if let Some(i) = model.variables.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                                        mv_weights[i] = asgn.value.max(0.0);
+                                    }
+                                }
+                                config::CalcTargetKind::MvMaxUp => {
+                                    if let Some(i) = model.variables.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                                        live_mv_max_up[i] = asgn.value.abs();
+                                        mv_tuning_dirty = true;
+                                    }
+                                }
+                                config::CalcTargetKind::MvMaxDn => {
+                                    if let Some(i) = model.variables.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                                        live_mv_max_dn[i] = asgn.value.abs();
+                                        mv_tuning_dirty = true;
+                                    }
+                                }
+                                config::CalcTargetKind::MvEnabled => {
+                                    if let Some(i) = model.variables.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                                        mv_enabled_flags[i] = asgn.value > 0.5;
+                                    }
+                                }
+                            }
+                        }
+                        if cv_tuning_dirty {
+                            controller.set_live_cv_tuning(
+                                &live_cv_rk_hi,
+                                &live_cv_rk_lo,
+                                &live_cv_ece_hi,
+                                &live_cv_ece_lo,
+                                &live_cv_dyn_hi,
+                                &live_cv_dyn_lo,
+                                &live_cv_kf,
+                            );
+                        }
+                        if mv_tuning_dirty {
+                            controller.set_live_mv_tuning(
+                                &live_mv_lp_cost,
+                                &live_mv_max_up,
+                                &live_mv_max_dn,
+                                &live_mv_max_ss,
+                                &live_mv_min_move,
+                            );
+                        }
+                        let _ = opc_interface::write_string(&session, &node_calc_status, &calc_engine.statuses_json()).await;
+                    }
                     
                     // 0. PHASE-0 OPERATIONAL INTERLOCKS & PERMISSIVES
                     // Evaluated every scan (even in Mode 0) so HMI always shows live armed/tripped status.
@@ -2026,6 +2297,39 @@ async fn main() -> Result<()> {
                         let _ = opc_interface::write_bool(&session, &node_feasible, true).await;
                         let _ = opc_interface::write_int32(&session, &node_active_constraints, active_constraints).await;
                         let _ = opc_interface::write_string(&session, &node_last_run_time, &chrono::Utc::now().to_rfc3339()).await;
+
+                        // POST-SOLVE ONLINE CALCULATIONS (KPIs & Auxiliary Outputs)
+                        if !calc_engine.is_empty() {
+                            for (j, cv) in model.variables.cvs.iter().enumerate() {
+                                if let Some(&v) = dmc_result.cv_ss_targets.get(j) {
+                                    calc_ctx.insert_tag_field(&cv.name, "SteadyState", v);
+                                }
+                                if let Some(&v) = dmc_result.cv_bias.get(j) {
+                                    calc_ctx.insert_tag_field(&cv.name, "Bias", v);
+                                }
+                            }
+                            for (i, mv) in model.variables.mvs.iter().enumerate() {
+                                if let Some(&v) = dmc_result.mv_ss_targets.get(i) {
+                                    calc_ctx.insert_tag_field(&mv.name, "SteadyState", v);
+                                }
+                                if let Some(&d) = delta_mvs.get(i) {
+                                    calc_ctx.insert_tag_field(&mv.name, "LastMove", d);
+                                    calc_ctx.insert_tag_field(&mv.name, "SP_Target", current_mvs[i] + d);
+                                }
+                            }
+                            calc_ctx.insert("SYS:ObjectiveFunction", dmc_result.objective_value);
+                            calc_ctx.insert("SYS:ActiveConstraints", active_constraints as f64);
+                            calc_ctx.insert("SYS:Feasible", 1.0);
+                            let post_out = calc_engine.evaluate_phase(config::CalcPhase::PostSolve, &mut calc_ctx);
+                            for asgn in post_out.assignments {
+                                if asgn.target_kind == config::CalcTargetKind::Scratch {
+                                    if let Some(node) = calc_scratch_nodes.get(&asgn.target_tag) {
+                                        let _ = opc_interface::write_single(&session, node, asgn.value).await;
+                                    }
+                                }
+                            }
+                            let _ = opc_interface::write_string(&session, &node_calc_status, &calc_engine.statuses_json()).await;
+                        }
                         if watchdog_shed_reason.is_none() {
                             if let Some(reason) = &interlock_ctrl_reason {
                                 let _ = opc_interface::write_string(&session, &node_ctrl_status, "Shed").await;

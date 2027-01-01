@@ -326,6 +326,78 @@ pub fn generate_opcua_yaml_from_model_json(doc: &Value) -> Result<(String, Strin
         Some("Live Engineer-only JSON configuration for AuTHRity Identify mode"),
         None,
     );
+    let calc_cfg_initial = doc
+        .get("calculations")
+        .and_then(|v| serde_json::to_string(v).ok())
+        .unwrap_or_else(|| "[]".to_string());
+    push_var(
+        &mut out,
+        &sys_node("calc_status", "CalcStatus"),
+        "String",
+        "\"[]\"",
+        Some("Live JSON evaluation status of Pre/Post-Solve online calculations"),
+        None,
+    );
+    push_var(
+        &mut out,
+        &sys_node("calc_config", "CalcConfig"),
+        "String",
+        &yaml_quote(&calc_cfg_initial),
+        Some("Live Engineer-only JSON configuration for Pre/Post-Solve online calculations"),
+        None,
+    );
+
+    // --- USER ENTRIES (Operator / Engineer Writable Numeric Inputs) ---
+    if let Some(ues) = doc.get("user_entries").and_then(|v| v.as_array()) {
+        for ue in ues {
+            let raw_name = str_field(ue, "name").unwrap_or("Entry");
+            let clean_ue: String = raw_name
+                .chars()
+                .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                .collect();
+            let op_edit = ue
+                .get("operator_editable")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let prefix = if op_edit { "UE" } else { "UE_ENG" };
+            let def_val = f64_field(ue, "default_value", 0.0);
+            let desc = str_field(ue, "description").unwrap_or("User Entry parameter");
+            let units = str_field(ue, "units");
+            push_var(
+                &mut out,
+                &format!("{}:{}:{}", ctrl_name, prefix, clean_ue),
+                "Double",
+                &format!("{}", def_val),
+                Some(desc),
+                units,
+            );
+        }
+    }
+
+    // --- CALC SCRATCH / KPI OUTPUTS ---
+    if let Some(calcs) = doc.get("calculations").and_then(|v| v.as_array()) {
+        let mut emitted = std::collections::BTreeSet::new();
+        for c in calcs {
+            let kind = str_field(c, "target_kind").unwrap_or("");
+            if kind == "Scratch" {
+                if let Some(tag) = str_field(c, "target_tag") {
+                    if emitted.insert(tag.to_string()) {
+                        let desc = str_field(c, "description")
+                            .or_else(|| str_field(c, "name"))
+                            .unwrap_or("Online calculation output");
+                        push_var(
+                            &mut out,
+                            &format!("{}:Calc:{}", ctrl_name, tag),
+                            "Double",
+                            "0.0",
+                            Some(desc),
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     let zeros_p = format!("[{}]", vec!["0.0"; p_horizon].join(", "));
 

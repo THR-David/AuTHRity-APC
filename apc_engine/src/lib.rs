@@ -5,6 +5,7 @@
 //! - Model loading and configuration
 //! - OPC UA communication utilities
 
+pub mod calcs;
 pub mod config;
 pub mod dmc;
 pub mod identify;

@@ -25,6 +25,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use theme::{ThemePreset, ThemeTokens};
 use ui::{
+    calcs_tab::CalcsTabState,
     cases_tab::{CaseSubTab, CasesTabState},
     datasets_tab::DatasetsTabState,
     deploy_tab::DeployTabState,
@@ -49,6 +50,7 @@ pub(crate) enum ActiveView {
     CaseWorkbench,
     Optimization,
     Simulator,
+    Calculations,
     Deploy,
     Online,
 }
@@ -62,6 +64,7 @@ impl ActiveView {
             ActiveView::CaseWorkbench => tokens.accent_cases,
             ActiveView::Optimization => tokens.warn,
             ActiveView::Simulator => tokens.accent_sim,
+            ActiveView::Calculations => tokens.info,
             ActiveView::Deploy => tokens.accent_deploy,
             ActiveView::Online => tokens.teal,
         }
@@ -76,6 +79,7 @@ impl ActiveView {
             ActiveView::CaseWorkbench => "CONTROLLER  /  MISO Identification Case Workbench",
             ActiveView::Optimization => "OPTIMIZATION  /  Objectives, Priority Ladder & Live Steady-State Simulator",
             ActiveView::Simulator => "SIMULATION  /  Closed-Loop Clarabel DMC Simulator & Dynamic Tuning",
+            ActiveView::Calculations => "CALCULATIONS  /  User Entries & Online Pre/Post-Solve Rules",
             ActiveView::Deploy => "DEPLOY  /  Pre-Deploy Readiness, IO Contract & Live Push",
             ActiveView::Online => "ONLINE  /  Live Controller Hosts, Snapshots & Engine Logs",
         }
@@ -135,6 +139,7 @@ pub(crate) struct ModelStudioApp {
     pub(crate) cases_state: CasesTabState,
     pub(crate) opt_state: OptTabState,
     pub(crate) sim_state: SimTabState,
+    pub(crate) calcs_state: CalcsTabState,
     pub(crate) deploy_state: DeployTabState,
     pub(crate) project_status: String,
 
@@ -183,6 +188,7 @@ impl Default for ModelStudioApp {
             cases_state: CasesTabState::default(),
             opt_state: OptTabState::default(),
             sim_state: SimTabState::default(),
+            calcs_state: CalcsTabState::default(),
             deploy_state,
             project_status: "Ready".to_string(),
             collapsed_datasets: HashSet::new(),
@@ -1157,6 +1163,11 @@ impl eframe::App for ModelStudioApp {
                             self.sidebar_section = SidebarSection::Controller;
                             ui.close();
                         }
+                        if ui.button("Online Calculations & User Entries").clicked() {
+                            self.active_view = ActiveView::Calculations;
+                            self.sidebar_section = SidebarSection::Controller;
+                            ui.close();
+                        }
                         if ui.button("Import / Export / Deploy").clicked() {
                             self.active_view = ActiveView::Deploy;
                             self.sidebar_section = SidebarSection::Controller;
@@ -1378,6 +1389,17 @@ impl eframe::App for ModelStudioApp {
                 ActiveView::Simulator => {
                     ui.push_id(("ctrl_scope", ctrl_scope), |ui| {
                         ui::sim_tab::show(ui, self.project.ctrl_mut(), &mut self.sim_state, &tokens);
+                    });
+                    self.project.sync_all();
+                }
+                ActiveView::Calculations => {
+                    ui.push_id(("ctrl_scope", ctrl_scope), |ui| {
+                        ui::calcs_tab::show(
+                            ui,
+                            self.project.ctrl_mut(),
+                            &mut self.calcs_state,
+                            &tokens,
+                        );
                     });
                     self.project.sync_all();
                 }

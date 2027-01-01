@@ -7,7 +7,8 @@
 
 use crate::model::StudioModel;
 use crate::project::StudioController;
-use authrity_apc_engine::config::{InterlockField, MvWindupStatus};
+use authrity_apc_engine::calcs::{CalcContext, CalcEngine, CalcRuleStatus};
+use authrity_apc_engine::config::{CalcPhase, CalcTargetKind, InterlockField, MvWindupStatus};
 use authrity_apc_engine::dmc::{DmcController, DmcResult};
 use authrity_apc_engine::interlocks::{InterlockEngine, InterlockOutcome, InterlockSnapshot};
 use authrity_apc_engine::steady_state::{ECE_DISABLED, RANK_DISABLED};
@@ -383,6 +384,10 @@ pub struct SimSession {
     pub pending_reset_interlocks: bool,
     interlock_engine: InterlockEngine,
     pub last_interlocks: InterlockOutcome,
+    pub user_entry_vals: Vec<f64>,
+    calc_engine: CalcEngine,
+    calc_sig: u64,
+    pub last_calc_statuses: Vec<CalcRuleStatus>,
     prev_dv_for_plant: Vec<f64>,
     du_history: Vec<Vec<f64>>,
     ddv_history: Vec<Vec<f64>>,
@@ -419,6 +424,10 @@ impl Default for SimSession {
             pending_reset_interlocks: false,
             interlock_engine: InterlockEngine::new(Vec::new()),
             last_interlocks: InterlockOutcome::default(),
+            user_entry_vals: Vec::new(),
+            calc_engine: CalcEngine::new(Vec::new()),
+            calc_sig: 0,
+            last_calc_statuses: Vec::new(),
             prev_dv_for_plant: Vec::new(),
             du_history: Vec::new(),
             ddv_history: Vec::new(),
@@ -435,6 +444,20 @@ impl Default for SimSession {
 
 fn hash_f64(h: &mut DefaultHasher, v: f64) {
     v.to_bits().hash(h);
+}
+
+fn compute_calcs_sig(rules: &[crate::model::CalcRule]) -> u64 {
+    let mut h = DefaultHasher::new();
+    for r in rules {
+        r.seq.hash(&mut h);
+        r.enabled.hash(&mut h);
+        r.name.hash(&mut h);
+        (r.phase as u8).hash(&mut h);
+        (r.target_kind as u8).hash(&mut h);
+        r.target_tag.hash(&mut h);
+        r.expression.hash(&mut h);
+    }
+    h.finish()
 }
 
 fn compute_model_sig(model: &StudioModel, cv_on: &[bool]) -> u64 {
@@ -593,6 +616,16 @@ impl SimSession {
         self.interlock_engine = InterlockEngine::new(model.interlocks.clone());
         self.last_interlocks = InterlockOutcome::default();
         self.pending_reset_interlocks = false;
+        self.calc_engine = CalcEngine::new(model.calculations.clone());
+        self.calc_sig = compute_calcs_sig(&model.calculations);
+        self.last_calc_statuses.clear();
+        if self.user_entry_vals.len() != model.user_entries.len() {
+            self.user_entry_vals = model
+                .user_entries
+                .iter()
+                .map(|ue| ue.clamp_value(ue.default_value))
+                .collect();
+        }
         if self.permissive_vals.len() != model.permissive_tags.len() {
             self.permissive_vals = model
                 .permissive_tags
@@ -713,9 +746,154 @@ impl SimSession {
             self.model_sig = sig;
         }
 
-        let (mv_targets, mv_min, mv_max, mv_weights, cv_min, cv_max) =
+        let n_mv = model.mvs.len();
+        let (mut mv_targets, mut mv_min, mut mv_max, mut mv_weights, mut cv_min, mut cv_max) =
             self.build_scan_vectors(model);
 
+        // Pre-Solve Online Calculations inside the Dynamic Simulator
+        let cur_calc_sig = compute_calcs_sig(&model.calculations);
+        if cur_calc_sig != self.calc_sig {
+            self.calc_engine = CalcEngine::new(model.calculations.clone());
+            self.calc_sig = cur_calc_sig;
+        }
+        if self.user_entry_vals.len() != model.user_entries.len() {
+            self.user_entry_vals = model
+                .user_entries
+                .iter()
+                .map(|ue| ue.clamp_value(ue.default_value))
+                .collect();
+        }
+        let mut calc_mv_enabled = vec![true; n_mv];
+        let mut calc_cv_rk_hi: Vec<u32> = model.cvs.iter().map(|c| c.rank).collect();
+        let mut calc_cv_rk_lo: Vec<u32> = model.cvs.iter().map(|c| c.rank_low).collect();
+        let mut calc_mv_lp_cost: Vec<f64> = model.mvs.iter().map(|m| m.lp_cost).collect();
+        let mut calc_mv_max_up: Vec<f64> = model.mvs.iter().map(|m| m.max_move).collect();
+        let mut calc_mv_max_dn: Vec<f64> = model.mvs.iter().map(|m| m.effective_max_move_down()).collect();
+        let mut calc_ctx = CalcContext::default();
+        let mut calc_tuning_changed = false;
+
+        if !self.calc_engine.is_empty() {
+            for (i, cv) in model.cvs.iter().enumerate() {
+                if let Some(&v) = self.current_pvs.get(i) { calc_ctx.insert_tag_field(&cv.name, "PV", v); }
+                calc_ctx.insert_tag_field(&cv.name, "LowLimit", cv_min[i]);
+                calc_ctx.insert_tag_field(&cv.name, "HighLimit", cv_max[i]);
+                calc_ctx.insert_tag_field(&cv.name, "RankHigh", calc_cv_rk_hi[i] as f64);
+                calc_ctx.insert_tag_field(&cv.name, "RankLow", calc_cv_rk_lo[i] as f64);
+            }
+            for (i, mv) in model.mvs.iter().enumerate() {
+                if let Some(&v) = self.current_mvs.get(i) {
+                    calc_ctx.insert_tag_field(&mv.name, "SP", v);
+                    calc_ctx.insert_tag_field(&mv.name, "PV", v);
+                }
+                calc_ctx.insert_tag_field(&mv.name, "Mode", if ctrl.ss_op.mv_on.get(i).copied().unwrap_or(true) { 3.0 } else { 1.0 });
+                calc_ctx.insert_tag_field(&mv.name, "LowLimit", mv_min[i]);
+                calc_ctx.insert_tag_field(&mv.name, "HighLimit", mv_max[i]);
+                calc_ctx.insert_tag_field(&mv.name, "LpCost", calc_mv_lp_cost[i]);
+                calc_ctx.insert_tag_field(&mv.name, "Target", mv_targets[i]);
+                calc_ctx.insert_tag_field(&mv.name, "Weight", mv_weights[i]);
+                calc_ctx.insert_tag_field(&mv.name, "MaxUp", calc_mv_max_up[i]);
+                calc_ctx.insert_tag_field(&mv.name, "MaxDn", calc_mv_max_dn[i]);
+                calc_ctx.insert_tag_field(&mv.name, "Enabled", 1.0);
+            }
+            for (i, dv) in model.dvs.iter().enumerate() {
+                if let Some(&v) = self.current_dvs.get(i) { calc_ctx.insert_tag_field(&dv.name, "PV", v); }
+            }
+            for (i, perm) in model.permissive_tags.iter().enumerate() {
+                if let Some(&v) = self.permissive_vals.get(i) {
+                    calc_ctx.insert(format!("Perm:{}", perm.name), v);
+                    calc_ctx.insert_tag_field(&perm.name, "Value", v);
+                }
+            }
+            for (i, ue) in model.user_entries.iter().enumerate() {
+                let v = ue.clamp_value(self.user_entry_vals.get(i).copied().unwrap_or(ue.default_value));
+                calc_ctx.insert(format!("UE:{}", ue.clean_name()), v);
+                calc_ctx.insert(format!("UE:{}", ue.name.trim()), v);
+            }
+            let pre_out = self.calc_engine.evaluate_phase(CalcPhase::PreSolve, &mut calc_ctx);
+            for asgn in pre_out.assignments {
+                match asgn.target_kind {
+                    CalcTargetKind::Scratch => {}
+                    CalcTargetKind::CvPv => {
+                        if let Some(i) = model.cvs.iter().position(|c| c.name == asgn.target_tag) {
+                            self.current_pvs[i] = asgn.value;
+                        }
+                    }
+                    CalcTargetKind::CvLowLimit => {
+                        if let Some(i) = model.cvs.iter().position(|c| c.name == asgn.target_tag) {
+                            let c = &model.cvs[i];
+                            cv_min[i] = asgn.value.clamp(c.low_low, c.high_high).min(cv_max[i]);
+                        }
+                    }
+                    CalcTargetKind::CvHighLimit => {
+                        if let Some(i) = model.cvs.iter().position(|c| c.name == asgn.target_tag) {
+                            let c = &model.cvs[i];
+                            cv_max[i] = asgn.value.clamp(c.low_low, c.high_high).max(cv_min[i]);
+                        }
+                    }
+                    CalcTargetKind::CvRankHigh => {
+                        if let Some(i) = model.cvs.iter().position(|c| c.name == asgn.target_tag) {
+                            calc_cv_rk_hi[i] = (asgn.value.round() as i64).clamp(1, 9999) as u32;
+                            calc_tuning_changed = true;
+                        }
+                    }
+                    CalcTargetKind::CvRankLow => {
+                        if let Some(i) = model.cvs.iter().position(|c| c.name == asgn.target_tag) {
+                            calc_cv_rk_lo[i] = (asgn.value.round() as i64).clamp(1, 9999) as u32;
+                            calc_tuning_changed = true;
+                        }
+                    }
+                    CalcTargetKind::MvLowLimit => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            let m = &model.mvs[i];
+                            mv_min[i] = asgn.value.clamp(m.low_low, m.high_high).min(mv_max[i]);
+                        }
+                    }
+                    CalcTargetKind::MvHighLimit => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            let m = &model.mvs[i];
+                            mv_max[i] = asgn.value.clamp(m.low_low, m.high_high).max(mv_min[i]);
+                        }
+                    }
+                    CalcTargetKind::MvLpCost => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            calc_mv_lp_cost[i] = asgn.value;
+                            calc_tuning_changed = true;
+                        }
+                    }
+                    CalcTargetKind::MvTarget => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            mv_targets[i] = asgn.value.clamp(mv_min[i], mv_max[i]);
+                        }
+                    }
+                    CalcTargetKind::MvWeight => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            mv_weights[i] = asgn.value.max(0.0);
+                        }
+                    }
+                    CalcTargetKind::MvMaxUp => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            calc_mv_max_up[i] = asgn.value.abs();
+                            calc_tuning_changed = true;
+                        }
+                    }
+                    CalcTargetKind::MvMaxDn => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            calc_mv_max_dn[i] = asgn.value.abs();
+                            calc_tuning_changed = true;
+                        }
+                    }
+                    CalcTargetKind::MvEnabled => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            calc_mv_enabled[i] = asgn.value > 0.5;
+                        }
+                    }
+                }
+            }
+        }
+
+        let eff_preview_mv_on: Vec<bool> = (0..n_mv)
+            .map(|j| calc_mv_enabled[j] && ctrl.ss_op.mv_on.get(j).copied().unwrap_or(true))
+            .collect();
         let t0 = Instant::now();
         let windup = if self.mv_windup.len() == model.mvs.len() {
             self.mv_windup.as_slice()
@@ -725,6 +903,17 @@ impl SimSession {
         let res = {
             let controller = self.controller.as_mut().unwrap();
             controller.set_robustness(model.robustness);
+            if calc_tuning_changed {
+                let ece_hi: Vec<f64> = model.cvs.iter().map(|c| c.ece_high).collect();
+                let ece_lo: Vec<f64> = model.cvs.iter().map(|c| c.ece_low).collect();
+                let dyn_hi: Vec<f64> = model.cvs.iter().map(|c| c.dyn_ece_high).collect();
+                let dyn_lo: Vec<f64> = model.cvs.iter().map(|c| c.dyn_ece_low).collect();
+                let kf: Vec<f64> = model.cvs.iter().map(|c| c.bias_filter).collect();
+                controller.set_live_cv_tuning(&calc_cv_rk_hi, &calc_cv_rk_lo, &ece_hi, &ece_lo, &dyn_hi, &dyn_lo, &kf);
+                let max_ss: Vec<f64> = model.mvs.iter().map(|m| m.max_ss_move).collect();
+                let min_mv: Vec<f64> = model.mvs.iter().map(|m| m.min_move).collect();
+                controller.set_live_mv_tuning(&calc_mv_lp_cost, &calc_mv_max_up, &calc_mv_max_dn, &max_ss, &min_mv);
+            }
             controller.preview_move_with_windup(
                 &self.current_pvs,
                 &self.current_mvs,
@@ -735,12 +924,15 @@ impl SimSession {
                 &cv_min,
                 &cv_max,
                 &mv_weights,
-                &ctrl.ss_op.mv_on,
+                &eff_preview_mv_on,
                 windup,
             )
         };
         let solve_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        self.horizon = Some(self.build_horizon_snapshot(model, &ctrl.ss_op.mv_on, &res, solve_ms));
+        if !self.calc_engine.is_empty() {
+            self.last_calc_statuses = self.calc_engine.all_statuses().to_vec();
+        }
+        self.horizon = Some(self.build_horizon_snapshot(model, &eff_preview_mv_on, &res, solve_ms));
     }
 
     /// Advance the closed-loop simulation by exactly 1 scan:
@@ -770,8 +962,150 @@ impl SimSession {
         }
         let p = model.prediction_horizon.max(2);
 
-        let (mv_targets, mv_min, mv_max, mv_weights, cv_min, cv_max) =
+        let n_mv = model.mvs.len();
+        let (mut mv_targets, mut mv_min, mut mv_max, mut mv_weights, mut cv_min, mut cv_max) =
             self.build_scan_vectors(model);
+
+        // Pre-Solve Online Calculations inside the Dynamic Simulator
+        let cur_calc_sig = compute_calcs_sig(&model.calculations);
+        if cur_calc_sig != self.calc_sig {
+            self.calc_engine = CalcEngine::new(model.calculations.clone());
+            self.calc_sig = cur_calc_sig;
+        }
+        if self.user_entry_vals.len() != model.user_entries.len() {
+            self.user_entry_vals = model
+                .user_entries
+                .iter()
+                .map(|ue| ue.clamp_value(ue.default_value))
+                .collect();
+        }
+        let mut calc_mv_enabled = vec![true; n_mv];
+        let mut calc_cv_rk_hi: Vec<u32> = model.cvs.iter().map(|c| c.rank).collect();
+        let mut calc_cv_rk_lo: Vec<u32> = model.cvs.iter().map(|c| c.rank_low).collect();
+        let mut calc_mv_lp_cost: Vec<f64> = model.mvs.iter().map(|m| m.lp_cost).collect();
+        let mut calc_mv_max_up: Vec<f64> = model.mvs.iter().map(|m| m.max_move).collect();
+        let mut calc_mv_max_dn: Vec<f64> = model.mvs.iter().map(|m| m.effective_max_move_down()).collect();
+        let mut calc_ctx = CalcContext::default();
+        let mut calc_tuning_changed = false;
+
+        if !self.calc_engine.is_empty() {
+            for (i, cv) in model.cvs.iter().enumerate() {
+                if let Some(&v) = self.current_pvs.get(i) { calc_ctx.insert_tag_field(&cv.name, "PV", v); }
+                calc_ctx.insert_tag_field(&cv.name, "LowLimit", cv_min[i]);
+                calc_ctx.insert_tag_field(&cv.name, "HighLimit", cv_max[i]);
+                calc_ctx.insert_tag_field(&cv.name, "RankHigh", calc_cv_rk_hi[i] as f64);
+                calc_ctx.insert_tag_field(&cv.name, "RankLow", calc_cv_rk_lo[i] as f64);
+            }
+            for (i, mv) in model.mvs.iter().enumerate() {
+                if let Some(&v) = self.current_mvs.get(i) {
+                    calc_ctx.insert_tag_field(&mv.name, "SP", v);
+                    calc_ctx.insert_tag_field(&mv.name, "PV", v);
+                }
+                calc_ctx.insert_tag_field(&mv.name, "Mode", if ctrl.ss_op.mv_on.get(i).copied().unwrap_or(true) { 3.0 } else { 1.0 });
+                calc_ctx.insert_tag_field(&mv.name, "LowLimit", mv_min[i]);
+                calc_ctx.insert_tag_field(&mv.name, "HighLimit", mv_max[i]);
+                calc_ctx.insert_tag_field(&mv.name, "LpCost", calc_mv_lp_cost[i]);
+                calc_ctx.insert_tag_field(&mv.name, "Target", mv_targets[i]);
+                calc_ctx.insert_tag_field(&mv.name, "Weight", mv_weights[i]);
+                calc_ctx.insert_tag_field(&mv.name, "MaxUp", calc_mv_max_up[i]);
+                calc_ctx.insert_tag_field(&mv.name, "MaxDn", calc_mv_max_dn[i]);
+                calc_ctx.insert_tag_field(&mv.name, "Enabled", 1.0);
+            }
+            for (i, dv) in model.dvs.iter().enumerate() {
+                if let Some(&v) = self.current_dvs.get(i) { calc_ctx.insert_tag_field(&dv.name, "PV", v); }
+            }
+            for (i, perm) in model.permissive_tags.iter().enumerate() {
+                if let Some(&v) = self.permissive_vals.get(i) {
+                    calc_ctx.insert(format!("Perm:{}", perm.name), v);
+                    calc_ctx.insert_tag_field(&perm.name, "Value", v);
+                }
+            }
+            for (i, ue) in model.user_entries.iter().enumerate() {
+                let v = ue.clamp_value(self.user_entry_vals.get(i).copied().unwrap_or(ue.default_value));
+                calc_ctx.insert(format!("UE:{}", ue.clean_name()), v);
+                calc_ctx.insert(format!("UE:{}", ue.name.trim()), v);
+            }
+            let pre_out = self.calc_engine.evaluate_phase(CalcPhase::PreSolve, &mut calc_ctx);
+            for asgn in pre_out.assignments {
+                match asgn.target_kind {
+                    CalcTargetKind::Scratch => {}
+                    CalcTargetKind::CvPv => {
+                        if let Some(i) = model.cvs.iter().position(|c| c.name == asgn.target_tag) {
+                            self.current_pvs[i] = asgn.value;
+                        }
+                    }
+                    CalcTargetKind::CvLowLimit => {
+                        if let Some(i) = model.cvs.iter().position(|c| c.name == asgn.target_tag) {
+                            let c = &model.cvs[i];
+                            cv_min[i] = asgn.value.clamp(c.low_low, c.high_high).min(cv_max[i]);
+                        }
+                    }
+                    CalcTargetKind::CvHighLimit => {
+                        if let Some(i) = model.cvs.iter().position(|c| c.name == asgn.target_tag) {
+                            let c = &model.cvs[i];
+                            cv_max[i] = asgn.value.clamp(c.low_low, c.high_high).max(cv_min[i]);
+                        }
+                    }
+                    CalcTargetKind::CvRankHigh => {
+                        if let Some(i) = model.cvs.iter().position(|c| c.name == asgn.target_tag) {
+                            calc_cv_rk_hi[i] = (asgn.value.round() as i64).clamp(1, 9999) as u32;
+                            calc_tuning_changed = true;
+                        }
+                    }
+                    CalcTargetKind::CvRankLow => {
+                        if let Some(i) = model.cvs.iter().position(|c| c.name == asgn.target_tag) {
+                            calc_cv_rk_lo[i] = (asgn.value.round() as i64).clamp(1, 9999) as u32;
+                            calc_tuning_changed = true;
+                        }
+                    }
+                    CalcTargetKind::MvLowLimit => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            let m = &model.mvs[i];
+                            mv_min[i] = asgn.value.clamp(m.low_low, m.high_high).min(mv_max[i]);
+                        }
+                    }
+                    CalcTargetKind::MvHighLimit => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            let m = &model.mvs[i];
+                            mv_max[i] = asgn.value.clamp(m.low_low, m.high_high).max(mv_min[i]);
+                        }
+                    }
+                    CalcTargetKind::MvLpCost => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            calc_mv_lp_cost[i] = asgn.value;
+                            calc_tuning_changed = true;
+                        }
+                    }
+                    CalcTargetKind::MvTarget => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            mv_targets[i] = asgn.value.clamp(mv_min[i], mv_max[i]);
+                        }
+                    }
+                    CalcTargetKind::MvWeight => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            mv_weights[i] = asgn.value.max(0.0);
+                        }
+                    }
+                    CalcTargetKind::MvMaxUp => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            calc_mv_max_up[i] = asgn.value.abs();
+                            calc_tuning_changed = true;
+                        }
+                    }
+                    CalcTargetKind::MvMaxDn => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            calc_mv_max_dn[i] = asgn.value.abs();
+                            calc_tuning_changed = true;
+                        }
+                    }
+                    CalcTargetKind::MvEnabled => {
+                        if let Some(i) = model.mvs.iter().position(|m| m.name == asgn.target_tag) {
+                            calc_mv_enabled[i] = asgn.value > 0.5;
+                        }
+                    }
+                }
+            }
+        }
 
         // Track any live DV step introduced since the previous scan
         let mut step_ddv = vec![0.0; n_dv];
@@ -817,6 +1151,7 @@ impl SimSession {
         let eff_mv_on: Vec<bool> = (0..n_mv)
             .map(|j| {
                 !ctrl_shed
+                    && calc_mv_enabled[j]
                     && ctrl.ss_op.mv_on.get(j).copied().unwrap_or(true)
                     && !il_out.mv_freeze.contains_key(&model.mvs[j].name)
             })
@@ -862,6 +1197,17 @@ impl SimSession {
             let controller = self.controller.as_mut().unwrap();
             controller.set_robustness(model.robustness);
             controller.set_cv_bias_frozen(&cv_bias_frozen);
+            if calc_tuning_changed {
+                let ece_hi: Vec<f64> = model.cvs.iter().map(|c| c.ece_high).collect();
+                let ece_lo: Vec<f64> = model.cvs.iter().map(|c| c.ece_low).collect();
+                let dyn_hi: Vec<f64> = model.cvs.iter().map(|c| c.dyn_ece_high).collect();
+                let dyn_lo: Vec<f64> = model.cvs.iter().map(|c| c.dyn_ece_low).collect();
+                let kf: Vec<f64> = model.cvs.iter().map(|c| c.bias_filter).collect();
+                controller.set_live_cv_tuning(&calc_cv_rk_hi, &calc_cv_rk_lo, &ece_hi, &ece_lo, &dyn_hi, &dyn_lo, &kf);
+                let max_ss: Vec<f64> = model.mvs.iter().map(|m| m.max_ss_move).collect();
+                let min_mv: Vec<f64> = model.mvs.iter().map(|m| m.min_move).collect();
+                controller.set_live_mv_tuning(&calc_mv_lp_cost, &calc_mv_max_up, &calc_mv_max_dn, &max_ss, &min_mv);
+            }
             controller.next_move_with_windup(
                 &self.current_pvs,
                 &self.current_mvs,
@@ -897,6 +1243,31 @@ impl SimSession {
             .collect();
         for j in 0..n_mv {
             self.current_mvs[j] += applied_du[j];
+        }
+
+        // Post-Solve Online Calculations inside the Dynamic Simulator
+        if !self.calc_engine.is_empty() {
+            for (j, cv) in model.cvs.iter().enumerate() {
+                if let Some(&v) = res.cv_ss_targets.get(j) {
+                    calc_ctx.insert_tag_field(&cv.name, "SteadyState", v);
+                }
+                if let Some(&v) = res.cv_bias.get(j) {
+                    calc_ctx.insert_tag_field(&cv.name, "Bias", v);
+                }
+            }
+            for (i, mv) in model.mvs.iter().enumerate() {
+                if let Some(&v) = res.mv_ss_targets.get(i) {
+                    calc_ctx.insert_tag_field(&mv.name, "SteadyState", v);
+                }
+                calc_ctx.insert_tag_field(&mv.name, "LastMove", applied_du[i]);
+                calc_ctx.insert_tag_field(&mv.name, "SP_Target", self.current_mvs[i]);
+            }
+            calc_ctx.insert("SYS:ObjectiveFunction", res.objective_value);
+            calc_ctx.insert("SYS:Feasible", if matches!(res.status, SolverStatus::Solved | SolverStatus::AlmostSolved) { 1.0 } else { 0.0 });
+            let _ = self.calc_engine.evaluate_phase(CalcPhase::PostSolve, &mut calc_ctx);
+            self.last_calc_statuses = self.calc_engine.all_statuses().to_vec();
+        } else {
+            self.last_calc_statuses.clear();
         }
         self.du_history.push(applied_du.clone());
 

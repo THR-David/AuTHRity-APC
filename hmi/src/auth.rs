@@ -246,13 +246,17 @@ pub fn classify_runtime_write(node_id: &str) -> RuntimeWriteKind {
         || lowered.ends_with(":weight")
         || lowered.ends_with(":saveconfiguration")
         || lowered.ends_with(":identifyconfig")
+        || lowered.ends_with(":calcstatus")
+        || lowered.ends_with(":calcconfig")
+        || lowered.contains(":ue_eng:")
+        || lowered.contains(":calc:")
         || lowered.ends_with(":sp")
         || lowered.ends_with(":sp_target")
     {
         return RuntimeWriteKind::SafetyLimit;
     }
 
-    if lowered.contains("low") || lowered.contains("high") {
+    if lowered.contains(":ue:") || lowered.contains("low") || lowered.contains("high") {
         return RuntimeWriteKind::OperationalLimit;
     }
 
@@ -1170,6 +1174,11 @@ mod tests {
         assert_eq!(classify_runtime_write("Reactor:HighHighLimit"), RuntimeWriteKind::SafetyLimit);
         assert_eq!(classify_runtime_write("VP_Splitter:SaveConfiguration"), RuntimeWriteKind::SafetyLimit);
         assert_eq!(classify_runtime_write("VP_Splitter:IdentifyConfig"), RuntimeWriteKind::SafetyLimit);
+        assert_eq!(classify_runtime_write("VP_Splitter:UE:RefluxRatio"), RuntimeWriteKind::OperationalLimit);
+        assert_eq!(classify_runtime_write("VP_Splitter:UE_ENG:PriceWeight"), RuntimeWriteKind::SafetyLimit);
+        assert_eq!(classify_runtime_write("VP_Splitter:Calc:KPI_1"), RuntimeWriteKind::SafetyLimit);
+        assert_eq!(classify_runtime_write("VP_Splitter:CalcStatus"), RuntimeWriteKind::SafetyLimit);
+        assert_eq!(classify_runtime_write("VP_Splitter:CalcConfig"), RuntimeWriteKind::SafetyLimit);
         assert_eq!(classify_runtime_write("MV1:SP"), RuntimeWriteKind::SafetyLimit);
         assert_eq!(classify_runtime_write("MV1:SP_Target"), RuntimeWriteKind::SafetyLimit);
     }
@@ -1195,6 +1204,11 @@ mod tests {
         assert!(can_write_number(Role::Operator, "Unit:Robustness"));
         assert!(can_write_number(Role::Operator, "MV1:Target"));
         assert!(can_write_number(Role::Operator, "Loop:LowLimit"));
+        assert!(can_write_number(Role::Operator, "Unit:UE:RefluxRatio"));
+        assert!(!can_write_number(Role::Operator, "Unit:UE_ENG:PriceFactor"));
+        assert!(!can_write_number(Role::Operator, "Unit:Calc:KPI_1"));
+        assert!(!can_write_number(Role::Operator, "Unit:CalcStatus"));
+        assert!(!can_write_number(Role::Operator, "Unit:CalcConfig"));
         assert!(!can_write_number(Role::Operator, "Loop:HighHighLimit"));
         assert!(!can_write_number(Role::Operator, "Unit:SaveConfiguration"));
         assert!(!can_write_number(Role::Operator, "MV1:SP"));

@@ -10,9 +10,10 @@ use authrity_apc_engine::config::{
     MvConfig, MvLimits, MvNodes, MvOptimizationMode, Physics, Tuning, UnifiedModel, Variables,
 };
 pub use authrity_apc_engine::config::{
-    ClauseCombinator, DisturbanceModel, IdentifyConfig, IdentifyCvGuardAction, IdentifyStrategy,
-    InterlockAction, InterlockClause, InterlockField, InterlockOperator, InterlockRule,
-    InterlockScope, PermissiveTag, VariableTransform, WatchdogConfig,
+    CalcPhase, CalcRule, CalcTargetKind, ClauseCombinator, DisturbanceModel, IdentifyConfig,
+    IdentifyCvGuardAction, IdentifyStrategy, InterlockAction, InterlockClause, InterlockField,
+    InterlockOperator, InterlockRule, InterlockScope, PermissiveTag, UserEntryConfig,
+    VariableTransform, WatchdogConfig,
 };
 use nalgebra::DMatrix;
 use serde::{Deserialize, Serialize};
@@ -585,6 +586,12 @@ pub struct StudioModel {
     // AuTHRity Identify (Model-Based Constrained Excitation) Defaults
     #[serde(default)]
     pub identify: IdentifyConfig,
+
+    // Online Pre/Post-Solve Calculations & User Entries
+    #[serde(default)]
+    pub user_entries: Vec<UserEntryConfig>,
+    #[serde(default)]
+    pub calculations: Vec<CalcRule>,
 }
 
 impl Default for StudioModel {
@@ -735,6 +742,8 @@ impl Default for StudioModel {
             permissive_tags: Vec::new(),
             interlocks: Vec::new(),
             identify: IdentifyConfig::default(),
+            user_entries: Vec::new(),
+            calculations: Vec::new(),
         };
         m.materialize_fopdt_to_step_coefficients();
         m.kind = ModelKind::StepResponse;
@@ -2155,6 +2164,8 @@ impl StudioModel {
             reset_interlocks: sys_n("ResetInterlocks"),
             identify_status: sys_n("IdentifyStatus"),
             identify_config: sys_n("IdentifyConfig"),
+            calc_status: sys_n("CalcStatus"),
+            calc_config: sys_n("CalcConfig"),
         });
 
         let mv_specs: Vec<(String, f64, f64, f64)> = self
@@ -2192,6 +2203,8 @@ impl StudioModel {
             permissive_tags: self.permissive_tags.clone(),
             interlocks: self.interlocks.clone(),
             identify,
+            user_entries: self.user_entries.clone(),
+            calculations: self.calculations.clone(),
         }
     }
 
@@ -2316,6 +2329,8 @@ impl StudioModel {
             permissive_tags: u.permissive_tags,
             interlocks: u.interlocks,
             identify: u.identify,
+            user_entries: u.user_entries,
+            calculations: u.calculations,
         };
         model.sync_dimensions();
         // Always normalize to uniform StepResponse inside Model Studio (legacy parametric JSONs are materialized cleanly!)
@@ -2489,7 +2504,9 @@ impl StudioModel {
                 "interlock_status": sys_node("InterlockStatus"),
                 "reset_interlocks": sys_node("ResetInterlocks"),
                 "identify_status": sys_node("IdentifyStatus"),
-                "identify_config": sys_node("IdentifyConfig")
+                "identify_config": sys_node("IdentifyConfig"),
+                "calc_status": sys_node("CalcStatus"),
+                "calc_config": sys_node("CalcConfig")
             },
             "tuning": {
                 "prediction_horizon": u.tuning.prediction_horizon,
@@ -2512,7 +2529,9 @@ impl StudioModel {
             },
             "permissive_tags": u.permissive_tags,
             "interlocks": u.interlocks,
-            "identify": u.identify
+            "identify": u.identify,
+            "user_entries": u.user_entries,
+            "calculations": u.calculations
         });
 
         serde_json::to_string_pretty(&root).context("Failed to serialize model JSON")
@@ -2706,6 +2725,22 @@ impl StudioModel {
                 "{}",
                 "Engineer-only JSON configuration for AuTHRity Identify mode",
             ),
+            (
+                "CalcStatus",
+                IoDirection::ApcToDcs,
+                false,
+                "String",
+                "[]",
+                "Live JSON evaluation status of Pre/Post-Solve online calculations",
+            ),
+            (
+                "CalcConfig",
+                IoDirection::Bidirectional,
+                false,
+                "String",
+                "[]",
+                "Engineer-only live JSON configuration for Pre/Post-Solve online calculations",
+            ),
         ] {
             push_row(
                 &sys,
@@ -2718,6 +2753,67 @@ impl StudioModel {
                 init.to_string(),
                 desc,
             );
+        }
+
+        // 1b. User Entries (Operator / Engineer writable numeric inputs)
+        for ue in &self.user_entries {
+            let clean = ue.clean_name();
+            if clean.is_empty() {
+                continue;
+            }
+            let param = if ue.operator_editable {
+                format!("UE:{}", clean)
+            } else {
+                format!("UE_ENG:{}", clean)
+            };
+            let desc = if ue.description.trim().is_empty() {
+                format!(
+                    "User Entry {} ({}, {})",
+                    ue.name,
+                    if ue.units.trim().is_empty() { "EU" } else { ue.units.trim() },
+                    if ue.operator_editable { "Operator" } else { "Engineer-only" }
+                )
+            } else {
+                format!("{} ({})", ue.description.trim(), ue.units.trim())
+            };
+            push_row(
+                &sys,
+                IoCategory::System,
+                &param,
+                IoDirection::Bidirectional,
+                false,
+                "Double",
+                format!("SYS:{}", param),
+                format!("{}", ue.default_value),
+                &desc,
+            );
+        }
+
+        // 1c. Online Calculation Scratch Outputs
+        let mut seen_scratch = std::collections::HashSet::new();
+        for rule in &self.calculations {
+            if rule.target_kind == authrity_apc_engine::config::CalcTargetKind::Scratch {
+                let tag = rule.clean_target_tag();
+                if !tag.is_empty() && seen_scratch.insert(tag.clone()) {
+                    let param = format!("Calc:{}", tag);
+                    let desc = if rule.description.trim().is_empty() {
+                        format!("Online calculation output '{}' ({})", rule.name, rule.phase.label())
+                    } else {
+                        rule.description.trim().to_string()
+                    };
+                    push_row(
+                        &sys,
+                        IoCategory::System,
+                        &param,
+                        IoDirection::ApcToDcs,
+                        false,
+                        "Double",
+                        format!("SYS:{}", param),
+                        "0.0".to_string(),
+                        &desc,
+                    );
+                }
+            }
         }
 
         // 2. Manipulated Variables (MVs — Pure Native DCS RCAS, zero ModeTarget)
@@ -3319,7 +3415,82 @@ impl StudioModel {
             });
         }
 
-        // 9. Pure Native DCS RCAS guarantee
+        // 9. Online Calculations & User Entries validation
+        if !self.user_entries.is_empty() || !self.calculations.is_empty() {
+            let mut calc_errors: Vec<String> = Vec::new();
+            let mut seen_ue: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for ue in &self.user_entries {
+                let clean = ue.clean_name();
+                if clean.is_empty() {
+                    calc_errors.push("User Entry has empty name".to_string());
+                } else if !seen_ue.insert(clean.to_lowercase()) {
+                    calc_errors.push(format!("Duplicate User Entry '{}'", ue.name));
+                }
+            }
+            for rule in &self.calculations {
+                if !rule.enabled {
+                    continue;
+                }
+                if let Err(err) = authrity_apc_engine::calcs::validate_expression(&rule.expression) {
+                    calc_errors.push(format!("Rule '{}': {}", rule.name, err));
+                }
+                let tgt = rule.target_tag.trim();
+                match rule.target_kind {
+                    authrity_apc_engine::config::CalcTargetKind::Scratch => {
+                        if rule.clean_target_tag().is_empty() {
+                            calc_errors.push(format!("Rule '{}': empty Scratch output tag", rule.name));
+                        }
+                    }
+                    authrity_apc_engine::config::CalcTargetKind::CvPv
+                    | authrity_apc_engine::config::CalcTargetKind::CvLowLimit
+                    | authrity_apc_engine::config::CalcTargetKind::CvHighLimit
+                    | authrity_apc_engine::config::CalcTargetKind::CvRankHigh
+                    | authrity_apc_engine::config::CalcTargetKind::CvRankLow => {
+                        if !self.cvs.iter().any(|c| c.name == tgt) {
+                            calc_errors.push(format!("Rule '{}': unknown CV target '{}'", rule.name, tgt));
+                        }
+                    }
+                    authrity_apc_engine::config::CalcTargetKind::MvLowLimit
+                    | authrity_apc_engine::config::CalcTargetKind::MvHighLimit
+                    | authrity_apc_engine::config::CalcTargetKind::MvLpCost
+                    | authrity_apc_engine::config::CalcTargetKind::MvTarget
+                    | authrity_apc_engine::config::CalcTargetKind::MvWeight
+                    | authrity_apc_engine::config::CalcTargetKind::MvMaxUp
+                    | authrity_apc_engine::config::CalcTargetKind::MvMaxDn
+                    | authrity_apc_engine::config::CalcTargetKind::MvEnabled => {
+                        if !self.mvs.iter().any(|m| m.name == tgt) {
+                            calc_errors.push(format!("Rule '{}': unknown MV target '{}'", rule.name, tgt));
+                        }
+                    }
+                }
+            }
+            if !calc_errors.is_empty() {
+                let preview: Vec<String> = calc_errors.iter().take(3).cloned().collect();
+                checks.push(DeployCheck {
+                    severity: DeployCheckSeverity::Error,
+                    title: "Online Calculations & User Entries".to_string(),
+                    detail: format!(
+                        "{} error(s): {}",
+                        calc_errors.len(),
+                        preview.join("; ")
+                    ),
+                });
+            } else {
+                let enabled_cnt = self.calculations.iter().filter(|r| r.enabled).count();
+                checks.push(DeployCheck {
+                    severity: DeployCheckSeverity::Ok,
+                    title: "Online Calculations & User Entries".to_string(),
+                    detail: format!(
+                        "{} User Entries and {}/{} enabled calculation rules validated cleanly.",
+                        self.user_entries.len(),
+                        enabled_cnt,
+                        self.calculations.len()
+                    ),
+                });
+            }
+        }
+
+        // 10. Pure Native DCS RCAS guarantee
         checks.push(DeployCheck {
             severity: DeployCheckSeverity::Ok,
             title: "Pure Native DCS RCAS".to_string(),

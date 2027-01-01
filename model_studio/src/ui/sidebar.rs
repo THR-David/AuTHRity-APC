@@ -1483,6 +1483,19 @@ impl ModelStudioApp {
                     if tokens
                         .icon_tree_item(
                             ui,
+                            Icon::Formula,
+                            "Calculations",
+                            0.0,
+                            self.active_view == ActiveView::Calculations,
+                            tokens.info,
+                        )
+                        .clicked()
+                    {
+                        self.active_view = ActiveView::Calculations;
+                    }
+                    if tokens
+                        .icon_tree_item(
+                            ui,
                             Icon::Deploy,
                             "Deployment",
                             0.0,

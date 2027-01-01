@@ -1,3 +1,4 @@
+pub mod calcs_tab;
 pub mod cases_tab;
 pub mod convoluted_tab;
 pub mod datasets_tab;

@@ -45,10 +45,22 @@ interface MvMeta {
   optMode: string;
 }
 
+interface UserEntryMeta {
+  name: string;
+  cleanName: string;
+  description: string;
+  units: string;
+  defaultValue: number;
+  minValue: number;
+  maxValue: number;
+  operatorEditable: boolean;
+}
+
 interface ModelMeta {
   sampleTime?: number;
   cvs: Record<string, CvMeta>;
   mvs: Record<string, MvMeta>;
+  userEntries: UserEntryMeta[];
 }
 
 const formatNumber = (value: any, decimals = 2): string => {
@@ -632,7 +644,8 @@ export const TuningTab: React.FC<TuningTabProps> = ({
   currentRole,
 }) => {
   const [subTab, setSubTab] = useState<TuningSubTab>('limits');
-  const [modelMeta, setModelMeta] = useState<ModelMeta>({ cvs: {}, mvs: {} });
+  const [modelMeta, setModelMeta] = useState<ModelMeta>({ cvs: {}, mvs: {}, userEntries: [] });
+  const allTags = useTagStore(s => s.tags);
 
   const predictionHorizon = useTagStore(s => s.tags[`${systemPrefix}:PredictionHorizon`]?.value);
   const controlHorizon = useTagStore(s => s.tags[`${systemPrefix}:ControlHorizon`]?.value);
@@ -680,10 +693,28 @@ export const TuningTab: React.FC<TuningTabProps> = ({
               : mv.optimization_mode?.type || 'MinCost';
           mvs[mv.name] = { optMode };
         }
+        const userEntries: UserEntryMeta[] = [];
+        for (const ue of data?.user_entries || []) {
+          if (!ue?.name) continue;
+          const cleanName = String(ue.name)
+            .trim()
+            .replace(/[^A-Za-z0-9_-]/g, '_') || 'Entry';
+          userEntries.push({
+            name: String(ue.name),
+            cleanName,
+            description: String(ue.description || ''),
+            units: String(ue.units || ''),
+            defaultValue: Number(ue.default_value ?? 0),
+            minValue: Number(ue.min_value ?? -1e9),
+            maxValue: Number(ue.max_value ?? 1e9),
+            operatorEditable: ue.operator_editable !== false,
+          });
+        }
         setModelMeta({
           sampleTime: typeof data?.tuning?.sample_time === 'number' ? data.tuning.sample_time : undefined,
           cvs,
           mvs,
+          userEntries,
         });
       })
       .catch(() => {
@@ -824,6 +855,72 @@ export const TuningTab: React.FC<TuningTabProps> = ({
               </table>
             </div>
           </div>
+
+          {/* USER ENTRIES (LIVE CALCULATION PARAMETERS) */}
+          {modelMeta.userEntries.length > 0 && (
+            <div className="bg-slate-900/50 rounded-xl border-2 border-slate-700/50 overflow-hidden shadow-lg">
+              <div className="bg-slate-800/80 px-4 py-2 border-b-2 border-slate-700 flex items-center justify-between">
+                <h3 className="font-extrabold text-slate-100 text-[13px] tracking-wide uppercase">
+                  User Entries (Live Calculation Inputs)
+                </h3>
+                <span className="text-[10px] font-bold uppercase text-slate-400">
+                  {modelMeta.userEntries.length} Entries
+                </span>
+              </div>
+              <div className="p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {modelMeta.userEntries.map((ue) => {
+                  const prefix = ue.operatorEditable ? 'UE' : 'UE_ENG';
+                  const nodeId = `${systemPrefix}:${prefix}:${ue.cleanName}`;
+                  const liveVal = allTags[nodeId]?.value;
+                  const numericVal = typeof liveVal === 'number' ? liveVal : ue.defaultValue;
+                  return (
+                    <div
+                      key={nodeId}
+                      onClick={() => {
+                        setGlobalDeniedReason(
+                          deniedReasonForTuningWrite(
+                            currentRole,
+                            ue.operatorEditable ? 'operational' : 'engineering'
+                          )
+                        );
+                        setEditingGlobal({
+                          nodeId,
+                          title: `${ue.name}${ue.description ? ` — ${ue.description}` : ''} [${ue.minValue} .. ${ue.maxValue}]`,
+                          currentValue: numericVal,
+                          unit: ue.units || undefined,
+                        });
+                      }}
+                      className="p-3 rounded-lg bg-slate-950/70 border border-slate-700/80 hover:border-sky-400/70 cursor-pointer transition flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold text-slate-100 text-xs">{ue.name}</span>
+                          {!ue.operatorEditable && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-amber-950/60 text-amber-300 border border-amber-500/30">
+                              Eng
+                            </span>
+                          )}
+                        </div>
+                        {ue.description && (
+                          <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                            {ue.description}
+                          </div>
+                        )}
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="font-mono font-bold text-base text-sky-300 tabular-nums">
+                          {formatNumber(numericVal, 3)}
+                        </div>
+                        {ue.units && (
+                          <div className="text-[10px] text-slate-500">{ue.units}</div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* GLOBAL CONTROLLER PARAMETERS */}
           <div className="bg-slate-900/50 rounded-xl border-2 border-slate-700/50 overflow-hidden shadow-lg">

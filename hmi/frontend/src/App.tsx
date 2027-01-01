@@ -9,6 +9,7 @@ import { TrendsTab } from './components/TrendsTab';
 import { TuningTab } from './components/TuningTab';
 import { ManageTab } from './components/ManageTab';
 import { IdentifyTab } from './components/IdentifyTab';
+import { CalcsTab } from './components/CalcsTab';
 import { ModelsTab } from './components/ModelsTab';
 import { PlantOverview } from './components/PlantOverview';
 import { SettingsView } from './components/SettingsView';
@@ -582,7 +583,7 @@ function App() {
     const canAdmin = role === 'admin';
 
     const tabs = canEngineer
-        ? ["Overview", "Trends", "Models", "Tuning", "Identify", "Manage", "Details"]
+        ? ["Overview", "Trends", "Models", "Tuning", "Identify", "Calcs", "Manage", "Details"]
         : canOperate
             ? ["Overview", "Trends", "Models", "Tuning", "Details"]
             : ["Overview", "Trends", "Models", "Details"];
@@ -852,6 +853,18 @@ function App() {
                                 cvList={cvList}
                                 mvList={mvList}
                                 descriptions={descriptions}
+                                currentRole={role}
+                            />
+                        </div>
+                    )}
+                    {activeTab === "Calcs" && canEngineer && (
+                        <div className="animate-in fade-in duration-300">
+                            <CalcsTab
+                                systemPrefix={systemPrefix}
+                                wsRef={ws}
+                                cvList={cvList}
+                                mvList={mvList}
+                                dvList={dvList}
                                 currentRole={role}
                             />
                         </div>
