@@ -1,0 +1,1428 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AuTHRity — Open-Source Industrial APC &amp; DMC Platform in Rust</title>
+  <meta
+    name="description"
+    content="AuTHRity is an end-to-end, vendor-neutral industrial Advanced Process Control (APC / DMC) platform in Rust over OPC UA — featuring Model Studio, a Clarabel Two-Stage LP/QP DMC engine, Controller Host, Web HMI, and nonlinear Virtual Plants."
+  />
+  <meta property="og:title" content="AuTHRity — Industrial APC &amp; DMC Platform in Rust" />
+  <meta
+    property="og:description"
+    content="Step-test identification, RGA conditioning, Two-Stage Ranked LP/QP + Dynamic QP DMC control over pure native DCS Remote Cascade (OPC UA)."
+  />
+  <meta property="og:image" content="assets/studio-master-matrix.png" />
+  <meta property="og:type" content="website" />
+  <link rel="icon" type="image/svg+xml" href="assets/authrity-icon.svg" />
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg-elev: #0c1220;
+      --bg-card: #101829;
+      --bg-card-hover: #152036;
+      --border: rgba(148, 163, 184, 0.14);
+      --border-strong: rgba(148, 163, 184, 0.26);
+      --text: #f1f5f9;
+      --text-dim: #94a3b8;
+      --text-muted: #64748b;
+      --cyan: #38bdf8;
+      --emerald: #34d399;
+      --indigo: #6366f1;
+      --indigo-soft: #818cf8;
+      --amber: #fbbf24;
+      --violet: #a78bfa;
+      --radius: 14px;
+      --radius-sm: 9px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Oxygen, Ubuntu, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; color-scheme: dark; }
+
+    body {
+      font-family: var(--sans);
+      background-color: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    /* Subtle control-room engineering grid backdrop */
+    .grid-bg {
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background-image:
+        radial-gradient(ellipse 75% 45% at 50% -10%, rgba(56, 189, 248, 0.13), transparent 70%),
+        radial-gradient(ellipse 50% 40% at 85% 15%, rgba(99, 102, 241, 0.12), transparent 65%),
+        linear-gradient(rgba(148, 163, 184, 0.04) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(148, 163, 184, 0.04) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px;
+    }
+
+    a { color: inherit; text-decoration: none; }
+    code, pre { font-family: var(--mono); }
+
+    .container {
+      width: 100%;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* --- TOP NAVIGATION --- */
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      background: rgba(7, 11, 20, 0.78);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .nav-inner {
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      font-size: 1.08rem;
+    }
+
+    .brand img {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.22);
+    }
+
+    .brand-tag {
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      font-weight: 700;
+      color: var(--cyan);
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      padding: 2px 7px;
+      border-radius: 999px;
+      letter-spacing: 0.06em;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      font-size: 0.88rem;
+      color: var(--text-dim);
+      font-weight: 500;
+    }
+
+    .nav-links a:hover { color: var(--text); }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: var(--radius-sm);
+      font-size: 0.88rem;
+      font-weight: 700;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .btn:active { transform: translateY(1px); }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #4f46e5, #0284c7);
+      color: #fff;
+      box-shadow: 0 6px 24px rgba(56, 189, 248, 0.22);
+    }
+
+    .btn-primary:hover {
+      background: linear-gradient(135deg, #6366f1, #0ea5e9);
+      box-shadow: 0 8px 28px rgba(56, 189, 248, 0.34);
+    }
+
+    .btn-ghost {
+      background: rgba(15, 23, 42, 0.72);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+
+    .btn-ghost:hover {
+      background: rgba(30, 41, 59, 0.85);
+      border-color: rgba(148, 163, 184, 0.45);
+    }
+
+    .btn-sm { padding: 7px 13px; font-size: 0.82rem; }
+
+    /* --- HERO --- */
+    .hero {
+      padding: 68px 0 42px;
+      text-align: center;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--emerald);
+      background: rgba(52, 211, 153, 0.08);
+      border: 1px solid rgba(52, 211, 153, 0.28);
+      padding: 5px 13px;
+      border-radius: 999px;
+      margin-bottom: 22px;
+    }
+
+    .eyebrow-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 10px var(--emerald);
+    }
+
+    .hero h1 {
+      font-size: clamp(2.1rem, 4.6vw, 3.65rem);
+      font-weight: 850;
+      line-height: 1.09;
+      letter-spacing: -0.03em;
+      max-width: 920px;
+      margin: 0 auto 20px;
+    }
+
+    .gradient-text {
+      background: linear-gradient(95deg, #38bdf8 0%, #34d399 52%, #818cf8 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    .hero-sub {
+      font-size: clamp(1rem, 1.5vw, 1.15rem);
+      color: var(--text-dim);
+      max-width: 760px;
+      margin: 0 auto 30px;
+    }
+
+    .hero-ctas {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+      margin-bottom: 34px;
+    }
+
+    .spec-strip {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+      margin-bottom: 42px;
+    }
+
+    .spec-pill {
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--text-dim);
+      background: rgba(15, 23, 42, 0.75);
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 8px;
+    }
+
+    .spec-pill strong { color: var(--text); font-weight: 700; }
+
+    /* --- INTERACTIVE SHOWCASE STAGE --- */
+    .stage-shell {
+      background: linear-gradient(180deg, rgba(16, 24, 41, 0.92), rgba(10, 15, 28, 0.96));
+      border: 1px solid var(--border-strong);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 30px 90px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(56, 189, 248, 0.08);
+      text-align: left;
+    }
+
+    .stage-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 12px 14px;
+      background: rgba(7, 11, 20, 0.85);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .stage-tab {
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      font-weight: 700;
+      color: var(--text-dim);
+      background: transparent;
+      border: 1px solid transparent;
+      padding: 7px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .stage-tab:hover {
+      color: var(--text);
+      background: rgba(30, 41, 59, 0.6);
+    }
+
+    .stage-tab.active {
+      color: var(--cyan);
+      background: rgba(56, 189, 248, 0.11);
+      border-color: rgba(56, 189, 248, 0.35);
+    }
+
+    .stage-viewport {
+      position: relative;
+      background: #0b101b;
+      cursor: zoom-in;
+      overflow: hidden;
+    }
+
+    .stage-viewport img {
+      display: block;
+      width: 100%;
+      height: auto;
+      max-height: 660px;
+      object-fit: contain;
+      background: #0b101b;
+    }
+
+    .stage-zoom-hint {
+      position: absolute;
+      right: 14px;
+      bottom: 14px;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--text);
+      background: rgba(7, 11, 20, 0.82);
+      border: 1px solid var(--border-strong);
+      padding: 5px 10px;
+      border-radius: 6px;
+      pointer-events: none;
+    }
+
+    .stage-caption {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-top: 1px solid var(--border);
+      background: rgba(12, 18, 32, 0.9);
+    }
+
+    .stage-caption-title {
+      font-weight: 750;
+      font-size: 0.95rem;
+      color: var(--text);
+    }
+
+    .stage-caption-desc {
+      font-size: 0.84rem;
+      color: var(--text-dim);
+      margin-top: 2px;
+    }
+
+    .stage-badge {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(99, 102, 241, 0.14);
+      border: 1px solid rgba(99, 102, 241, 0.35);
+      color: var(--indigo-soft);
+      white-space: nowrap;
+    }
+
+    /* --- SECTIONS --- */
+    section {
+      padding: 74px 0;
+    }
+
+    .section-head {
+      max-width: 760px;
+      margin-bottom: 36px;
+    }
+
+    .section-kicker {
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--cyan);
+      margin-bottom: 8px;
+    }
+
+    .section-head h2 {
+      font-size: clamp(1.55rem, 3vw, 2.3rem);
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      line-height: 1.18;
+      margin-bottom: 10px;
+    }
+
+    .section-head p {
+      color: var(--text-dim);
+      font-size: 0.98rem;
+    }
+
+    /* --- PILLARS GRID --- */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+      transition: border-color 0.18s ease, background 0.18s ease, transform 0.18s ease;
+    }
+
+    .card:hover {
+      border-color: var(--border-strong);
+      background: var(--bg-card-hover);
+    }
+
+    .card-kicker {
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 10px;
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 6px;
+    }
+
+    .k-cyan { color: var(--cyan); background: rgba(56, 189, 248, 0.11); border: 1px solid rgba(56, 189, 248, 0.25); }
+    .k-emerald { color: var(--emerald); background: rgba(52, 211, 153, 0.11); border: 1px solid rgba(52, 211, 153, 0.25); }
+    .k-indigo { color: var(--indigo-soft); background: rgba(99, 102, 241, 0.12); border: 1px solid rgba(99, 102, 241, 0.28); }
+    .k-amber { color: var(--amber); background: rgba(251, 191, 36, 0.1); border: 1px solid rgba(251, 191, 36, 0.26); }
+
+    .card h3 {
+      font-size: 1.08rem;
+      font-weight: 750;
+      margin-bottom: 8px;
+      letter-spacing: -0.01em;
+    }
+
+    .card p {
+      font-size: 0.9rem;
+      color: var(--text-dim);
+    }
+
+    .spec-list {
+      list-style: none;
+      margin-top: 14px;
+      display: grid;
+      gap: 7px;
+      font-size: 0.85rem;
+      color: #cbd5e1;
+    }
+
+    .spec-list li {
+      position: relative;
+      padding-left: 16px;
+    }
+
+    .spec-list li::before {
+      content: "›";
+      position: absolute;
+      left: 0;
+      color: var(--cyan);
+      font-weight: 800;
+    }
+
+    /* --- INTERACTIVE ARCHITECTURE TOPOLOGY --- */
+    .arch-layout {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 20px;
+      align-items: stretch;
+    }
+
+    .arch-diagram {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+      display: grid;
+      gap: 14px;
+    }
+
+    .arch-row {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .arch-node {
+      text-align: left;
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      border-radius: 11px;
+      padding: 14px 16px;
+      cursor: pointer;
+      color: var(--text);
+      transition: all 0.16s ease;
+    }
+
+    .arch-node:hover {
+      border-color: var(--cyan);
+      background: var(--bg-card-hover);
+    }
+
+    .arch-node.active {
+      border-color: var(--emerald);
+      background: rgba(52, 211, 153, 0.08);
+      box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.35), 0 10px 28px rgba(0, 0, 0, 0.35);
+    }
+
+    .arch-node-role {
+      font-family: var(--mono);
+      font-size: 0.67rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--cyan);
+      margin-bottom: 3px;
+    }
+
+    .arch-node-name {
+      font-weight: 800;
+      font-size: 0.96rem;
+    }
+
+    .arch-node-sub {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .arch-link {
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      color: var(--text-dim);
+      text-align: center;
+      line-height: 1.3;
+      padding: 0 4px;
+    }
+
+    .arch-link span {
+      display: block;
+      color: var(--cyan);
+      font-weight: 700;
+    }
+
+    .arch-inspector {
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .arch-inspector h3 {
+      font-size: 1.2rem;
+      font-weight: 800;
+      margin: 8px 0 8px;
+    }
+
+    .arch-inspector p {
+      font-size: 0.9rem;
+      color: var(--text-dim);
+    }
+
+    .arch-meta {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      color: var(--text-dim);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .arch-meta span {
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid var(--border);
+      padding: 4px 8px;
+      border-radius: 6px;
+    }
+
+    /* --- VIRTUAL PLANTS --- */
+    .vp-dims {
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--emerald);
+      margin-bottom: 10px;
+      font-weight: 700;
+    }
+
+    /* --- QUICK START CODE TABS --- */
+    .qs-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .qs-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 12px 14px;
+      background: rgba(7, 11, 20, 0.8);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .qs-tab {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-dim);
+      background: transparent;
+      border: 1px solid transparent;
+      padding: 7px 13px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+
+    .qs-tab.active {
+      color: var(--emerald);
+      background: rgba(52, 211, 153, 0.1);
+      border-color: rgba(52, 211, 153, 0.32);
+    }
+
+    .qs-panel {
+      display: none;
+      padding: 22px 24px;
+    }
+
+    .qs-panel.active { display: block; }
+
+    .qs-panel p {
+      color: var(--text-dim);
+      font-size: 0.9rem;
+      margin-bottom: 14px;
+    }
+
+    .code-block {
+      position: relative;
+      background: #060a12;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 18px;
+      overflow-x: auto;
+      font-size: 0.82rem;
+      line-height: 1.65;
+      color: #e2e8f0;
+    }
+
+    .copy-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      font-weight: 700;
+      color: var(--text-dim);
+      background: rgba(15, 23, 42, 0.92);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 4px 10px;
+      cursor: pointer;
+    }
+
+    .copy-btn:hover { color: var(--text); border-color: var(--cyan); }
+
+    /* --- SAFETY & COMMUNITY --- */
+    .safety-banner {
+      background: rgba(251, 191, 36, 0.06);
+      border: 1px solid rgba(251, 191, 36, 0.28);
+      border-radius: var(--radius);
+      padding: 18px 22px;
+      display: flex;
+      gap: 14px;
+      align-items: flex-start;
+      margin-top: 28px;
+    }
+
+    .safety-tag {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      font-weight: 800;
+      color: var(--amber);
+      background: rgba(251, 191, 36, 0.14);
+      padding: 3px 8px;
+      border-radius: 6px;
+      white-space: nowrap;
+      margin-top: 2px;
+    }
+
+    .safety-banner p {
+      font-size: 0.86rem;
+      color: #cbd5e1;
+    }
+
+    /* --- FOOTER --- */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 38px 0 54px;
+      color: var(--text-muted);
+      font-size: 0.84rem;
+    }
+
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 20px;
+    }
+
+    .footer-links a:hover { color: var(--text); }
+
+    /* --- LIGHTBOX MODAL --- */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(4, 7, 14, 0.92);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    .lightbox.open { display: flex; }
+
+    .lightbox-inner {
+      max-width: 96vw;
+      max-height: 92vh;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .lightbox-inner img {
+      max-width: 96vw;
+      max-height: 82vh;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.75);
+    }
+
+    .lightbox-bar {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      font-size: 0.86rem;
+      color: var(--text-dim);
+    }
+
+    @media (max-width: 920px) {
+      .grid-2, .grid-3, .arch-layout { grid-template-columns: 1fr; }
+      .nav-links { display: none; }
+      .arch-row { grid-template-columns: 1fr; }
+      .arch-link { padding: 4px 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="grid-bg" aria-hidden="true"></div>
+
+  <!-- NAVIGATION -->
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="#">
+        <img src="assets/authrity-icon.svg" alt="AuTHRity emblem" />
+        <span>AuTHRity</span>
+        <span class="brand-tag">RUST · OPC UA</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#showcase">Showcase</a>
+        <a href="#pillars">Control Engine</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#virtual-plants">Virtual Plants</a>
+        <a href="#quickstart">Quick Start</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn btn-ghost btn-sm" href="https://github.com/THR-David/AuTHRity-APC" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-primary btn-sm" href="https://github.com/THR-David/AuTHRity-APC/releases/latest" target="_blank" rel="noopener">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- HERO -->
+    <section class="hero">
+      <div class="container">
+        <div class="eyebrow">
+          <span class="eyebrow-dot"></span>
+          Open-Source Industrial APC · Apache-2.0
+        </div>
+        <h1>
+          Multivariable <span class="gradient-text">DMC Control</span>,<br />
+          Built for Real Process Engineers.
+        </h1>
+        <p class="hero-sub">
+          AuTHRity is an end-to-end, vendor-neutral Advanced Process Control platform written in Rust — spanning step-test conditioning, Multi-TTSS Subspace &amp; FIR identification, Visual RGA analysis, Two-Stage Ranked LP/QP + Dynamic QP execution, and a real-time Web HMI over pure native DCS Remote Cascade.
+        </p>
+
+        <div class="hero-ctas">
+          <a class="btn btn-primary" href="https://github.com/THR-David/AuTHRity-APC/releases/latest" target="_blank" rel="noopener">
+            Download Latest Release
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/THR-David/AuTHRity-APC" target="_blank" rel="noopener">
+            Explore Source on GitHub
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/THR-David/AuTHRity-APC/discussions" target="_blank" rel="noopener">
+            Join Discussions
+          </a>
+        </div>
+
+        <div class="spec-strip">
+          <div class="spec-pill"><strong>Solver:</strong> Clarabel Two-Stage LP/QP + Sparse Dynamic QP</div>
+          <div class="spec-pill"><strong>DCS Contract:</strong> Pure Native RCAS (<code>Mode == 3</code>, split <code>SP</code> / <code>SP_Target</code>)</div>
+          <div class="spec-pill"><strong>Workbench:</strong> Native 60 FPS Rust / <code>egui</code> Model Studio</div>
+          <div class="spec-pill"><strong>Runtime:</strong> Single-Binary Linux &amp; Windows Services</div>
+        </div>
+
+        <!-- INTERACTIVE SCREENSHOT STAGE -->
+        <div class="stage-shell" id="showcase">
+          <div class="stage-tabs" role="tablist" aria-label="Platform screenshots">
+            <button class="stage-tab active" data-shot="0" role="tab" aria-selected="true">Master Model Matrix</button>
+            <button class="stage-tab" data-shot="1" role="tab" aria-selected="false">Dynamic DMC Simulator</button>
+            <button class="stage-tab" data-shot="2" role="tab" aria-selected="false">Live Web HMI Overview</button>
+            <button class="stage-tab" data-shot="3" role="tab" aria-selected="false">Subspace &amp; FIR Bank</button>
+            <button class="stage-tab" data-shot="4" role="tab" aria-selected="false">Validation &amp; Residuals</button>
+            <button class="stage-tab" data-shot="5" role="tab" aria-selected="false">Multi-Unit Plant Overview</button>
+          </div>
+          <div class="stage-viewport" id="stageViewport" title="Click to inspect full resolution">
+            <img
+              id="stageImg"
+              src="assets/studio-master-matrix.png"
+              alt="AuTHRity Model Studio — Master Step-Response Matrix"
+            />
+            <span class="stage-zoom-hint">Click to zoom · Full resolution</span>
+          </div>
+          <div class="stage-caption">
+            <div>
+              <div class="stage-caption-title" id="stageTitle">Model Studio — Master Step-Response Matrix</div>
+              <div class="stage-caption-desc" id="stageDesc">
+                VP_Splitter (9 CV × 5 MV + 1 DV) with Typical Move scaling, integrating Ramp CV rate readout (EU/min), Curve Workbench, and live RGA collinearity health.
+              </div>
+            </div>
+            <span class="stage-badge" id="stageBadge">MODEL STUDIO</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CORE ENGINEERING PILLARS -->
+    <section id="pillars">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Built for Plant Reality</div>
+          <h2>Zero black-box heuristics. Clean, auditable control engineering.</h2>
+          <p>
+            Every design choice in AuTHRity follows modern refinery and chemical APC practice — transparent step-response physics, strict DCS ownership of safety &amp; modes, and exact solver parity between offline simulation and live plant execution.
+          </p>
+        </div>
+
+        <div class="grid-2">
+          <article class="card">
+            <span class="card-kicker k-emerald">APC Engine · Clarabel</span>
+            <h3>Two-Stage Ranked LP/QP &amp; Sparse Dynamic QP</h3>
+            <p>
+              Separates steady-state economic optimization from dynamic path tracking using exact non-parametric step-response models — no fragile parametric approximations.
+            </p>
+            <ul class="spec-list">
+              <li>Lexicographic split High/Low CV priority ranks with <code>SS ECE</code> and <code>Dyn ECE</code> tuning</li>
+              <li>Pure <code>[Low, High]</code> Setpoint/Zone bounds &amp; zero-slope steady-state balance for integrating Ramp CVs</li>
+              <li>Non-uniform increasing-spacing move blocking across ~75% of horizon <code>P</code> + live <code>Robustness</code> dial</li>
+              <li>2-state DARE Kalman disturbance observers (<code>OutputStep</code>, <code>InputDisturbance</code>, <code>OutputRamp</code>), deadtime-compensated &amp; intermittent GC analyzer bias, plus invertible PWL/Log nonlinear transforms</li>
+            </ul>
+          </article>
+
+          <article class="card">
+            <span class="card-kicker k-cyan">DCS Interface · OPC UA</span>
+            <h3>Pure Native DCS Remote Cascade (RCAS)</h3>
+            <p>
+              The DCS retains absolute authority over loop modes, limits, and safety interlocks. AuTHRity never attempts to force PID modes over OPC UA.
+            </p>
+            <ul class="spec-list">
+              <li>Engagement gated strictly on native DCS <code>Mode == 3</code> (zero <code>ModeTarget</code> tags)</li>
+              <li>Split unidirectional <code>SP</code> (DCS → APC) and <code>SP_Target</code> (APC → DCS) with automatic bumpless echo whenever off, local, or shedding</li>
+              <li>Directional valve-saturation &amp; <code>|PV − SP|</code> anti-windup clamping inside both Stage 1 and Stage 2</li>
+              <li>Live heartbeat watchdog, minimum good CV/MV checks, Phase-0 Operational Interlocks, and graceful bumpless shutdown on service stop</li>
+            </ul>
+          </article>
+
+          <article class="card">
+            <span class="card-kicker k-indigo">Offline Workbench · 60 FPS Native</span>
+            <h3>AuTHRity Model Studio</h3>
+            <p>
+              A single native Rust/<code>egui</code> CAD workstation that takes raw plant step-test data all the way to validated SHA-256 deployment bundles.
+            </p>
+            <ul class="spec-list">
+              <li>Sacred immutable raw data (<code>.clc</code>, CSV/TXT, QuestDB) with auditable interpolation edits, bad-data slices, and calculated vectors</li>
+              <li>Multi-TTSS Block-Hankel SVD Subspace (Real Schur stabilized + Output-Error B-refit) &amp; Regularized FIR with Clarabel QP exact steady-state gain constraints</li>
+              <li>Convoluted Cases (cascade convolution &amp; linear synthesis), Visual 2×2 &amp; Non-Square SVD RGA Gain Matrix, and Direct + Priced-CV LP Cost Calculator</li>
+              <li>In-process Stage-1 Steady-State Simulator, interactive Closed-Loop Dynamic Simulator (with Pop-Out Trend Wall), and atomic gzip <code>.amsp</code> multi-controller workspaces</li>
+            </ul>
+          </article>
+
+          <article class="card">
+            <span class="card-kicker k-amber">Commissioning &amp; Operations</span>
+            <h3>Identify, Online Calculations &amp; Multi-Host HMI</h3>
+            <p>
+              Purpose-built tools for commissioning new units, adapting economics online, and operating multiple controllers across distributed hosts.
+            </p>
+            <ul class="spec-list">
+              <li><strong>AuTHRity Identify (Mode 3):</strong> Engineer-only bounded multivariable step-testing with per-MV safe envelopes, test groups, and opt-in CV protection guards</li>
+              <li><strong>Online Pre/Post-Solve Calculations &amp; User Entries:</strong> safe declarative formulas for live stream/utility pricing, Summer/Winter mode switches, derived CV PVs, dynamic ratio limits, and KPIs — hot-editable in the HMI</li>
+              <li><strong>Web HMI:</strong> Role-based access (Viewer / Operator / Engineer / Admin), ISA-101 liveness &amp; sidebar indicators, live prediction plots, and per-MV commissioning Service ON/OFF toggles</li>
+              <li><strong>Single-Gateway Controller Host:</strong> versioned models, automatic non-destructive OPC UA YAML merge, safe boot auto-resume (<code>OFF</code>/<code>OPEN LOOP</code>), and multi-host fan-out</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- INTERACTIVE ARCHITECTURE TOPOLOGY -->
+    <section id="architecture">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">System Topology</div>
+          <h2>Clean separation between modeling, supervision, runtime, and DCS.</h2>
+          <p>
+            Click any service in the control hierarchy below to inspect its responsibilities, protocol contract, and deployment footprint.
+          </p>
+        </div>
+
+        <div class="arch-layout">
+          <div class="arch-diagram">
+            <div class="arch-row">
+              <button class="arch-node active" data-arch="dcs">
+                <div class="arch-node-role">Plant Layer</div>
+                <div class="arch-node-name">DCS / PLC / Virtual Plant</div>
+                <div class="arch-node-sub">Owns RCAS Mode, Safety &amp; PID Loops</div>
+              </button>
+              <div class="arch-link">
+                <span>OPC UA</span>
+                SP / SP_Target<br />Mode == 3
+              </div>
+              <button class="arch-node" data-arch="opcua">
+                <div class="arch-node-role">Data Bus</div>
+                <div class="arch-node-name">authrity-opcua-server</div>
+                <div class="arch-node-sub">TCP :4855 · Merge API :9090</div>
+              </button>
+            </div>
+
+            <div class="arch-row">
+              <button class="arch-node" data-arch="studio">
+                <div class="arch-node-role">Offline Engineering</div>
+                <div class="arch-node-name">authrity-model-studio</div>
+                <div class="arch-node-sub">Native Rust / egui · .amsp &amp; .zip</div>
+              </button>
+              <div class="arch-link">
+                <span>HTTP :8080</span>
+                Deploy .json / .zip<br />Pull Snapshots
+              </div>
+              <button class="arch-node" data-arch="host">
+                <div class="arch-node-role">Single-Gateway Supervisor</div>
+                <div class="arch-node-name">controller_host</div>
+                <div class="arch-node-sub">Multi-Host · Auto-Resume · Watchdog</div>
+              </button>
+            </div>
+
+            <div class="arch-row">
+              <button class="arch-node" data-arch="hmi">
+                <div class="arch-node-role">Operations &amp; Tuning</div>
+                <div class="arch-node-name">authrity-hmi</div>
+                <div class="arch-node-sub">Axum + React · WebSocket :3000</div>
+              </button>
+              <div class="arch-link">
+                <span>Spawns &amp; Monitors</span>
+                1 Worker Process<br />per Controller
+              </div>
+              <button class="arch-node" data-arch="engine">
+                <div class="arch-node-role">Real-Time DMC Worker</div>
+                <div class="arch-node-name">authrity-apc-engine</div>
+                <div class="arch-node-sub">Clarabel LP/QP · Calcs · Identify</div>
+              </button>
+            </div>
+          </div>
+
+          <aside class="arch-inspector" aria-live="polite">
+            <div>
+              <span class="card-kicker k-emerald" id="archRole">Plant Layer</span>
+              <h3 id="archTitle">DCS / PLC / Virtual Plant</h3>
+              <p id="archDesc">
+                Acts as an OPC UA client with complete ownership of regulatory PID loops, valve clamps, and safety trips. Writes live PV, SP, OP, and native DCS Mode (0=Manual, 1=Auto, 2=Cascade, 3=RCAS) and accepts SP_Target only while in RCAS with an active APC heartbeat.
+              </p>
+              <ul class="spec-list" id="archPoints">
+                <li>Zero ModeTarget nodes — operator or DCS interlock always wins</li>
+                <li>Bumpless transfer guaranteed by SP_Target echoing live SP whenever not in RCAS</li>
+                <li>Shipped with 3 nonlinear Virtual Plants for full closed-loop testing</li>
+              </ul>
+            </div>
+            <div class="arch-meta" id="archMeta">
+              <span>Protocol: OPC UA Binary</span>
+              <span>Security: Basic256Sha256 / SignAndEncrypt</span>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- INCLUDED VIRTUAL PLANTS -->
+    <section id="virtual-plants">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Test End-to-End Out of the Box</div>
+          <h2>Three 100% original nonlinear virtual plants &amp; step-test datasets.</h2>
+          <p>
+            Every release bundles ready-to-open <code>.amsp</code> Model Studio projects and raw step-test CSVs so you can test identification, RGA conditioning, simulation, and live closed-loop OPC UA control immediately.
+          </p>
+        </div>
+
+        <div class="grid-3">
+          <article class="card">
+            <span class="card-kicker k-cyan">Distillation · 31-Stage VLE</span>
+            <h3>VP_Splitter</h3>
+            <div class="vp-dims">5 MV × 1 DV × 9 CV · Ts = 20s · 120h CSV</div>
+            <p>
+              Nonlinear tray-by-tray C3/C4 splitter with Francis weir hydraulics, floating pressure vs. flooding ΔP, integrating drum level (Ramp CV), GC analyzer deadtime, and valve saturation.
+            </p>
+            <ul class="spec-list">
+              <li><code>FC_FEED_SP</code> MV/DV-switchable for feed maximization</li>
+              <li><code>TI_FEED_PV</code> thermal feed-quality disturbance</li>
+              <li>Logarithmic trace-impurity nonlinearity</li>
+            </ul>
+          </article>
+
+          <article class="card">
+            <span class="card-kicker k-indigo">Benchmark · Prett &amp; Morari (1987)</span>
+            <h3>VP_HeavyOilFractionator</h3>
+            <div class="vp-dims">3 MV × 2 DV × 7 CV · Ts = 60s · 160h CSV</div>
+            <p>
+              Classic Shell Heavy Oil Fractionator benchmark featuring 27–28 minute composition deadtimes, strong multivariable coupling, and bottoms reflux duty minimization.
+            </p>
+            <ul class="spec-list">
+              <li>Live <code>Eps1..Eps3</code> parametric gain-mismatch dials</li>
+              <li>Tests Robustness detuning &amp; Kalman bias observers</li>
+              <li>Ideal testbed for AuTHRity Identify campaigns</li>
+            </ul>
+          </article>
+
+          <article class="card">
+            <span class="card-kicker k-emerald">Fired Heater · Fast Loop</span>
+            <h3>VP_PassBalancing</h3>
+            <div class="vp-dims">6 MV × 0 DV × 7 CV · Ts = 10s</div>
+            <p>
+              Six-pass fired heater outlet temperature equalizer with a Rank-1 zero-sum bias constraint (<code>Sum_Bias</code>) and switchable cyclic pass-coking disturbances.
+            </p>
+            <ul class="spec-list">
+              <li>Rapid 2-minute live closed-loop demonstrations</li>
+              <li>Plus optional local <code>[generic_plant]</code> runner for any private step-response JSON</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- QUICK START -->
+    <section id="quickstart">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Get Running in Minutes</div>
+          <h2>Pre-built binaries, Proxmox LXC one-liner, or build from source.</h2>
+          <p>
+            Try Model Studio standalone with zero servers, spin up a continuous Linux/Proxmox lab node, or compile the full Rust workspace directly.
+          </p>
+        </div>
+
+        <div class="qs-box">
+          <div class="qs-tabs" role="tablist">
+            <button class="qs-tab active" data-qs="demo" role="tab">1. Pre-Built Demo (Win / Linux)</button>
+            <button class="qs-tab" data-qs="proxmox" role="tab">2. Proxmox VE LXC / Linux systemd</button>
+            <button class="qs-tab" data-qs="source" role="tab">3. Build From Source (Rust)</button>
+          </div>
+
+          <div class="qs-panel active" id="qs-demo">
+            <p>
+              Download pre-built Windows or Linux archives from <a href="https://github.com/THR-David/AuTHRity-APC/releases/latest" target="_blank" rel="noopener" style="color:var(--cyan);text-decoration:underline;">GitHub Releases</a> — no Rust or Node.js toolchain required.
+            </p>
+            <div class="code-block">
+              <button class="copy-btn" data-copy="code-demo">Copy</button>
+              <pre id="code-demo"># Model Studio (standalone offline workbench + sample_projects/ &amp; sample_datasets/)
+./authrity-model-studio
+
+# Full Runtime Suite (OPC UA Server + Controller Host + APC Engine + Web HMI + Virtual Plant)
+./start-demo.sh          # Linux  (or double-click start-demo.bat on Windows)
+# Open http://localhost:3000  (default bootstrap login: admin / password)</pre>
+            </div>
+          </div>
+
+          <div class="qs-panel" id="qs-proxmox">
+            <p>
+              Spin up a ready-to-run Debian/Ubuntu LXC on Proxmox VE (prompts for <strong>Full Stack</strong> or lean <strong>Controller Host Only</strong> for multi-host testing), with safe in-place upgrades via <code>authrity-update</code>.
+            </p>
+            <div class="code-block">
+              <button class="copy-btn" data-copy="code-proxmox">Copy</button>
+              <pre id="code-proxmox"># Run on your Proxmox host shell:
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/THR-David/AuTHRity-APC/main/deploy/systemd/proxmox-create-lxc.sh)"
+
+# Upgrade any running LXC in place (preserves configs, PKI certs, SQLite DB &amp; models):
+pct exec &lt;CTID&gt; -- authrity-update</pre>
+            </div>
+          </div>
+
+          <div class="qs-panel" id="qs-source">
+            <p>
+              AuTHRity is a single root Cargo workspace (Rust 1.94+ and Node.js 20+ for the HMI frontend).
+            </p>
+            <div class="code-block">
+              <button class="copy-btn" data-copy="code-source">Copy</button>
+              <pre id="code-source">git clone https://github.com/THR-David/AuTHRity-APC.git
+cd AuTHRity-APC
+
+# Launch Model Studio immediately (release recommended for 60 FPS &amp; fast SVD):
+cargo run --release -p authrity-model-studio
+
+# Run the full test suite across all 6 crates:
+cargo test --release --workspace</pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="safety-banner">
+          <span class="safety-tag">SAFETY NOTICE</span>
+          <p>
+            AuTHRity is <strong>supervisory Advanced Process Control software only</strong> — it is not a SIL-rated safety controller. Always enforce physical limit blocks, range clamps, rate-of-change limits, and heartbeat watchdogs inside your DCS/PLC.
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- FOOTER -->
+  <footer>
+    <div class="container footer-inner">
+      <div class="brand" style="font-size:0.95rem;">
+        <img src="assets/authrity-icon.svg" alt="" style="width:26px;height:26px;" />
+        <span>AuTHRity</span>
+        <span style="font-weight:400;color:var(--text-muted);">· Apache-2.0 License</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/THR-David/AuTHRity-APC" target="_blank" rel="noopener">Repository</a>
+        <a href="https://github.com/THR-David/AuTHRity-APC/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/THR-David/AuTHRity-APC/discussions" target="_blank" rel="noopener">Discussions</a>
+        <a href="https://github.com/THR-David/AuTHRity-APC/issues" target="_blank" rel="noopener">Issues</a>
+        <a href="https://github.com/THR-David/AuTHRity-APC/blob/main/SYSTEM_OVERVIEW.md" target="_blank" rel="noopener">System Docs</a>
+        <a href="https://github.com/THR-David/AuTHRity-APC/blob/main/apc_engine/DCS_ADAPTER_GUIDE.md" target="_blank" rel="noopener">DCS RCAS Guide</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- LIGHTBOX -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Full resolution screenshot">
+    <div class="lightbox-inner">
+      <img id="lightboxImg" src="" alt="" />
+      <div class="lightbox-bar">
+        <span id="lightboxCaption"></span>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-ghost btn-sm" id="lbPrev" type="button">← Prev</button>
+          <button class="btn btn-ghost btn-sm" id="lbNext" type="button">Next →</button>
+          <button class="btn btn-ghost btn-sm" id="lbClose" type="button">Close (Esc)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const SHOTS = [
+        {
+          src: "assets/studio-master-matrix.png",
+          title: "Model Studio — Master Step-Response Matrix",
+          desc: "VP_Splitter (9 CV × 5 MV + 1 DV) with Typical Move scaling, integrating Ramp CV rate readout (EU/min), Curve Workbench, and live RGA collinearity health.",
+          badge: "MODEL STUDIO"
+        },
+        {
+          src: "assets/studio-simulator.png",
+          title: "Model Studio — Closed-Loop Dynamic DMC Simulator",
+          desc: "In-process Clarabel Stage-1/Stage-2 solver with live move-rate clamps, active limit badges, directional anti-windup testing, and multi-variable Horizon Trend Wall.",
+          badge: "SIMULATION"
+        },
+        {
+          src: "assets/hmi-overview.png",
+          title: "Web HMI — Live Controller Overview & Prediction Horizon",
+          desc: "Real-time operator view of VP_Splitter showing CV/DV/MV status, pure native DCS RCAS mode, Stage-1 steady-state targets, and normalized CV/MV horizon trajectories.",
+          badge: "WEB HMI"
+        },
+        {
+          src: "assets/studio-identification.png",
+          title: "Model Studio — Multi-TTSS Subspace & FIR Identification Bank",
+          desc: "Compare Block-Hankel SVD Subspace and Regularized FIR candidates across multiple TTSS windows with R², RMSE, steady-state gain tables, and overlaid step curves.",
+          badge: "IDENTIFICATION"
+        },
+        {
+          src: "assets/studio-predict.png",
+          title: "Model Studio — Step-Test Validation & Residual Analysis",
+          desc: "Full-canvas measured vs. predicted response validation with residual diagnostics across 120 hours of nonlinear distillation step-test data.",
+          badge: "VALIDATION"
+        },
+        {
+          src: "assets/hmi-plant-overview.png",
+          title: "Web HMI — Multi-Controller Plant Overview",
+          desc: "Supervisory overview across all deployed controllers with ISA-101 liveness & sidebar status indicators, countdown timers, and guarded operator mode controls.",
+          badge: "PLANT OVERVIEW"
+        }
+      ];
+
+      let currentShot = 0;
+      const stageImg = document.getElementById("stageImg");
+      const stageTitle = document.getElementById("stageTitle");
+      const stageDesc = document.getElementById("stageDesc");
+      const stageBadge = document.getElementById("stageBadge");
+      const stageTabs = document.querySelectorAll(".stage-tab");
+      const lightbox = document.getElementById("lightbox");
+      const lightboxImg = document.getElementById("lightboxImg");
+      const lightboxCaption = document.getElementById("lightboxCaption");
+
+      function selectShot(idx) {
+        currentShot = (idx + SHOTS.length) % SHOTS.length;
+        const s = SHOTS[currentShot];
+        stageImg.src = s.src;
+        stageImg.alt = s.title;
+        stageTitle.textContent = s.title;
+        stageDesc.textContent = s.desc;
+        stageBadge.textContent = s.badge;
+        stageTabs.forEach((btn, i) => {
+          const active = i === currentShot;
+          btn.classList.toggle("active", active);
+          btn.setAttribute("aria-selected", String(active));
+        });
+        if (lightbox.classList.contains("open")) {
+          lightboxImg.src = s.src;
+          lightboxImg.alt = s.title;
+          lightboxCaption.textContent = s.title + " — " + s.desc;
+        }
+      }
+
+      stageTabs.forEach((btn) => {
+        btn.addEventListener("click", () => selectShot(Number(btn.dataset.shot)));
+      });
+
+      document.getElementById("stageViewport").addEventListener("click", () => {
+        const s = SHOTS[currentShot];
+        lightboxImg.src = s.src;
+        lightboxImg.alt = s.title;
+        lightboxCaption.textContent = s.title + " — " + s.desc;
+        lightbox.classList.add("open");
+      });
+
+      function closeLightbox() { lightbox.classList.remove("open"); }
+      document.getElementById("lbClose").addEventListener("click", closeLightbox);
+      document.getElementById("lbPrev").addEventListener("click", () => selectShot(currentShot - 1));
+      document.getElementById("lbNext").addEventListener("click", () => selectShot(currentShot + 1));
+      lightbox.addEventListener("click", (e) => { if (e.target === lightbox) closeLightbox(); });
+      document.addEventListener("keydown", (e) => {
+        if (!lightbox.classList.contains("open")) return;
+        if (e.key === "Escape") closeLightbox();
+        if (e.key === "ArrowLeft") selectShot(currentShot - 1);
+        if (e.key === "ArrowRight") selectShot(currentShot + 1);
+      });
+
+      // Interactive Architecture Inspector
+      const ARCH = {
+        dcs: {
+          role: "Plant Layer",
+          kicker: "k-emerald",
+          title: "DCS / PLC / Virtual Plant",
+          desc: "Acts as an OPC UA client with complete ownership of regulatory PID loops, valve clamps, and safety trips. Writes live PV, SP, OP, and native DCS Mode (0=Manual, 1=Auto, 2=Cascade, 3=RCAS) and accepts SP_Target only while in RCAS with an active APC heartbeat.",
+          points: [
+            "Zero ModeTarget nodes — operator or DCS interlock always wins",
+            "Bumpless transfer guaranteed by SP_Target echoing live SP whenever not in RCAS",
+            "Shipped with 3 nonlinear Virtual Plants for full closed-loop testing"
+          ],
+          meta: ["Protocol: OPC UA Binary", "Security: Basic256Sha256 / SignAndEncrypt"]
+        },
+        opcua: {
+          role: "Data Bus",
+          kicker: "k-cyan",
+          title: "authrity-opcua-server",
+          desc: "Lightweight Rust OPC UA server hosting the process and controller namespace with non-destructive YAML merge hot-reload — adding new nodes or resizing prediction arrays without overwriting live operator limits or setpoints.",
+          points: [
+            "Non-destructive node merge via HTTP :9090 hot-reload API",
+            "Automatic X.509 certificate SAN generation covering LAN IPs & hostnames",
+            "Supports Anonymous, Username/Password, and X.509 client authentication"
+          ],
+          meta: ["OPC UA: tcp://0.0.0.0:4855", "Hot-Reload API: http://:9090"]
+        },
+        studio: {
+          role: "Offline Engineering",
+          kicker: "k-indigo",
+          title: "authrity-model-studio",
+          desc: "Native 60 FPS Rust / egui modeling workbench covering step-test acquisition, conditioning, Multi-TTSS Subspace & FIR identification, Visual RGA, LP Cost projection, Dynamic Simulation, Online Calculations, and live Host snapshot browsing.",
+          points: [
+            "Sacred immutable raw data with deterministic edit replay",
+            "Exact Clarabel solver parity between simulator and live apc_engine",
+            "Single-click deploy or SHA-256 verified .zip Release Bundle export"
+          ],
+          meta: ["Format: Atomic gzip .amsp", "Targets: Windows & Linux x64"]
+        },
+        host: {
+          role: "Single-Gateway Supervisor",
+          kicker: "k-amber",
+          title: "controller_host",
+          desc: "Stores versioned model JSONs, validates incoming .json or SHA-256 .zip Release Bundles, auto-generates pure-RCAS OPC UA YAML maps, and supervises isolated apc_engine worker processes across single or multi-host topologies.",
+          points: [
+            "Desired-state persistence (runtime_state.json) with safe boot auto-resume (OFF / OPEN LOOP)",
+            "Exponential backoff crash supervision + crash-loop protection",
+            "Graceful bumpless worker stop before process exit or upgrades"
+          ],
+          meta: ["API: HTTP :8080 (API Key)", "Isolation: 1 Worker / Controller"]
+        },
+        engine: {
+          role: "Real-Time DMC Worker",
+          kicker: "k-emerald",
+          title: "authrity-apc-engine",
+          desc: "Process-isolated Two-Stage Ranked LP/QP + Sparse Dynamic QP DMC controller solving every scan with Clarabel, plus Pre/Post-Solve online calculations, Phase-0 operational interlocks, and AuTHRity Identify excitation.",
+          points: [
+            "Live tuning, limits, robustness, and online calculations hot-read from OPC UA each scan",
+            "2-state DARE Kalman observers, deadtime/intermittent analyzer bias, PWL & Log transforms",
+            "Watchdog shedding on bad quality, missed cycles, or solver faults"
+          ],
+          meta: ["Solver: Clarabel (Rust)", "Models: Pure step_response JSON"]
+        },
+        hmi: {
+          role: "Operations & Tuning",
+          kicker: "k-cyan",
+          title: "authrity-hmi",
+          desc: "Rust Axum backend + React/TypeScript real-time WebSocket HMI with SQLite + Argon2id RBAC, audit logging, multi-host Controller Host discovery, live prediction horizons, Engineer-only Identify & Calcs tabs, and optional QuestDB historian.",
+          points: [
+            "4-tier RBAC (Viewer, Operator, Engineer, Admin) with value-aware OPC UA write guards",
+            "Chunked OPC UA ReadAll & automatic discovery for newly deployed remote controllers",
+            "Unified ISA-101 liveness combining host reachability with heartbeat tick tracking"
+          ],
+          meta: ["UI / WS: :3000 (HTTPS via reverse proxy)", "Historian: QuestDB ILP (optional)"]
+        }
+      };
+
+      const archNodes = document.querySelectorAll(".arch-node");
+      const archRole = document.getElementById("archRole");
+      const archTitle = document.getElementById("archTitle");
+      const archDesc = document.getElementById("archDesc");
+      const archPoints = document.getElementById("archPoints");
+      const archMeta = document.getElementById("archMeta");
+
+      archNodes.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const key = btn.dataset.arch;
+          const info = ARCH[key];
+          if (!info) return;
+          archNodes.forEach((n) => n.classList.toggle("active", n === btn));
+          archRole.textContent = info.role;
+          archRole.className = "card-kicker " + info.kicker;
+          archTitle.textContent = info.title;
+          archDesc.textContent = info.desc;
+          archPoints.innerHTML = info.points.map((p) => "<li>" + p + "</li>").join("");
+          archMeta.innerHTML = info.meta.map((m) => "<span>" + m + "</span>").join("");
+        });
+      });
+
+      // Quick Start Tabs
+      const qsTabs = document.querySelectorAll(".qs-tab");
+      const qsPanels = document.querySelectorAll(".qs-panel");
+      qsTabs.forEach((tab) => {
+        tab.addEventListener("click", () => {
+          const id = "qs-" + tab.dataset.qs;
+          qsTabs.forEach((t) => t.classList.toggle("active", t === tab));
+          qsPanels.forEach((p) => p.classList.toggle("active", p.id === id));
+        });
+      });
+
+      // Copy Buttons
+      document.querySelectorAll(".copy-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const el = document.getElementById(btn.dataset.copy);
+          if (!el) return;
+          try {
+            await navigator.clipboard.writeText(el.textContent || "");
+            const old = btn.textContent;
+            btn.textContent = "Copied";
+            setTimeout(() => { btn.textContent = old; }, 1600);
+          } catch {}
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

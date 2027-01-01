@@ -4,7 +4,7 @@
 
 # AuTHRity
 
-**Industrial Advanced Process Control (APC) in Rust over OPC UA.**
+**Industrial Advanced Process Control (APC) in Rust over OPC UA.** · **[Project Website](https://thr-david.github.io/AuTHRity-APC/)** · **[Latest Release](https://github.com/THR-David/AuTHRity-APC/releases/latest)** · **[Discussions](https://github.com/THR-David/AuTHRity-APC/discussions)**
 
 AuTHRity is an end-to-end, vendor-neutral platform for modeling, simulating, deploying, and operating Two-Stage Ranked LP/QP + Dynamic QP DMC/MPC controllers against live plant tags over OPC UA.
 
