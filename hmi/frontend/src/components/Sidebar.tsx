@@ -1,5 +1,10 @@
-import { Activity, Cpu, Layers, Settings } from "lucide-react";
+import { Cpu, Layers, Settings } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useTagStore } from "../store/tagStore";
+import {
+    resolveControllerVisualState,
+    type HostControllerInfo,
+} from "../lib/controllerState";
 
 interface SidebarProps {
     activeModel: string;
@@ -8,15 +13,34 @@ interface SidebarProps {
     username: string;
     role: string;
     modelsVersion?: number;
+    hostControllers: Record<string, HostControllerInfo>;
+    hostsLoaded: boolean;
     onChangePassword: () => void;
     onLogout: () => void;
 }
 
 
-export const Sidebar = ({ activeModel, onSelect, allowSettings, username, role, modelsVersion = 0, onChangePassword, onLogout }: SidebarProps) => {
+export const Sidebar = ({
+    activeModel,
+    onSelect,
+    allowSettings,
+    username,
+    role,
+    modelsVersion = 0,
+    hostControllers,
+    hostsLoaded,
+    onChangePassword,
+    onLogout,
+}: SidebarProps) => {
     const [modelList, setModelList] = useState<string[]>([]);
     const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+    const [nowMs, setNowMs] = useState<number>(() => Date.now());
     const accountMenuRef = useRef<HTMLDivElement | null>(null);
+
+    useEffect(() => {
+        const timer = setInterval(() => setNowMs(Date.now()), 5000);
+        return () => clearInterval(timer);
+    }, []);
 
     useEffect(() => {
         // Fetch list of available models from Backend (re-runs after new deployment)
@@ -59,11 +83,18 @@ export const Sidebar = ({ activeModel, onSelect, allowSettings, username, role, 
     return (
         <aside className="w-64 bg-slate-900 border-r border-slate-800 flex flex-col h-screen shrink-0">
             {/* Logo Area */}
-            <div className="h-16 flex items-center gap-3 px-6 border-b border-slate-800 bg-slate-950">
-                <div className="p-2 bg-indigo-600 rounded-lg">
-                    <Activity size={20} className="text-white" />
+            <div className="h-16 flex items-center gap-3 px-5 border-b border-slate-800 bg-slate-950">
+                <img
+                    src="/favicon.svg"
+                    alt="AuTHRity"
+                    className="w-9 h-9 rounded-lg shrink-0 shadow-md"
+                />
+                <div className="min-w-0">
+                    <h1 className="font-bold text-lg tracking-wider text-slate-100 leading-tight">AuTHRity</h1>
+                    <div className="text-[10px] font-bold uppercase tracking-widest text-slate-500 leading-none">
+                        Web HMI
+                    </div>
                 </div>
-                <h1 className="font-bold text-lg tracking-wider text-slate-100">AuTHRity</h1>
             </div>
 
             {/* Menu */}
@@ -84,19 +115,15 @@ export const Sidebar = ({ activeModel, onSelect, allowSettings, username, role, 
                 
                 {/* DYNAMIC MODEL LIST */}
                 {modelList.map((modelName) => (
-                    <button 
+                    <SidebarControllerItem
                         key={modelName}
-                        onClick={() => onSelect(modelName)}
-                        title={modelName}
-                        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 text-left
-                        ${activeModel === modelName 
-                            ? "bg-indigo-600/10 text-indigo-400 border border-indigo-600/20 shadow-[0_0_15px_rgba(79,70,229,0.1)]" 
-                            : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
-                        }`}
-                    >
-                        <Cpu size={18} className="shrink-0" />
-                        <span className="truncate">{modelName}</span>
-                    </button>
+                        modelName={modelName}
+                        isActive={activeModel === modelName}
+                        hostInfo={hostControllers[modelName]}
+                        hostsLoaded={hostsLoaded}
+                        nowMs={nowMs}
+                        onSelect={() => onSelect(modelName)}
+                    />
                 ))}
             </nav>
 
@@ -158,5 +185,57 @@ export const Sidebar = ({ activeModel, onSelect, allowSettings, username, role, 
                 </div>
             </div>
         </aside>
+    );
+};
+
+const SidebarControllerItem = ({
+    modelName,
+    isActive,
+    hostInfo,
+    hostsLoaded,
+    nowMs,
+    onSelect,
+}: {
+    modelName: string;
+    isActive: boolean;
+    hostInfo?: HostControllerInfo;
+    hostsLoaded: boolean;
+    nowMs: number;
+    onSelect: () => void;
+}) => {
+    const opModeVal = useTagStore(s => s.tags[`${modelName}:OperatingMode`]?.value);
+    const ctrlStatusVal = useTagStore(s => s.tags[`${modelName}:ControllerStatus`]?.value);
+    const activeInterlocksVal = useTagStore(s => s.tags[`${modelName}:ActiveInterlocks`]?.value);
+    const lastTickMs = useTagStore(s => s.lastTickAt[modelName]);
+
+    const visual = resolveControllerVisualState({
+        name: modelName,
+        opModeVal,
+        ctrlStatusVal,
+        activeInterlocksVal,
+        lastTickMs,
+        nowMs,
+        hostInfo,
+        hostsLoaded,
+    });
+
+    return (
+        <button
+            onClick={onSelect}
+            title={visual.tooltip}
+            className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 text-left
+            ${isActive
+                ? "bg-indigo-600/10 text-slate-100 border border-indigo-500/30 shadow-[0_0_15px_rgba(79,70,229,0.12)]"
+                : visual.isOnline
+                    ? "text-slate-300 hover:bg-slate-800/50 hover:text-slate-100"
+                    : "text-slate-500 hover:bg-slate-800/40 hover:text-slate-300"
+            }`}
+        >
+            <span className="flex items-center gap-2.5 min-w-0">
+                <Cpu size={17} className={`shrink-0 transition-colors ${visual.sidebarIconClass}`} />
+                <span className="truncate">{modelName}</span>
+            </span>
+            <span className={`shrink-0 ${visual.sidebarDotClass}`} />
+        </button>
     );
 };

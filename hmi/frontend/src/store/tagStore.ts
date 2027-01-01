@@ -11,6 +11,8 @@ export interface OpcUpdate {
 interface TagStore {
   // State
   tags: Record<string, OpcUpdate>;
+  /** Last wall-clock ms when a controller prefix had a genuine Heartbeat or NextRun value change. */
+  lastTickAt: Record<string, number>;
   pendingWrites: Set<string>;
 
   // Actions
@@ -28,6 +30,7 @@ interface TagStore {
 
 export const useTagStore = create<TagStore>((set, get) => ({
   tags: {},
+  lastTickAt: {},
   pendingWrites: new Set<string>(),
 
   updateTag: (update: OpcUpdate) => {
@@ -38,11 +41,24 @@ export const useTagStore = create<TagStore>((set, get) => ({
         pendingWrites.delete(update.node_id);
       }
 
+      let lastTickAt = state.lastTickAt;
+      if (
+        update.node_id.endsWith(':Heartbeat') ||
+        update.node_id.endsWith(':NextRun')
+      ) {
+        const prev = state.tags[update.node_id]?.value;
+        if (prev !== undefined && prev !== update.value) {
+          const prefix = update.node_id.slice(0, update.node_id.lastIndexOf(':'));
+          lastTickAt = { ...lastTickAt, [prefix]: Date.now() };
+        }
+      }
+
       return {
         tags: {
           ...state.tags,
           [update.node_id]: update,
         },
+        lastTickAt,
         pendingWrites,
       };
     });
@@ -52,10 +68,28 @@ export const useTagStore = create<TagStore>((set, get) => ({
     if (updates.length === 0) return;
     set((state) => {
       const newTags = { ...state.tags };
+      let lastTickAt = state.lastTickAt;
+      let clonedTicks = false;
       let pendingWrites = state.pendingWrites;
       let clonedPending = false;
+      const now = Date.now();
 
       for (const update of updates) {
+        if (
+          update.node_id.endsWith(':Heartbeat') ||
+          update.node_id.endsWith(':NextRun')
+        ) {
+          const prev = newTags[update.node_id]?.value;
+          if (prev !== undefined && prev !== update.value) {
+            const prefix = update.node_id.slice(0, update.node_id.lastIndexOf(':'));
+            if (!clonedTicks) {
+              lastTickAt = { ...lastTickAt };
+              clonedTicks = true;
+            }
+            lastTickAt[prefix] = now;
+          }
+        }
+
         newTags[update.node_id] = update;
         if (pendingWrites.size > 0 && pendingWrites.has(update.node_id)) {
           if (!clonedPending) {
@@ -68,13 +102,14 @@ export const useTagStore = create<TagStore>((set, get) => ({
 
       return {
         tags: newTags,
+        lastTickAt,
         pendingWrites,
       };
     });
   },
 
   resetTags: () => {
-    set({ tags: {}, pendingWrites: new Set<string>() });
+    set({ tags: {}, lastTickAt: {}, pendingWrites: new Set<string>() });
   },
 
   setPending: (nodeId: string) => {

@@ -16,6 +16,11 @@ import { SettingsView } from './components/SettingsView';
 import { ControllerDiagnostics } from './components/ControllerDiagnostics';
 import { useTagStore } from './store/tagStore';
 import { apiChangePassword, apiLogin, apiLogout, apiMe, hasRoleAtLeast, type UserRole } from './lib/api';
+import {
+  HEARTBEAT_LIVENESS_MS,
+  parseControllerRunningState,
+  type HostControllerInfo,
+} from './lib/controllerState';
 
 // --- TYPES ---
 type OpcUpdate = {
@@ -84,7 +89,16 @@ function App() {
   const [dataStale, setDataStale] = useState(false);
     const [controllerRunning, setControllerRunning] = useState<boolean | null>(null);
     const [controllerSummary, setControllerSummary] = useState<any | null>(null);
+    const [hostControllers, setHostControllers] = useState<Record<string, HostControllerInfo>>({});
+    const [hostsLoaded, setHostsLoaded] = useState(false);
     const [modelSampleTime, setModelSampleTime] = useState<number>(10);
+    const activeLastTickMs = useTagStore((state) =>
+      systemPrefix ? state.lastTickAt[systemPrefix] : undefined
+    );
+    const activeHeartbeatAlive =
+      typeof activeLastTickMs === 'number' &&
+      Date.now() - activeLastTickMs <= HEARTBEAT_LIVENESS_MS;
+    const activeControllerOnline = controllerRunning === true || activeHeartbeatAlive;
 
   const ws = useRef<WebSocket | null>(null);
 
@@ -416,7 +430,7 @@ function App() {
     };
   }, [systemPrefix]);
 
-    // 5. CONTROLLER RUNNING STATUS (from /api/prox/controllers)
+    // 5. CONTROLLER RUNNING STATUS ACROSS ALL REACHABLE HOSTS (from /api/prox/controllers)
     useEffect(() => {
         if (!authenticated) return;
 
@@ -424,18 +438,7 @@ function App() {
         if (!isControllerView) {
             setControllerRunning(null);
             setControllerSummary(null);
-            return;
         }
-
-        const parseIsRunning = (state: any): boolean => {
-            if (typeof state === 'string') {
-                return state.toLowerCase() === 'running';
-            }
-            if (state && typeof state === 'object') {
-                return Object.prototype.hasOwnProperty.call(state, 'Running');
-            }
-            return false;
-        };
 
         let isCancelled = false;
         let sampleTimeFetchedFor: string | null = null;
@@ -448,6 +451,25 @@ function App() {
                 const controllers = await res.json();
                 if (isCancelled || !Array.isArray(controllers)) return;
 
+                const hostMap: Record<string, HostControllerInfo> = {};
+                for (const c of controllers) {
+                    if (!c || typeof c.id !== 'string') continue;
+                    const running = parseControllerRunningState(c.state);
+                    const existing = hostMap[c.id];
+                    // If duplicate ID exists across hosts, prefer the running instance
+                    if (!existing || (running && !existing.running)) {
+                        hostMap[c.id] = {
+                            id: c.id,
+                            running,
+                            hostName: typeof c.supervisor_name === 'string' ? c.supervisor_name : undefined,
+                        };
+                    }
+                }
+                setHostControllers(hostMap);
+                setHostsLoaded(true);
+
+                if (!isControllerView) return;
+
                 const target = controllers.find((controller: any) =>
                     controller?.id === activeModel || (systemPrefix && controller?.id === systemPrefix)
                 );
@@ -458,7 +480,7 @@ function App() {
                     return;
                 }
 
-                setControllerRunning(parseIsRunning(target.state));
+                setControllerRunning(parseControllerRunningState(target.state));
                 setControllerSummary(target);
 
                 // Prefer live OPC UA SampleTime; otherwise fetch model JSON once per controller switch.
@@ -696,6 +718,8 @@ function App() {
                 username={username}
                 role={role}
                 modelsVersion={modelsVersion}
+                hostControllers={hostControllers}
+                hostsLoaded={hostsLoaded}
                 onChangePassword={openChangePassword}
                 onLogout={onLogout}
             />
@@ -706,7 +730,13 @@ function App() {
         {activeModel === "Settings" ? (
             canEngineer ? <SettingsView isAdmin={canAdmin} /> : <div className="h-full flex items-center justify-center text-slate-500">Forbidden</div>
         ) : activeModel === "Plant Overview" ? (
-            <PlantOverview wsRef={ws} onSelectModel={setActiveModel} currentRole={role} />
+            <PlantOverview
+                wsRef={ws}
+                onSelectModel={setActiveModel}
+                currentRole={role}
+                hostControllers={hostControllers}
+                hostsLoaded={hostsLoaded}
+            />
         ) : (
             <>
                 <header className="h-16 bg-slate-900 border-b border-slate-800 flex items-center justify-between px-8 shadow-sm z-10 shrink-0">
@@ -727,12 +757,12 @@ function App() {
                     />
 
                     <div className="flex items-center gap-6 py-2">
-                        <NextRunDisplay systemPrefix={systemPrefix} />
+                        <NextRunDisplay systemPrefix={systemPrefix} offline={!activeControllerOnline} />
                         <div className="w-px h-8 bg-slate-700/50"></div>
                         <ModeSelector
-                            mode={operatingMode}
+                            mode={activeControllerOnline ? operatingMode : 0}
                             onSelect={handleSelectMode}
-                            disabled={!canOperate || !systemPrefix}
+                            disabled={!canOperate || !systemPrefix || !activeControllerOnline}
                         />
                     </div>
                 </div>
